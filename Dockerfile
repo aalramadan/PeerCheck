@@ -1,5 +1,16 @@
 # PeerCheck with every check, as a command line tool. GitHub Actions builds the image as
-# ghcr.io/aalramadan/peercheck.
+# ghcr.io/aalramadan/peercheck for amd64 and arm64.
+
+# Hallucinator releases its CLI for Linux only on x86-64, therefore the image compiles the copy of its source in
+# external/ on each architecture. MuPDF in the CLI needs fontconfig and libclang.
+FROM rust:1-slim-bookworm AS hallucinator
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential pkg-config libclang-dev libfontconfig1-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY external/hallucinator/hallucinator-rs .
+RUN cargo build --release --locked -p hallucinator-cli
+
 FROM python:3.12-slim
 
 # Java runs the SIGSOFT checker, and Perl with poppler runs banal, the format analyzer of HotCRP.
@@ -18,7 +29,10 @@ COPY external external
 RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir -e .
 
-# One volume at /cache keeps the models, the DBLP database, and Hallucinator between runs. Any user may write
+COPY --from=hallucinator /src/target/release/hallucinator-cli /opt/hallucinator/hallucinator-cli
+ENV PEERCHECK_HALLUCINATOR=/opt/hallucinator/hallucinator-cli
+
+# One volume at /cache keeps the models and the DBLP database between runs. Any user may write
 # there, for a run with --user.
 ENV XDG_CACHE_HOME=/cache HF_HOME=/cache/huggingface
 RUN mkdir -m 1777 /cache

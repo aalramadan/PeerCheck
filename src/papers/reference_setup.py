@@ -6,6 +6,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import html.entities
+import os
 import platform
 import re
 import shutil
@@ -39,6 +40,8 @@ ASSETS = {
         "d48a958c255d1b01a0ff5cf626b2f13ad969026009e8778d488833862871ba7c",
     ),
 }
+# A Docker image that compiles Hallucinator, as for Linux on ARM, which no release covers, names the CLI here.
+BUNDLED_CLI = "PEERCHECK_HALLUCINATOR"
 # The dump that the DBLP builder of Hallucinator downloads when it gets no local file.
 DBLP_URL = "https://dblp.uni-trier.de/xml/dblp.xml.gz"
 DBLP_DTD_URL = "https://dblp.uni-trier.de/xml/dblp.dtd"
@@ -50,7 +53,10 @@ CHUNK_BYTES = 1 << 24
 
 
 def binary_path(cache: Path) -> Path:
-    """Return the place of the Hallucinator CLI in a cache folder."""
+    """Return the place of the Hallucinator CLI, the one that an image names in PEERCHECK_HALLUCINATOR or the one in a
+    cache folder."""
+    if os.environ.get(BUNDLED_CLI):
+        return Path(os.environ[BUNDLED_CLI])
     name = "hallucinator-cli.exe" if platform.system() == "Windows" else "hallucinator-cli"
     return cache / "hallucinator" / VERSION / name
 
@@ -65,7 +71,7 @@ def install_tools(cache: Path | None = None, retraction_csv: Path | None = None,
     cache = Path(cache or tools.cache_dir()).expanduser()
     binary, database = binary_path(cache), cache / "hallucinator" / "dblp.db"
     csv_file = cache / "retraction_watch.csv"
-    if refresh or not binary.is_file():
+    if not os.environ.get(BUNDLED_CLI) and (refresh or not binary.is_file()):
         _install_binary(binary)
     dump, dtd, _index = dblp.files(cache)
     for url, target in ((DBLP_URL, dump), (DBLP_DTD_URL, dtd)):
@@ -121,6 +127,8 @@ def _member(archive: Path, name: str) -> bytes:
 
 def _build_dblp(binary: Path, target: Path, dump: Path) -> None:
     partial, numeric = target.with_suffix(".partial"), target.with_name("dblp-numeric.xml.gz")
+    # A CLI of the image leaves the folder of the database to this step.
+    target.parent.mkdir(parents=True, exist_ok=True)
     for leftover in (partial, Path(f"{partial}-wal"), Path(f"{partial}-shm")):
         leftover.unlink(missing_ok=True)
     numeric_entities(dump, numeric)

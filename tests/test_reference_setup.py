@@ -96,6 +96,22 @@ def test_install_tools_adds_only_the_dblp_dump_to_a_cache_set_up_before_it_was_k
     assert dump.is_file() and dump.with_name("dblp.dtd").is_file()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a shell script")
+def test_install_tools_uses_the_cli_that_the_image_names_on_a_platform_without_a_release_build(tmp_path, monkeypatch):
+    fetched = fake_release(monkeypatch)
+    monkeypatch.setattr(reference_setup.platform, "machine", lambda: "aarch64")
+    bundled = tmp_path / "image" / "hallucinator-cli"
+    bundled.parent.mkdir()
+    bundled.write_bytes(b'#!/bin/sh\n[ "$3" = update-dblp ] && cp "$6" "$4"\nexit 0\n')
+    bundled.chmod(0o755)
+    monkeypatch.setenv("PEERCHECK_HALLUCINATOR", str(bundled))
+    binary, database, _dump, _csv = reference_setup.install_tools(tmp_path / "cache", refresh=True,
+                                                                  retraction_csv=FIXTURES / "retraction_watch.csv")
+    assert binary == bundled == reference_setup.binary_path(tmp_path / "cache")
+    assert not any(url.startswith(reference_setup.RELEASE_URL) for url in fetched)
+    assert b"<author>Ren&#233; Just</author>" in gzip.decompress(database.read_bytes())
+
+
 def test_install_tools_rejects_an_archive_with_a_wrong_checksum(tmp_path, monkeypatch):
     fake_release(monkeypatch, checksum="0" * 64)
     with pytest.raises(tools.ToolError, match="SHA-256"):

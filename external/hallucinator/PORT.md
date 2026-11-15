@@ -10,9 +10,10 @@ calls the unchanged command-line binary and changes no file of the tool.
 - PeerCheck uses `hallucinator-cli 0.2.4` of release v0.2.4, published on 2026-09-23.
 - The license is AGPL-3.0-or-later, as `Cargo.toml` of the release states. PeerCheck itself uses GPL-3.0.
 - `hallucinator-rs/` and `LICENSE` here are a copy of the Rust source of release v0.2.4, kept for reference. The
-  README of the release stays out. PeerCheck runs no file of this copy. `install_tools()` of
-  `src/papers/reference_setup.py` downloads the CLI archive of the user's platform from the release at install
-  time.
+  README of the release stays out. Outside Docker, `install_tools()` of `src/papers/reference_setup.py` downloads
+  the CLI archive of the user's platform from the release at install time. The Docker image compiles the CLI from
+  this copy on each architecture, since the release holds no Linux build for ARM, and names the CLI in
+  `PEERCHECK_HALLUCINATOR`.
 
 ## Checksums
 
