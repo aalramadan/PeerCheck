@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import gzip
-import re
 import shutil
 from pathlib import Path
 
 import pytest
 
-from peercheck import cli, conflicts, dblp
+from peercheck import cli, conflicts, dblp, tools
 from peercheck.models import Person
 
 DUMP = Path(__file__).parent / "fixtures" / "dblp" / "dblp.xml"
@@ -120,6 +119,9 @@ class TestAffiliations:
         ("Independent Researcher", "Independent Researcher"),
         ("N/A", "N/A"),
         ("No affiliation", "No affiliation"),
+        ("Student", "Student"),
+        ("PhD Student", "PhD student"),
+        ("Independent", "Independent"),
         ("Universidad Politécnica de Madrid", "Universitat Politècnica de Catalunya"),
         ("Università degli Studi di Milano", "Università degli Studi di Napoli Federico II"),
         ("Lunds universitet", "Uppsala universitet"),
@@ -224,6 +226,12 @@ class TestDomains:
         authors = {1: [Person("A", "One", f"a@{domain}")]}
         assert conflicts.find_conflicts(authors, [Person("B", "Two", f"b@{domain}")], options=OPTIONS) == []
 
+    @pytest.mark.parametrize("email", ["a@alumni.northgate.example", "a@alum.northgate.example",
+                                       "123+a@users.noreply.northgate.example"])
+    def test_alumni_and_noreply_addresses_make_no_domain_conflict(self, email):
+        authors = {1: [Person("A", "One", email)]}
+        assert conflicts.find_conflicts(authors, [Person("B", "Two", "b@northgate.example")], options=OPTIONS) == []
+
     def test_webmail_option_adds_a_domain(self):
         authors = {1: [Person("A", "One", "a@mail.example")]}
         committee = [Person("B", "Two", "b@mail.example")]
@@ -247,23 +255,24 @@ class TestFindConflicts:
         assert conflict.kinds == ("email domain", "affiliation")
         assert conflict.others == (MULLER,)
         assert conflict.reasons == (
-            "Kim Doe and Jürgen Müller share the email domain testville.example",
-            "Kim Doe (Testville University) and Jürgen Müller (University of Testville) share the words testville",
+            ("email domain", "Kim Doe and Jürgen Müller share the email domain testville.example"),
+            ("affiliation",
+             "Kim Doe (Testville University) and Jürgen Müller (University of Testville) share the words testville"),
         )
 
     def test_recent_joint_paper_gives_a_coauthor_conflict(self, found):
         conflict = found[1, "Lena Brandt"]
         assert conflict.kinds == ("co-author",)
-        assert conflict.reasons == ((
+        assert conflict.reasons == (("co-author", (
             "Lena Brandt and Jürgen Müller wrote 1 dblp paper together since 2023: "
             "Regression Test Selection for Synthetic Builds (2025, dblp conf/icse/Brandt25)"
-        ),)
+        )),)
 
     def test_pc_member_among_the_authors_is_reported_with_the_other_reasons(self, found):
         conflict = found[1, "Jürgen Müller"]
         assert conflict.kinds == ("author", "co-author")
-        assert conflict.reasons[0] == "Jürgen Müller is an author of the paper (same email)"
-        assert "Flaky Tests in Synthetic Projects (2024, dblp conf/icse/MullerO24)" in conflict.reasons[1]
+        assert conflict.reasons[0] == ("author", "Jürgen Müller is an author of the paper (same email)")
+        assert "Flaky Tests in Synthetic Projects (2024, dblp conf/icse/MullerO24)" in conflict.reasons[1][1]
 
     def test_joint_paper_before_the_window_is_no_conflict(self, found):
         assert (2, "Jürgen Müller") not in found
@@ -275,23 +284,69 @@ class TestFindConflicts:
         older = conflicts.find_conflicts({2: [PEREZ]}, [PC_MULLER], index, options={"reference_year": 2022})
         assert [c.kinds for c in older] == [("co-author",)]
 
-    def test_ambiguous_name_asks_for_a_check(self, index):
-        found = conflicts.find_conflicts({1: [MULLER]}, [Person("Lena", "Brandt")], index, options=OPTIONS)
-        assert found[0].reasons[0].endswith("The name Lena Brandt matches 2 dblp person records; confirm the person")
+    def test_member_whose_name_several_dblp_people_hold_stays_out_of_the_coauthor_check(self, index):
+        assert conflicts.find_conflicts({1: [MULLER]}, [Person("Lena", "Brandt")], index, options=OPTIONS) == []
 
     def test_people_with_different_dblp_ids_are_not_one_author(self):
         author = Person("Ana", "Pérez", "ana.perez@ejemplo.example", "Universidad de Ejemplo", dblp="22/2001")
         member = Person("Ana", "Pérez", "aperez@labs.example", "Example Labs Inc.", dblp="https://dblp.org/pid/22/2002")
         assert conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS) == []
 
-    def test_one_dblp_person_under_two_name_forms_is_an_author_and_no_coauthor(self):
+    def test_two_names_that_match_one_dblp_person_by_name_alone_are_a_same_name_pair_and_no_coauthors(self):
         author = Person("Robin", "Okafor", "robin.okafor@gmail.com")
         member = Person("Robin X.", "Okafor", "r.okafor@riverside.example")
         index = dblp.build_index(DUMP, [author, member])
         found = conflicts.find_conflicts({1: [author]}, [member], index, options=OPTIONS)
-        assert [(c.kinds, c.reasons) for c in found] == [
-            (("author",), ("Robin X. Okafor is an author of the paper (same dblp person ID)",)),
-        ]
+        assert [(c.kinds, c.reasons) for c in found] == [(("same name",), (("same name", (
+            "Robin X. Okafor and the author Robin Okafor match one dblp person, 44/4444, by name alone; confirm "
+            "whether they are one person")),))]
+
+    def test_member_who_only_bears_the_name_of_an_author_is_a_same_name_pair(self):
+        author = Person("Yara", "Quell", "yara@northgate.example", "Northgate University")
+        member = Person("Yara", "Quell", "yq@eastfield.example", "Eastfield Institute", dblp="12/0001")
+        found = conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS)
+        assert [(c.kinds, c.reasons) for c in found] == [(("same name",), (("same name", (
+            "Yara Quell has the same name as an author of the paper, while no email, ORCID, dblp person ID, or "
+            "affiliation ties the two, and their email domains differ (northgate.example, eastfield.example); "
+            "confirm whether they are one person")),))]
+
+    @pytest.mark.parametrize("member, how", [
+        (Person("Yara", "Quell", "yara.q@gmail.com", "Northgate University, School of Computing"),
+         "name and affiliation"),
+        (Person("Yara", "Quell", "yq@cs.northgate.example"), "name and email domain"),
+        (Person("Y.", "Quell", "yq@gmail.com", dblp="https://orcid.org/0000-0002-1825-0097"), "ORCID"),
+    ])
+    def test_name_with_an_affiliation_a_domain_or_an_orcid_ties_the_member_to_the_author(self, member, how):
+        author = Person("Yara", "Quell", "yara@northgate.example", "Northgate University",
+                        dblp="0000-0002-1825-0097")
+        found = conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS)
+        assert [c.reasons for c in found] == [(("author", f"{member.name} is an author of the paper (same {how})"),)]
+
+    def test_different_orcids_part_two_people_of_one_name(self):
+        author = Person("Yara", "Quell", "yara@gmail.com", dblp="0000-0002-1825-0097")
+        member = Person("Yara", "Quell", "yq@gmail.com", dblp="0000-0001-0000-0002")
+        assert conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS) == []
+
+    def test_different_institutional_domains_part_look_alike_universities(self):
+        author = Person("Ada", "One", "ada@nust.example", "University of Science and Technology of Northgate")
+        member = Person("Bo", "Two", "bo@nuest.example",
+                        "University of Electronic Science and Technology of Northgate")
+        assert conflicts.affiliation_match(author.affiliation, member.affiliation) == "northgate"
+        assert conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS) == []
+        webmail = Person("Bo", "Two", "bo@gmail.com", member.affiliation)
+        assert [c.kinds for c in conflicts.find_conflicts({1: [author]}, [webmail], options=OPTIONS)] == [
+            ("affiliation",)]
+
+    def test_each_pair_of_affiliations_is_compared_once(self, monkeypatch):
+        calls = []
+        original = conflicts.affiliation_match
+        monkeypatch.setattr(conflicts, "affiliation_match", lambda *args: calls.append(args[:2]) or original(*args))
+        authors = {paper: [Person("Ada", f"One{paper}", affiliation="Northgate University")] for paper in range(1, 6)}
+        committee = [Person("Bo", "Two", affiliation="Eastfield University"),
+                     Person("Cy", "Three", affiliation="Northgate University")]
+        assert len(conflicts.find_conflicts(authors, committee, options=OPTIONS)) == 5
+        assert sorted(calls) == [("Northgate University", "Eastfield University"),
+                                 ("Northgate University", "Northgate University")]
 
     def test_blank_emails_do_not_make_two_people_one_author(self):
         found = conflicts.find_conflicts({1: [Person("A", "One", " ")]}, [Person("B", "Two", " ")], options=OPTIONS)
@@ -324,24 +379,47 @@ class TestHomonyms:
     COAUTHOR = Person("Ilka", "Varn", "ilka@eastfield.example")
     PELL = Person("Orin", "Pell", "orin@harbor.example")
     MORROW = Person("Dax", "Morrow", "dax@westbrook.example")
-    NOTE = "The name Tavi Quellmar matches 2 dblp person records; confirm the person"
 
-    def found(self, folder: Path, papers: list[tuple[int, list[str]]]) -> list[tuple[str, tuple[str, ...], bool]]:
-        """Return the member, the kinds, and whether the note stands for each conflict of the two authors."""
+    def found(self, folder: Path, papers: list[tuple[int, list[str]]]) -> list[tuple[str, tuple[str, ...], str]]:
+        """Return the member, the kinds, and the dblp matches of each conflict of the two authors."""
         committee = [self.PELL, self.MORROW]
         index = dblp.build_index(papers_dump(folder, papers), [self.AUTHOR, self.COAUTHOR, *committee])
         found = conflicts.find_conflicts({1: [self.AUTHOR, self.COAUTHOR]}, committee, index, options=OPTIONS)
-        return [(c.member.name, c.kinds, c.reasons[0].endswith(self.NOTE)) for c in found]
+        return [(c.member.name, c.kinds, c.matches) for c in found]
 
-    def test_joint_paper_with_a_coauthor_of_the_submission_leaves_no_person_record_out(self, tmp_path):
+    def test_coauthor_of_the_submission_picks_the_dblp_person_of_an_ambiguous_author(self, tmp_path):
         papers = [(2019, ["Tavi Quellmar 0001", "Ilka Varn"]), (2025, ["Tavi Quellmar 0002", "Orin Pell"]),
                   (2025, ["Tavi Quellmar 0001", "Dax Morrow"])]
-        assert self.found(tmp_path, papers) == [
-            ("Orin Pell", ("co-author",), True), ("Dax Morrow", ("co-author",), True)]
+        assert self.found(tmp_path, papers) == [("Dax Morrow", ("co-author",), (
+            "Dax Morrow: dblp 0 by name; Tavi Quellmar: dblp 3 by name and co-authors"))]
 
-    def test_two_dblp_forms_of_one_name_count_together_beside_a_coauthor_of_the_submission(self, tmp_path):
+    def test_second_dblp_person_under_a_longer_form_of_the_name_stays_out(self, tmp_path):
         papers = [(2024, ["Tavi R. Quellmar", "Orin Pell"]), (2025, ["Tavi Quellmar", "Ilka Varn"])]
-        assert self.found(tmp_path, papers) == [("Orin Pell", ("co-author",), True)]
+        assert self.found(tmp_path, papers) == []
+
+    def test_ambiguous_author_without_a_dblp_coauthor_of_the_submission_stays_out(self, tmp_path):
+        papers = [(2025, ["Tavi Quellmar 0001", "Orin Pell"]), (2025, ["Tavi Quellmar 0002", "Dax Morrow"]),
+                  (2020, ["Ilka Varn"])]
+        assert self.found(tmp_path, papers) == []
+
+    def test_notes_count_the_dblp_matches_and_name_the_ambiguous_members(self, tmp_path):
+        papers = [(2019, ["Tavi Quellmar 0001", "Ilka Varn"]), (2025, ["Tavi Quellmar 0002", "Orin Pell"]),
+                  (2024, ["Dax Morrow 0001"]), (2024, ["Dax Morrow 0002"])]
+        committee = [self.PELL, self.MORROW, Person("Nobody", "Here", dblp="12/34")]
+        people = [self.AUTHOR, self.COAUTHOR, Person("Una", "Known"), *committee]
+        index = dblp.build_index(papers_dump(tmp_path, papers), people)
+        notes = conflicts.dblp_notes({1: [self.AUTHOR, self.COAUTHOR], 2: [Person("Una", "Known")]}, committee, index)
+        assert notes == [
+            "DBLP matched 3 of 6 people: 2 by name, 1 by name and co-authors.",
+            ("1 person bears a name that several dblp people hold and stays out of the co-author check. Committee "
+            "members among them: Dax Morrow (2 dblp people). A dblp person ID in the dblp column of the committee "
+            "file brings each in."),
+            "The dblp person ID 12/34 of Nobody Here is not in DBLP.",
+            "1 person is not in DBLP.",
+        ]
+
+    def test_no_notes_without_dblp(self):
+        assert conflicts.dblp_notes({1: [self.AUTHOR]}, [self.PELL], None) == []
 
 
 class TestAdvisor:
@@ -357,16 +435,16 @@ class TestAdvisor:
     def test_senior_coauthor_of_the_first_papers_is_a_possible_advisor(self, tmp_path):
         found = conflicts.find_conflicts(
             {1: [self.JUNIOR]}, [self.SENIOR], self.index(tmp_path), options=ADVISOR_OPTIONS)
-        assert [(c.kinds, c.reasons) for c in found] == [(("advisor",), ((
+        assert [(c.kinds, c.reasons) for c in found] == [(("advisor",), (("advisor", (
             "Ines Varga may have advised Tomas Lind: Ines Varga wrote 3 of the first 4 dblp papers of Tomas Lind, "
             "began publishing 10 years earlier, and has 12 more dblp papers; confirm the relation"
-        ),))]
+        )),))]
 
     def test_author_who_may_have_advised_the_member_is_reported_as_well(self, tmp_path):
         found = conflicts.find_conflicts(
             {1: [self.SENIOR]}, [self.JUNIOR], self.index(tmp_path), options=ADVISOR_OPTIONS)
         assert [c.kinds for c in found] == [("advisor",)]
-        assert found[0].reasons[0].startswith("Ines Varga may have advised Tomas Lind")
+        assert found[0].reasons[0][1].startswith("Ines Varga may have advised Tomas Lind")
 
     @pytest.mark.parametrize("change", [{"joint": 2}, {"start": 2006, "alone": 11}, {"alone": 10}])
     def test_fewer_joint_papers_a_later_start_or_too_few_papers_make_no_advisor(self, tmp_path, change):
@@ -383,7 +461,7 @@ class TestAdvisor:
     def test_start_of_five_years_earlier_and_ten_papers_more_are_enough(self, tmp_path):
         index = self.index(tmp_path, start=2005, alone=11)
         found = conflicts.find_conflicts({1: [self.JUNIOR]}, [self.SENIOR], index, options=ADVISOR_OPTIONS)
-        assert "began publishing 5 years earlier, and has 10 more dblp papers" in found[0].reasons[0]
+        assert "began publishing 5 years earlier, and has 10 more dblp papers" in found[0].reasons[0][1]
 
     def career(self, folder, papers) -> list[conflicts.Conflict]:
         """Return the conflicts of the junior with the senior, who wrote a paper alone each year from 2000 to 2023."""
@@ -396,7 +474,7 @@ class TestAdvisor:
 
     def test_first_papers_follow_the_years_and_not_the_dblp_keys(self, tmp_path):
         found = self.career(tmp_path, [(2015, ["Tomas Lind"])] * 10 + [(2010, ["Tomas Lind", "Ines Varga"])] * 3)
-        assert found[0].reasons[0].startswith(
+        assert found[0].reasons[0][1].startswith(
             "Ines Varga may have advised Tomas Lind: Ines Varga wrote 3 of the first 10")
 
     def test_person_without_dblp_papers_has_no_advisor_and_advised_no_one(self, tmp_path):
@@ -408,24 +486,47 @@ class TestAdvisor:
         index = self.index(tmp_path, more=[(None, ["Tomas Lind", "Ines Varga"])])
         found = conflicts.find_conflicts({1: [self.JUNIOR]}, [self.SENIOR], index, options=ADVISOR_OPTIONS)
         assert [c.kinds for c in found] == [("advisor",)]
-        assert "wrote 3 of the first 4 dblp papers" in found[0].reasons[0]
+        assert "wrote 3 of the first 4 dblp papers" in found[0].reasons[0][1]
 
 
 class TestRows:
     def test_rows_hold_the_columns_of_a_sheet(self, found):
         row = conflicts.rows([found[1, "Kim Doe"]])[0]
         assert tuple(row) == conflicts.COLUMNS
-        assert (row["Paper"], row["PC member"], row["With"], row["Kinds"]) == (
-            "1", "Kim Doe", "Jürgen Müller", "email domain; affiliation",
+        assert (row["Rank"], row["Paper"], row["PC member"], row["With"], row["Kinds"]) == (
+            "5", "1", "Kim Doe", "Jürgen Müller", "email domain; affiliation",
         )
-        assert row["Reasons"].count("\n") == 1
+        assert row["DBLP"] == "Kim Doe: dblp 33/3333 by name; Jürgen Müller: dblp 11/1001 by name"
+        assert row["Reasons"].splitlines() == [
+            "email domain: Kim Doe and Jürgen Müller share the email domain testville.example",
+            ("affiliation: Kim Doe (Testville University) and Jürgen Müller (University of Testville) share the words "
+            "testville"),
+        ]
+
+    def test_conflicts_come_strongest_first_and_then_by_paper(self, index):
+        ordered = conflicts.find_conflicts(AUTHORS, COMMITTEE, index, options=OPTIONS)
+        assert [(c.rank, c.paper_id, c.member.name) for c in ordered] == [
+            (1, 1, "Jürgen Müller"), (2, 1, "Lena Brandt"), (5, 1, "Kim Doe"), (5, 2, "François Lemaître"),
+        ]
+
+    def test_summary_counts_the_conflicts_by_their_strongest_kind(self, index):
+        ordered = conflicts.find_conflicts(AUTHORS, COMMITTEE, index, options=OPTIONS)
+        assert conflicts.summary(ordered) == "4 possible conflicts: 1 author, 1 co-author, 2 email domain."
+        assert conflicts.summary(ordered[:1]) == "1 possible conflict: 1 author."
+        assert conflicts.summary([]) == "No possible conflicts."
+
+    def test_rows_without_dblp_leave_the_dblp_column_empty(self):
+        found = conflicts.find_conflicts({1: [Person("A", "One", "a@north.example")]},
+                                         [Person("B", "Two", "b@north.example")], options=OPTIONS)
+        assert conflicts.rows(found)[0]["DBLP"] == ""
 
 
 class TestCommand:
     @pytest.fixture
     def command(self, tmp_path, monkeypatch) -> list[str]:
-        # An empty cache of its own keeps each run from the DBLP copy of the machine.
+        # An empty cache of its own keeps each run from the DBLP copy of the machine, and no run goes online.
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+        monkeypatch.setattr(cli.reference_setup, "_fetch", self._offline)
         (tmp_path / "authors.csv").write_text(
             "paper,first,last,email,affiliation\n1,Robin,Okafor,robin@riverside.example,Riverside Research Lab\n",
             encoding="utf-8")
@@ -444,7 +545,7 @@ class TestCommand:
                          "  columns: 2\n  main_pages: 10\n  reference_pages: 2\n"
                          "checks:\n  conflicts:\n    coauthor_years: 0\n", encoding="utf-8")
         options = []
-        monkeypatch.setattr(conflicts, "find_conflicts", lambda *args: options.append(args[-1]) or [])
+        monkeypatch.setattr(conflicts, "find_conflicts", lambda *args, **kwargs: options.append(args[-1]) or [])
         assert cli.main(["--template", str(venue), *command]) == 0
         assert options[0]["coauthor_years"] == 0
 
@@ -460,12 +561,46 @@ class TestCommand:
     @staticmethod
     def _dblp_row(tmp_path) -> str:
         page = (tmp_path / "conflicts.html").read_text(encoding="utf-8")
-        return re.search(r"DBLP: (used|not used)\.", page).group(1)
+        return "used" if "DBLP matched" in page else "not used" if "DBLP was not used" in page else "unknown"
 
-    def test_conflict_check_leaves_out_coauthorship_before_setup(self, command, tmp_path, capsys):
+    def test_first_run_downloads_only_the_dblp_dump_and_its_dtd(self, command, tmp_path, monkeypatch, capsys):
+        fetched = []
+
+        def fetch(url, target):
+            fetched.append(target.name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = DUMP.read_bytes() if target.name.endswith(".gz") else DUMP.with_name("dblp.dtd").read_bytes()
+            target.write_bytes(gzip.compress(source) if target.name.endswith(".gz") else source)
+
+        monkeypatch.setattr(cli.reference_setup, "_fetch", fetch)
+        monkeypatch.setattr(cli.reference_setup, "install_tools", lambda *args: pytest.fail("the whole setup ran"))
         assert cli.main(command) == 0
-        assert "peercheck --setup" in capsys.readouterr().err
+        assert fetched == ["dblp.xml.gz", "dblp.dtd"]
+        assert "about 1.1 GB" in capsys.readouterr().err
+        assert self._dblp_row(tmp_path) == "used"
+
+    @staticmethod
+    def _offline(url, target):
+        raise tools.ToolError("the download stopped")
+
+    def test_failed_download_leaves_coauthorship_out_of_the_run(self, command, tmp_path, capsys):
+        assert cli.main(command) == 0
+        assert "Co-authorship stays out of the check, since the download of DBLP failed" in capsys.readouterr().err
         assert self._dblp_row(tmp_path) == "not used"
+
+    def test_cut_off_saved_index_is_built_again(self, command, tmp_path):
+        _dump, saved = self._setup_dblp(tmp_path)
+        saved.write_bytes(gzip.compress(b'{"version": 3, "source": "dblp.xml.gz", "publications": []}')[:30])
+        assert cli.main(command) == 0
+        assert dblp.load_index(saved).identity(MULLER) is not None
+
+    def test_scan_of_the_dump_shows_its_progress(self, command, tmp_path, capsys):
+        self._setup_dblp(tmp_path)
+        assert cli.main(command) == 0
+        err = capsys.readouterr().err
+        assert "DBLP person records, MB of the dump: 1 of 1" in err
+        assert "DBLP publications, MB of the dump: 1 of 1" in err
+        assert "Comparing 1 author with 1 committee member, 1 pair." in err
 
     def test_conflict_check_reads_the_dblp_copy_of_setup_and_saves_the_coauthor_index(self, command, tmp_path):
         _dump, saved = self._setup_dblp(tmp_path)

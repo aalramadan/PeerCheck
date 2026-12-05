@@ -276,7 +276,7 @@ def test_conflicts_command_finds_the_authors_and_the_committee_in_the_working_fo
     (tmp_path / "committee.csv").write_text("first,last,email\nBo,Sample,bo@uni-a.example\n", encoding="utf-8")
     assert cli.main(["--conflicts"]) == 0
     printed = capsys.readouterr()
-    assert "1 possible conflicts" in printed.out and (tmp_path / "conflicts-report.csv").is_file()
+    assert "1 possible conflict: 1 email domain." in printed.out and (tmp_path / "conflicts-report.csv").is_file()
     assert "Found committee.csv, which the run reads as --pc." in printed.err
 
 

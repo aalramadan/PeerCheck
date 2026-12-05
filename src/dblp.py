@@ -431,7 +431,8 @@ class _Scan:
                 pids.add(self.redirects[pid])
             return
         names = tuple((child.text or "").strip() for child in element if child.tag == "author")
-        listed = tuple(parse_orcid(url.text or "") for url in element if url.tag == "url" and _ORCID_URL in (url.text or ""))
+        links = [(url.text or "") for url in element if url.tag == "url"]
+        listed = tuple(parse_orcid(link) for link in links if _ORCID_URL in link)
         chosen = pid in pids or not set(orcids).isdisjoint(listed)
         if pid in self.records or not (chosen or any(not loose.isdisjoint(_umlaut_keys(name)) for name in names)):
             return

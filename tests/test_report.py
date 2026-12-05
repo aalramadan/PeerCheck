@@ -223,15 +223,28 @@ def test_html_page_of_reviews_lists_each_review_with_its_findings(tmp_path):
 
 def test_html_page_of_conflicts_flags_each_conflict_with_its_reasons(tmp_path):
     out = tmp_path / "conflicts.html"
-    rows = [{"Paper": "2", "PC member": "Ana Ruiz", "PC member email": "ana@riverside.example", "With": "Jun Takeda",
-             "Kinds": "email domain; affiliation",
-             "Reasons": "Ana Ruiz and Jun Takeda share the email domain riverside.example\n"
-                        "Ana Ruiz and Jun Takeda share the words riverside"}]
-    report.write_conflicts_html(out, rows, ["DBLP: not used."])
+    rows = [{"Rank": "5", "Paper": "2", "PC member": "Ana Ruiz", "PC member email": "ana@riverside.example",
+             "With": "Jun Takeda", "Kinds": "email domain; affiliation", "DBLP": "",
+             "Reasons": "email domain: Ana Ruiz and Jun Takeda share the email domain riverside.example\n"
+                        "affiliation: Ana Ruiz and Jun Takeda share the words riverside"}]
+    report.write_conflicts_html(out, rows, ["1 possible conflict: 1 email domain.", "DBLP was not used."])
     page = out.read_text()
     assert "PeerCheck, Conflicts of interest" in page and "1 rows, 1 need review" in page and "2 finding(s)" in page
     assert "share the email domain riverside.example" in page and "share the words riverside" in page
-    assert "DBLP: not used." in page
+    assert "1 possible conflict: 1 email domain." in page and "DBLP was not used." in page
+    assert page.index("1 possible conflict: 1 email domain.") < page.index("<table>")
+
+
+def test_html_page_of_conflicts_marks_authors_and_coauthors_as_errors_under_the_code_of_their_kind(tmp_path):
+    out = tmp_path / "conflicts.html"
+    rows = [{"Rank": "2", "Paper": "1", "PC member": "Ana Ruiz", "With": "Jun Takeda", "Kinds": "co-author; same name",
+             "DBLP": "Ana Ruiz: dblp 12/1 by name", "Reasons": "co-author: Ana Ruiz and Jun Takeda wrote 1 dblp paper "
+             "together since 2023: A Study (2024, dblp conf/x/1)\nsame name: Ana Ruiz has the same name as an author"}]
+    report.write_conflicts_html(out, rows, [])
+    page = out.read_text()
+    assert 'data-sev="error warning" data-codes="conflict.co-author conflict.same-name"' in page
+    assert "<td>Ana Ruiz: dblp 12/1 by name</td>" in page and "<button type=\"button\">Rank</button>" in page
+    assert "wrote 1 dblp paper together since 2023: A Study" in page
 
 
 def test_html_page_offers_a_dark_theme_and_shows_no_file_names(tmp_path):

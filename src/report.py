@@ -148,7 +148,9 @@ FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?")
 # Control characters other than the tab and the line breaks, such as U+000E from the text of a PDF.
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-CONFLICT_COLUMNS = ("Paper", "PC member", "With", "Kinds")
+CONFLICT_COLUMNS = ("Rank", "Paper", "PC member", "With", "Kinds", "DBLP")
+# The kinds of conflict whose reasons the page marks as errors, while the page asks to confirm the other kinds.
+CONFLICT_ERRORS = ("author", "co-author")
 # Excel cuts a cell at 32,767 characters; the rest leaves room for the line on the findings left out.
 CELL_LIMIT = 32_000
 # The class and the badge of a finding on the page, in the order of the list of codes above the table.
@@ -256,11 +258,19 @@ def write_rows_html(out: Path, title: str, rows: list[dict], findings: dict[str,
 
 
 def write_conflicts_html(out: Path, rows: list[dict], notes: list[str]) -> None:
-    """Write a self-contained HTML page of the conflicts, one row per conflict with its reasons as findings."""
-    records = [([row.get(name) for name in CONFLICT_COLUMNS],
-                [Finding("conflict", Severity.WARNING, reason) for reason in str(row.get("Reasons") or "").splitlines()])
-               for row in rows]
-    _write_html(out, "PeerCheck, Conflicts of interest", CONFLICT_COLUMNS, records, notes)
+    """Write a self-contained HTML page of the conflicts, one row per conflict with its reasons as findings.
+
+    Each line of Reasons starts with its kind, such as co-author:, which gives the code and the severity of its
+    finding. The notes stand above the table."""
+    records = []
+    for row in rows:
+        findings = []
+        for line in str(row.get("Reasons") or "").splitlines():
+            kind, _, reason = line.partition(": ")
+            severity = Severity.ERROR if kind in CONFLICT_ERRORS else Severity.WARNING
+            findings.append(Finding(f"conflict.{kind.replace(' ', '-')}", severity, reason))
+        records.append(([row.get(name) for name in CONFLICT_COLUMNS], findings))
+    _write_html(out, "PeerCheck, Conflicts of interest", CONFLICT_COLUMNS, records, [], notes)
 
 
 def _write_html(out: Path, title: str, columns, records, notes: list[str], run_notes: tuple | list = ()) -> None:

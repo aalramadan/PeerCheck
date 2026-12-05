@@ -27,13 +27,20 @@ and of the committee.
   domains. Its list of common domains opens the webmail list below. A domain counts from its
   registered name on, one label below its public suffix in the Public Suffix List (publicsuffix.org,
   MPL-2.0), which the check reads from external/publicsuffix/, such as ubc.ca for cs.ubc.ca,
-  ox.ac.uk for cs.ox.ac.uk, and etri.re.kr for mail.etri.re.kr.
+  ox.ac.uk for cs.ox.ac.uk, and etri.re.kr for mail.etri.re.kr. Alumni and noreply addresses, such
+  as a@alumni.example.edu, count as webmail. Two different institutional domains part two
+  affiliations that only look alike, such as two universities that share the name of a city.
 
-find_conflicts returns one Conflict per paper and PC member with every reason found, and the rows
-function turns the conflicts into rows for a report with the columns of COLUMNS. A person listed
-twice counts once. A PC member who is an author of the paper, by email, dblp person ID, or name, is
-reported as such. The dblp person ID is the one given or the one the dblp index resolves, and two
-different IDs make two people even under one name.
+find_conflicts returns one Conflict per paper and PC member with every reason found, the strongest
+kind first in the order of KIND_ORDER and then by paper, and the rows function turns the conflicts
+into rows for a report with the columns of COLUMNS. A person listed twice counts once. A PC member is
+an author of the paper where the email, the ORCID iD, or the dblp person ID is the same, or the name
+together with the affiliation or the email domain. A PC member who only bears the name of an author
+is a same-name pair to confirm. The dblp person ID is the one given or the one the dblp index finds
+by more than the name, and two different IDs or ORCID iDs make two people even under one name. An
+author whose name several dblp people hold takes the dblp person who wrote with another author of
+the paper, where exactly one did. Any other such person stays out of the co-author check, and
+dblp_notes counts them.
 
 Options (profile key "conflicts"):
 
@@ -60,17 +67,30 @@ import datetime
 import functools
 import json
 import re
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from itertools import islice
 
 from rapidfuzz import fuzz
 
 from peercheck import tools
-from peercheck.dblp import DblpIndex, Publication, fold, parse_pid
+from peercheck.dblp import DblpIndex, Publication, base_name, fold, parse_orcid, parse_pid
 from peercheck.models import Person
+from peercheck.progress import Progress
 
 DEFAULTS = {"coauthor_years": 3, "reference_year": None, "affiliation_min": 90, "webmail": (), "advisor_papers": None}
-COLUMNS = ("Paper", "PC member", "PC member email", "With", "Kinds", "Reasons")
+# The kinds of conflict, the strongest first. Rank 1 of a conflict is an author.
+KIND_ORDER = ("author", "co-author", "same name", "advisor", "email domain", "affiliation")
+COLUMNS = ("Rank", "Paper", "PC member", "PC member email", "With", "Kinds", "DBLP", "Reasons")
+# The ways in which the dblp index finds a person, as the report names them.
+MATCHES = {"pid": "by dblp person ID", "orcid": "by ORCID", "name": "by name",
+           "first and last name": "by first and last name", "name and affiliation": "by name and affiliation",
+           "name and co-authors": "by name and co-authors"}
+# The ways that rest on more than the name, so that one dblp person ID found this way on both sides is one person.
+SURE_MATCHES = frozenset(["pid", "orcid", "name and affiliation", "name and co-authors"])
+# Labels of an address below its registered domain that name no institution of today, such as alumni.
+NO_INSTITUTION_LABELS = frozenset(["alum", "alumni", "noreply"])
 LISTED_PAPERS = 3
 FIRST_PAPERS = 10
 ADVISOR_YEARS = 5
@@ -93,7 +113,10 @@ FUZZY_WORD_MIN = 5
 # OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 # Words that people give for no affiliation, such as N/A, which PeerCheck adds to the stop words.
-PLACEHOLDER_WORDS = frozenset(["a", "affiliation", "employed", "n", "na", "no", "researcher", "retired", "self"])
+PLACEHOLDER_WORDS = frozenset([
+    "a", "affiliation", "employed", "independent", "n", "na", "no", "none", "phd", "researcher", "retired", "self",
+    "student", "students", "unaffiliated",
+])
 # Country names that PeerCheck adds to the weak words, since a shared country never makes a conflict.
 COUNTRY_WORDS = frozenset([
     "albania", "algeria", "argentina", "armenia", "austria", "azerbaijan", "bangladesh", "belarus", "belgium",
@@ -194,13 +217,19 @@ WEBMAIL_PROVIDERS = frozenset(["gmail", "googlemail", "hotmail", "outlook", "liv
 
 @dataclass(frozen=True)
 class Conflict:
-    """One possible conflict between a PC member and a paper, with every reason found."""
+    """One possible conflict between a PC member and a paper, with every reason found as a kind and a text."""
 
     paper_id: int
     member: Person
     others: tuple[Person, ...]
     kinds: tuple[str, ...]
-    reasons: tuple[str, ...]
+    reasons: tuple[tuple[str, str], ...]
+    matches: str = ""
+
+    @property
+    def rank(self) -> int:
+        """Return the place of the strongest kind in KIND_ORDER, from 1 for an author."""
+        return min(KIND_ORDER.index(kind) for kind in self.kinds) + 1
 
 
 def find_conflicts(
@@ -208,46 +237,107 @@ def find_conflicts(
     committee: list[Person],
     index: DblpIndex | None = None,
     options: dict | None = None,
+    progress: bool = False,
 ) -> list[Conflict]:
-    """Return the possible conflicts of each paper with each PC member."""
+    """Return the possible conflicts of each paper with each PC member, the strongest first and then by paper, and
+    show the papers compared so far if asked."""
     settings = {**DEFAULTS, **(options or {})}
     since = _since(settings)
     extra = settings["webmail"] or ()
     webmail = WEBMAIL | {domain.strip().lower() for domain in ([extra] if isinstance(extra, str) else extra)}
-    minimum = int(settings["affiliation_min"])
     advisor = int(settings["advisor_papers"] or 0)
     profiles = _Profiles(index, since, webmail)
     members = [profiles.of(member) for member in dict.fromkeys(committee)]
+    places = _Affiliations([member.person.affiliation for member in members], int(settings["affiliation_min"]))
+    shown = Progress("Papers compared with the committee", len(authors)) if progress else None
     found = []
     for paper_id in sorted(authors):
-        people = [profiles.of(author) for author in dict.fromkeys(authors[paper_id])]
+        listed = list(dict.fromkeys(authors[paper_id]))
+        people = [profiles.on_paper(author, listed) for author in listed]
         for member in members:
-            kinds: list[str] = []
-            reasons: list[str] = []
-            others: list[Person] = []
+            reasons: list[tuple[str, str]] = []
+            others: list[_Profile] = []
             for author in people:
-                pair = _pair(author, member, since, minimum, advisor)
+                pair = _pair(author, member, since, places, advisor)
                 if pair:
-                    others.append(author.person)
-                    kinds.extend(kind for kind, _ in pair if kind not in kinds)
-                    reasons.extend(reason for _, reason in pair)
-            if kinds:
-                found.append(Conflict(paper_id, member.person, tuple(others), tuple(kinds), tuple(reasons)))
-    return found
+                    others.append(author)
+                    reasons.extend(pair)
+            if reasons:
+                reasons.sort(key=lambda reason: KIND_ORDER.index(reason[0]))
+                found.append(Conflict(
+                    paper_id, member.person, tuple(other.person for other in others),
+                    tuple(dict.fromkeys(kind for kind, _ in reasons)), tuple(reasons),
+                    "; ".join(f"{p.person.name}: {_match(p)}" for p in (member, *others)) if index is not None else "",
+                ))
+        if shown is not None:
+            shown.advance()
+    if shown is not None:
+        shown.close()
+    return sorted(found, key=lambda conflict: conflict.rank)
 
 
 def rows(conflicts: list[Conflict]) -> list[dict[str, str]]:
-    """Return the conflicts as rows for a report, keyed by the names of COLUMNS."""
+    """Return the conflicts as rows for a report, keyed by the names of COLUMNS, each reason after its kind."""
     return [
         dict(zip(COLUMNS, (
-            str(c.paper_id), c.member.name, c.member.email, "; ".join(p.name for p in c.others), "; ".join(c.kinds),
-            "\n".join(c.reasons),
+            str(c.rank), str(c.paper_id), c.member.name, c.member.email, "; ".join(p.name for p in c.others),
+            "; ".join(c.kinds), c.matches, "\n".join(f"{kind}: {reason}" for kind, reason in c.reasons),
         )))
         for c in conflicts
     ]
 
 
-@functools.cache
+def workload(authors: dict[int, list[Person]], committee: list[Person]) -> str:
+    """Return one sentence on the number of pairs of an author and a PC member that the check compares."""
+    listed = sum(len(dict.fromkeys(group)) for group in authors.values())
+    members = len(dict.fromkeys(committee))
+    return (f"Comparing {_counted(listed, 'author')} with {_counted(members, 'committee member')}, "
+            f"{_counted(listed * members, 'pair')}.")
+
+
+def summary(conflicts: list[Conflict]) -> str:
+    """Return one sentence that counts the conflicts by their strongest kind."""
+    if not conflicts:
+        return "No possible conflicts."
+    counts = Counter(KIND_ORDER[conflict.rank - 1] for conflict in conflicts)
+    kinds = ", ".join(f"{counts[kind]:,} {kind}" for kind in KIND_ORDER if counts[kind])
+    return f"{_counted(len(conflicts), 'possible conflict')}: {kinds}."
+
+
+def dblp_notes(authors: dict[int, list[Person]], committee: list[Person], index: DblpIndex | None) -> list[str]:
+    """Return sentences that count how DBLP matched the people and name the members it could not tell apart."""
+    if index is None:
+        return []
+    profiles = _Profiles(index, 0, WEBMAIL)
+    seen: dict[Person, _Profile] = {}
+    for paper_id in sorted(authors):
+        listed = list(dict.fromkeys(authors[paper_id]))
+        for author in listed:
+            if author not in seen or seen[author].records:
+                seen[author] = profiles.on_paper(author, listed)
+    members = [profiles.of(member) for member in dict.fromkeys(committee)]
+    for member in members:
+        seen.setdefault(member.person, member)
+    matched = Counter(profile.method for profile in seen.values() if profile.method in MATCHES)
+    ways = ", ".join(f"{matched[method]:,} {label}" for method, label in MATCHES.items() if matched[method])
+    notes = [f"DBLP matched {sum(matched.values()):,} of {len(seen):,} people{': ' + ways if ways else ''}."]
+    ambiguous = sum(1 for profile in seen.values() if profile.records)
+    if ambiguous:
+        note = (f"{_counted(ambiguous, 'person', 'people')} {'bears' if ambiguous == 1 else 'bear'} a name that several dblp people hold "
+                f"and {'stays' if ambiguous == 1 else 'stay'} out of the co-author check.")
+        unclear = [f"{m.person.name} ({m.records:,} dblp people)" for m in members if m.records]
+        if unclear:
+            note += (f" Committee members among them: {', '.join(unclear)}. A dblp person ID in the dblp column of "
+                     "the committee file brings each in.")
+        notes.append(note)
+    notes += [f"The dblp person ID {profile.pid} of {profile.person.name} is not in DBLP."
+              for profile in seen.values() if profile.method == "pid not found"]
+    unknown = sum(1 for profile in seen.values() if profile.method == "no match")
+    if unknown:
+        notes.append(f"{_counted(unknown, 'person', 'people')} {'is' if unknown == 1 else 'are'} not in DBLP.")
+    return notes
+
+
 def affiliation_match(first: str, second: str, minimum: int = DEFAULTS["affiliation_min"]) -> str:
     """Return the affiliation words that make two affiliations match, or an empty string."""
     for one in first.split(";"):
@@ -281,9 +371,14 @@ class _Profile:
     person: Person
     email: str
     domain: str
+    orcid: str
     pid: str
+    sure: bool
     name: str
+    method: str
+    names: tuple[str, ...]
     records: int
+    candidates: tuple[tuple[str, tuple[str, ...]], ...]
     papers: dict[str, Publication]
     works: dict[str, Publication]
 
@@ -294,43 +389,114 @@ class _Profiles:
     def __init__(self, index: DblpIndex | None, since: int, webmail: frozenset[str]) -> None:
         self.index, self.since, self.webmail = index, since, webmail
         self.cache: dict[Person, _Profile] = {}
+        self.coauthors: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
 
     def of(self, person: Person) -> _Profile:
         """Return the profile of a person, whose dblp person ID is the one the index resolves or else the one given."""
         if person not in self.cache:
             identity = self.index.identity(person) if self.index is not None else None
             ambiguous = identity is not None and identity.ambiguous
-            domain = org_domain(person.email)
-            papers = self.index.publications_of(person) if identity is not None else []
-            dated = [p for p in papers if p.year is not None]
+            method = identity.method if identity is not None else ""
+            given = parse_pid(person.dblp)
+            known = identity is not None and not ambiguous
             self.cache[person] = _Profile(
                 person=person,
                 email=person.email.strip().lower(),
-                domain="" if _webmail(domain, self.webmail) else domain,
-                pid=(identity.pid if identity is not None and not ambiguous else "") or parse_pid(person.dblp),
+                domain=self._institution(person.email),
+                orcid=parse_orcid(person.dblp),
+                pid=(identity.pid if known else "") or given,
+                sure=bool(given) or method in SURE_MATCHES,
                 name=fold(person.name),
+                method=method,
+                names=identity.names if identity is not None else (),
                 records=identity.records if ambiguous else 0,
-                papers={p.key: p for p in sorted(dated, key=lambda p: p.year)},
-                works={p.key: p for p in dated if p.year >= self.since},
+                candidates=identity.candidates if ambiguous else (),
+                **self._dated(self.index.publications_of(person) if known else []),
             )
         return self.cache[person]
 
+    def on_paper(self, person: Person, listed: list[Person]) -> _Profile:
+        """Return the profile of an author of a paper, as the one dblp person of the name who wrote with another
+        author of the paper, where exactly one did."""
+        profile = self.of(person)
+        if not profile.candidates:
+            return profile
+        exact: set[str] = set()
+        loose: set[str] = set()
+        for fellow in listed:
+            other = self.of(fellow)
+            if fellow == person:
+                continue
+            if other.names and not other.records:
+                exact.update(other.names)
+            else:
+                loose.update(fold(base_name(name)) for name in other.names or (fellow.name,))
+        fitting = [(pid, names) for pid, names in profile.candidates if self._wrote_with(pid, names, exact, loose)]
+        if len(fitting) != 1:
+            return profile
+        pid, names = fitting[0]
+        return replace(profile, pid=pid, sure=True, method="name and co-authors", names=names, records=0,
+                       candidates=(), **self._dated(self.index.publications_under(names)))
 
-def _pair(author: _Profile, member: _Profile, since: int, minimum: int, advisor: int) -> list[tuple[str, str]]:
-    how = _same(author, member)
+    def _wrote_with(self, pid: str, names: tuple[str, ...], exact: set[str], loose: set[str]) -> bool:
+        if pid not in self.coauthors:
+            others = {name for p in self.index.publications_under(names) for name in p.authors} - set(names)
+            self.coauthors[pid] = frozenset(others), frozenset(fold(base_name(name)) for name in others)
+        theirs, folded = self.coauthors[pid]
+        return not theirs.isdisjoint(exact) or not folded.isdisjoint(loose)
+
+    def _dated(self, papers: list[Publication]) -> dict[str, dict[str, Publication]]:
+        dated = sorted((p for p in papers if p.year is not None), key=lambda p: p.year)
+        return {"papers": {p.key: p for p in dated}, "works": {p.key: p for p in dated if p.year >= self.since}}
+
+    def _institution(self, email: str) -> str:
+        domain = org_domain(email)
+        host = email.rpartition("@")[2].strip().lower()
+        below = host.removesuffix(domain).split(".")
+        return "" if _webmail(domain, self.webmail) or not NO_INSTITUTION_LABELS.isdisjoint(below) else domain
+
+
+class _Affiliations:
+    """The affiliation words that each author affiliation shares with each committee affiliation, held for one run."""
+
+    def __init__(self, members: Iterable[str], minimum: int) -> None:
+        self.members = tuple(dict.fromkeys(member for member in members if member.strip()))
+        self.minimum = minimum
+        self.found: dict[str, dict[str, str]] = {}
+
+    def words(self, author: str, member: str) -> str:
+        """Return the words that make the two affiliations match, comparing each author affiliation once."""
+        if author not in self.found:
+            # Only the matches stay, so that the memory grows with the matches and not with the pairs.
+            self.found[author] = {
+                other: words for other in self.members
+                if author.strip() and (words := affiliation_match(author, other, self.minimum))
+            }
+        return self.found[author].get(member, "")
+
+
+def _pair(author: _Profile, member: _Profile, since: int, places: _Affiliations, advisor: int) -> list[tuple[str, str]]:
+    apart = bool(author.domain and member.domain and author.domain != member.domain)
+    words = "" if apart else places.words(author.person.affiliation, member.person.affiliation)
+    same_domain = bool(author.domain) and author.domain == member.domain
+    how = _tie(author, member, same_domain, words)
     if how:
         return [("author", f"{member.person.name} is an author of the paper (same {how})")]
     found = []
-    joint = [author.works[key] for key in author.works.keys() & member.works.keys()]
-    if joint:
-        found.append(("co-author", _coauthor_reason(member, author, joint, since)))
-    advised = advisor and _advisor_reason(member, author, advisor)
-    if advised:
-        found.append(("advisor", advised))
-    if author.domain and author.domain == member.domain:
+    named = _same_name(author, member, apart)
+    if named:
+        found.append(("same name", named))
+    # Two names of one dblp person share every paper, which makes no co-author.
+    if not (author.pid and author.pid == member.pid):
+        joint = [author.works[key] for key in author.works.keys() & member.works.keys()]
+        if joint:
+            found.append(("co-author", _coauthor_reason(member, author, joint, since)))
+        advised = advisor and _advisor_reason(member, author, advisor)
+        if advised:
+            found.append(("advisor", advised))
+    if same_domain:
         reason = f"{member.person.name} and {author.person.name} share the email domain {author.domain}"
         found.append(("email domain", reason))
-    words = affiliation_match(author.person.affiliation, member.person.affiliation, minimum)
     if words:
         reason = (f"{member.person.name} ({member.person.affiliation}) and {author.person.name} "
                   f"({author.person.affiliation}) share the words {words}")
@@ -338,17 +504,63 @@ def _pair(author: _Profile, member: _Profile, since: int, minimum: int, advisor:
     return found
 
 
+def _tie(author: _Profile, member: _Profile, same_domain: bool, words: str) -> str:
+    """Return what makes two people one person, or an empty string."""
+    if author.email and author.email == member.email:
+        return "email"
+    if author.orcid and member.orcid:
+        return "ORCID" if author.orcid == member.orcid else ""
+    if author.pid and member.pid and author.pid == member.pid and author.sure and member.sure:
+        return "dblp person ID"
+    if not _alike(author, member):
+        return ""
+    return "name and email domain" if same_domain else "name and affiliation" if words else ""
+
+
+def _same_name(author: _Profile, member: _Profile, apart: bool) -> str:
+    """Return the reason to confirm whether a member who bears the name of an author is that author."""
+    if not _alike(author, member):
+        return ""
+    if author.name != member.name:
+        return (f"{member.person.name} and the author {author.person.name} match one dblp person, {author.pid}, by "
+                "name alone; confirm whether they are one person")
+    detail = f", and both match the dblp person {author.pid} by name alone" if author.pid == member.pid else ""
+    if apart:
+        detail += f", and their email domains differ ({author.domain}, {member.domain})"
+    return (f"{member.person.name} has the same name as an author of the paper, while no email, ORCID, dblp person "
+            f"ID, or affiliation ties the two{detail}; confirm whether they are one person")
+
+
+def _alike(first: _Profile, second: _Profile) -> bool:
+    """Tell whether two people may be one: the same name or one dblp person, and no two IDs that part them."""
+    if first.orcid and second.orcid and first.orcid != second.orcid:
+        return False
+    if first.pid and second.pid:
+        return first.pid == second.pid
+    return bool(first.name) and first.name == second.name
+
+
+def _match(profile: _Profile) -> str:
+    """Return how DBLP matched a person, for the DBLP column of the report."""
+    if profile.method in MATCHES:
+        return f"dblp {profile.pid} {MATCHES[profile.method]}"
+    if profile.records:
+        return f"{profile.records:,} dblp people of this name"
+    if profile.method == "pid not found":
+        return f"dblp {profile.pid} not found"
+    return "not in dblp"
+
+
+def _counted(count: int, noun: str, plural: str = "") -> str:
+    return f"{count:,} {noun if count == 1 else plural or noun + 's'}"
+
+
 def _coauthor_reason(member: _Profile, other: _Profile, joint: list[Publication], since: int) -> str:
     joint = sorted(joint, key=lambda p: (-(p.year or 0), p.key))
     listed = "; ".join(f"{p.title} ({p.year}, dblp {p.key})" for p in joint[:LISTED_PAPERS])
     more = f"; and {len(joint) - LISTED_PAPERS} more" if len(joint) > LISTED_PAPERS else ""
     papers = "1 dblp paper" if len(joint) == 1 else f"{len(joint)} dblp papers"
-    reason = f"{member.person.name} and {other.person.name} wrote {papers} together since {since}: {listed}{more}"
-    for profile in (member, other):
-        if profile.records:
-            reason += (f". The name {profile.person.name} matches {profile.records} dblp person records; "
-                       "confirm the person")
-    return reason
+    return f"{member.person.name} and {other.person.name} wrote {papers} together since {since}: {listed}{more}"
 
 
 def _advisor_reason(first: _Profile, second: _Profile, minimum: int) -> str:
@@ -519,15 +731,6 @@ def _public_suffixes() -> tuple[frozenset[str], frozenset[str]]:
     rules = {line.split()[0] for line in lines if line.strip() and not line.startswith("//")}
     # The rule * applies where no other rule does, which makes an unknown top-level domain a public suffix.
     return frozenset(r for r in rules if r[0] != "!") | {"*"}, frozenset(r[1:] for r in rules if r[0] == "!")
-
-
-def _same(first: _Profile, second: _Profile) -> str:
-    if first.email and first.email == second.email:
-        return "email"
-    if first.pid and second.pid:
-        # Two dblp persons are two people, even under one name.
-        return "dblp person ID" if first.pid == second.pid else ""
-    return "name" if first.name and first.name == second.name else ""
 
 
 def _webmail(domain: str, webmail: frozenset[str]) -> bool:
