@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 # The most characters of the text that a finding shows as its evidence.
 EVIDENCE_LIMIT = 120
+# The end of the code of a finding that reports a check that could not run, such as layout.error.
+FAILED_CHECK = ".error"
 
 
 class Severity(enum.Enum):
@@ -50,9 +52,20 @@ def excerpt(text: str, limit: int = EVIDENCE_LIMIT) -> str:
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
+def is_failed_check(finding: Finding) -> bool:
+    """Return True if the finding says that a check could not run, which says nothing about the paper itself."""
+    return finding.check.endswith(FAILED_CHECK)
+
+
+def failed_checks(findings: list[Finding]) -> list[str]:
+    """Return the names of the checks that could not run, such as references, each once and in order."""
+    names = [f.check.removesuffix(FAILED_CHECK) for f in findings if is_failed_check(f)]
+    return list(dict.fromkeys(names))
+
+
 def needs_review(findings: list[Finding]) -> bool:
-    """Return True if any finding is an error or a warning."""
-    return any(f.severity is not Severity.INFO for f in findings)
+    """Return True if any finding about the paper or the review itself is an error or a warning."""
+    return any(f.severity is not Severity.INFO and not is_failed_check(f) for f in findings)
 
 
 def count(findings: list[Finding], severity: Severity) -> int:
