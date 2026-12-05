@@ -1,11 +1,11 @@
 """Looks up cited works in open indexes over HTTPS, by DOI in DataCite, in Crossref, and at doi.org, and by title in
-DataCite, OpenAlex, and OpenReview. DataCite holds every arXiv preprint and Zenodo upload, Crossref the articles of most
-publishers, OpenAlex also books and older works, and OpenReview the papers of a venue before a database lists them.
-"""
+Crossref, DataCite, OpenAlex, and OpenReview, one title or many at the pace of each index. DataCite holds every arXiv
+preprint, Crossref the articles of most publishers, OpenAlex also books, and OpenReview the papers of recent venues."""
 
 from __future__ import annotations
 
 import collections
+import concurrent.futures
 import html
 import http.client
 import json
@@ -18,6 +18,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
+from peercheck.papers.reference_match import folded
+
 DATACITE_URL = "https://api.datacite.org/dois"
 CROSSREF_URL = "https://api.crossref.org/works"
 DOI_AGENCY_URL = "https://doi.org/doiRA"
@@ -26,6 +28,7 @@ OPENREVIEW_URL = "https://api2.openreview.net/notes/search"
 ARXIV_DOI = "10.48550/arxiv."
 ARXIV_VERSION = re.compile(r"v\d+$")
 NOT_WORD = re.compile(r"[^\w\s]+")
+TITLE_WORD = re.compile(r"[^\W_]+")
 MARKUP = re.compile(r"<[^>]+>")
 # DataCite, Crossref, and doi.org answer this many DOIs in one request.
 BATCH = 50
@@ -34,6 +37,8 @@ CONTAINERS = frozenset({"journal", "journal-volume", "journal-issue", "proceedin
                         "edited-book", "reference-book", "monograph", "book-series", "book-set", "report-series"})
 # A phrase such as Attention Is All You Need stands in the titles of many records, with the best matches first.
 RECORDS = 10
+# Crossref advises 2 to 5 records for a search, since its best matches come first.
+CROSSREF_ROWS = 5
 TIMEOUT = 20
 # A request that a service turns away for at most this many seconds goes out once more after that time.
 LONGEST_WAIT = 60
@@ -42,6 +47,12 @@ COME_BACK = (429, 503)
 # A failed request raises one of these, such as a refused connection, a full daily budget, an answer that ends
 # early, or an answer in another form.
 LOOKUP_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException)
+# Requests that the lookup of many titles sends to one index at the same time.
+REQUESTS_AT_ONCE = 4
+# A source pauses after this many failed requests in a row, for each of these seconds in turn with one request after
+# each pause, and gets no further request in the run once that request fails after the last pause.
+FAILURES_IN_ROW = 3
+PAUSES = (30.0, 120.0, 600.0)
 
 
 @dataclass(frozen=True)
@@ -82,8 +93,143 @@ class Budget:
 
 # OpenReview answers 20 requests a minute, and two more seconds allow for the way of a request.
 OPENREVIEW_PACE = Pace(20, 62.0)
-# Crossref answers one request for several works per second to a client that names no address.
+# Crossref answers a search or a filter once a second and one at a time to a client that names no address, and three
+# times a second and three at a time to a client that names one.
 CROSSREF_PACE = Pace(1, 1.0)
+CROSSREF_POLITE_PACE = Pace(3, 1.0)
+CROSSREF_AT_ONCE = {False: threading.BoundedSemaphore(1), True: threading.BoundedSemaphore(3)}
+# OpenAlex answers 10 requests a second to a client without a key.
+OPENALEX_PACE = Pace(10, 1.0)
+
+
+@dataclass(frozen=True)
+class Question:
+    """A title to look up, with the family name of its first cited author and its year where its entry gives them."""
+
+    title: str
+    author: str = ""
+    year: str = ""
+
+
+class Breaker:
+    """Pauses the requests of one source after failures in a row, for longer each time or for the time that the
+    source names, and stops them for the run after the last pause or once the daily budget of the source is spent."""
+
+    def __init__(self, source: str, daily_budget: bool = False, notice=None):
+        self.source = source
+        self.daily_budget = daily_budget
+        self.notice = notice or (lambda text: None)
+        self.turn = threading.Condition()
+        self.failures = self.pauses = self.left_open = 0
+        self.until = 0.0
+        self.probing = self.stopped = False
+        self.reason = ""
+
+    def admit(self) -> bool:
+        """Wait until the source takes a request, with one request alone after a pause, and tell whether it does."""
+        with self.turn:
+            while not self.stopped:
+                rest = self.until - time.monotonic()
+                if rest > 0 or self.probing:
+                    self.turn.wait(rest if rest > 0 else None)
+                    continue
+                self.probing = self.pauses > 0
+                return True
+            return False
+
+    def record(self, error: BaseException | None) -> None:
+        """Take the outcome of a request: None for an answer, or the error of a request that failed."""
+        with self.turn:
+            self.probing = False
+            if error is None:
+                self.failures = self.pauses = 0
+            elif not self.stopped and time.monotonic() >= self.until:
+                self._failed(error)
+            self.turn.notify_all()
+
+    def _failed(self, error: BaseException) -> None:
+        """Pause or stop the source after a failed request. A refusal without a time to wait from a source with a
+        daily budget means that the budget is spent."""
+        self.failures += 1
+        named = _named_wait(error)
+        refused = isinstance(error, urllib.error.HTTPError) and error.code == 429
+        if self.daily_budget and refused and (named is None or named > PAUSES[-1]):
+            self._stop("since its daily budget is spent until midnight UTC")
+            return
+        if named is not None and named > PAUSES[-1]:
+            self._stop(f"since it asked for a wait of {named:g} seconds")
+            return
+        streak = self.failures >= FAILURES_IN_ROW
+        if streak and self.pauses == len(PAUSES):
+            self._stop(f"since it did not answer after a wait of {PAUSES[-1]:g} seconds")
+            return
+        wait = max(named or 0.0, PAUSES[self.pauses] if streak else 0.0)
+        if streak:
+            self.pauses += 1
+        if wait:
+            self.until = time.monotonic() + wait
+            cause = f"asked for a wait of {named:g} seconds" if named else f"did not answer {self.failures} requests"
+            self.notice(f"{self.source} {cause}, so its lookups wait {wait:g} seconds.")
+
+    def _stop(self, reason: str) -> None:
+        self.stopped, self.reason = True, reason
+        self.notice(f"{self.source} gets no further request in this run, {reason}.")
+
+
+class IndexLookups:
+    """The title lookups of one run in the open indexes, each index at its own pace and behind its own breaker, with
+    the answers in a lookup cache."""
+
+    def __init__(self, kept, notice=None):
+        self.kept = kept
+        self.notice = notice
+        self.breakers: dict[str, Breaker] = {}
+
+    def works(self, source: str, questions: list[Question], progress=None) -> list[list[Work] | None]:
+        """Return the records of an index for each question, or None where the index gave no answer.
+
+        A title that the cache holds goes out to no index, and a title that comes twice goes out once. After each
+        answer, progress, when given, gets the number of titles done and the number of all titles."""
+        breaker = self.breakers.setdefault(source, Breaker(source, source == "OpenAlex", self.notice))
+        firsts: dict[str, Question] = {}
+        for question in questions:
+            firsts.setdefault(title_key(question.title), question)
+        answers = {key: self.kept.known(source, question.title) for key, question in firsts.items()}
+        asked = [key for key, answer in answers.items() if answer is None]
+        done = len(answers) - len(asked)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=REQUESTS_AT_ONCE) as pool:
+            futures = {pool.submit(self._asked, source, firsts[key], breaker): key for key in asked}
+            for future in concurrent.futures.as_completed(futures):
+                answers[futures[future]] = future.result()
+                done += 1
+                if progress:
+                    progress(done, len(answers))
+        found = [answers[title_key(question.title)] for question in questions]
+        breaker.left_open += sum(answer is None for answer in found)
+        return found
+
+    def left_open(self) -> dict[str, int]:
+        """Return the number of lookups that each index left without an answer in the run, where it left any."""
+        return {source: breaker.left_open for source, breaker in self.breakers.items() if breaker.left_open}
+
+    def summary(self) -> list[str]:
+        """Return a sentence for each index that left lookups without an answer, for the end of a run."""
+        return [f"{source} left {breaker.left_open} lookup{'s' * (breaker.left_open != 1)} without an answer"
+                + (f", {breaker.reason}" if breaker.reason else "") + ". A later run repeats them."
+                for source, breaker in self.breakers.items() if breaker.left_open]
+
+    def _asked(self, source: str, question: Question, breaker: Breaker) -> list[Work] | None:
+        """Return the records of an index for a question once its breaker lets the request go, or None."""
+        if not breaker.admit():
+            return None
+        try:
+            works = TITLE_SEARCHES[source](question)
+        except LOOKUP_ERRORS as error:
+            breaker.record(error)
+            return None
+        breaker.record(None)
+        self.kept.keep(source, question.title, works)
+        return works
 
 
 def datacite_doi_works(dois: list[str]) -> dict[str, Work]:
@@ -111,11 +257,16 @@ def crossref_doi_works(dois: list[str]) -> dict[str, Work]:
         return {}
     query = {"filter": ",".join(f"doi:{doi.lower()}" for doi in dois), "rows": BATCH,
              "select": "DOI,title,subtitle,author,type"}
-    if os.environ.get("CROSSREF_MAILTO"):
-        query["mailto"] = os.environ["CROSSREF_MAILTO"]
-    CROSSREF_PACE.wait()
-    records = _answer(CROSSREF_URL, query)["message"]["items"]
+    records = _crossref_answer(query)["message"]["items"]
     return {record["DOI"].lower(): _crossref_work(record) for record in records}
+
+
+def crossref_works(title: str, author: str = "", year: str = "") -> list[Work]:
+    """Return the Crossref records that best match a title with the family name of its first author and its year,
+    the best matches first."""
+    words = " ".join(filter(None, (_words(title), _words(author), year)))
+    query = {"query.bibliographic": words, "rows": CROSSREF_ROWS, "select": "title,subtitle,author,type"}
+    return [_crossref_work(record) for record in _crossref_answer(query)["message"]["items"]]
 
 
 def doi_agencies(dois: list[str]) -> dict[str, str]:
@@ -147,6 +298,7 @@ def openalex_works(title: str) -> list[Work]:
              "include_xpac": "true"}
     if os.environ.get("OPENALEX_KEY"):
         query["api_key"] = os.environ["OPENALEX_KEY"]
+    OPENALEX_PACE.wait()
     return [Work(record.get("title") or "", tuple(name for author in record["authorships"]
                                                   if (name := (author.get("author") or {}).get("display_name"))))
             for record in _answer(OPENALEX_URL, query)["results"]]
@@ -160,6 +312,34 @@ def openreview_works(title: str) -> list[Work]:
     OPENREVIEW_PACE.wait()
     query = {"term": _words(title), "type": "terms", "content": "title", "source": "forum", "limit": RECORDS}
     return [_openreview_work(note["content"]) for note in _answer(OPENREVIEW_URL, query)["notes"]]
+
+
+def title_key(title: str) -> str:
+    """Return a title as its words in lower case without accents, under which the cache keeps the answers.
+
+    Case, accents, and marks such as a quote or a hyphen between two words change no search of an index, while a
+    hyphen that a line end leaves inside a word does, therefore the two parts of such a word stay apart."""
+    return " ".join(TITLE_WORD.findall(folded(title)))
+
+
+# The title search of each index by its name in a report.
+TITLE_SEARCHES = {
+    "CrossRef": lambda question: crossref_works(question.title, question.author, question.year),
+    "DataCite": lambda question: datacite_works(question.title),
+    "OpenAlex": lambda question: openalex_works(question.title),
+    "OpenReview": lambda question: openreview_works(question.title),
+}
+
+
+def _crossref_answer(query: dict) -> dict:
+    """Return the answer of Crossref at the pace and with the requests at once of its public pool, or of its polite
+    pool for a client that names the address in CROSSREF_MAILTO."""
+    polite = bool(os.environ.get("CROSSREF_MAILTO"))
+    if polite:
+        query = {**query, "mailto": os.environ["CROSSREF_MAILTO"]}
+    with CROSSREF_AT_ONCE[polite]:
+        (CROSSREF_POLITE_PACE if polite else CROSSREF_PACE).wait()
+        return _answer(CROSSREF_URL, query)
 
 
 def _datacite_work(attributes: dict) -> Work:
@@ -206,6 +386,12 @@ def _answer(url: str, query: dict) -> dict | list:
             raise
     time.sleep(int(wait))
     return _json(request)
+
+
+def _named_wait(error: BaseException) -> float | None:
+    """Return the seconds in the Retry-After header of a refused request, if it names them."""
+    named = (getattr(error, "headers", None) or {}).get("Retry-After") or ""
+    return float(named) if named.strip().isdigit() else None
 
 
 def _json(request: urllib.request.Request) -> dict | list:

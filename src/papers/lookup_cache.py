@@ -5,14 +5,12 @@ from __future__ import annotations
 
 import contextlib
 import json
-import re
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
-from peercheck.papers.open_indexes import Work
-from peercheck.papers.reference_match import folded
+from peercheck.papers.open_indexes import Work, title_key
 
 DAY = 86400.0
 # OpenAlex answers 100 title searches a day without a key and 1,000 with one, at up to three per title, so a venue
@@ -21,7 +19,6 @@ DAY = 86400.0
 KEPT_DAYS = 30
 # A run waits this many seconds for another run that writes to the file.
 BUSY_SECONDS = 30.0
-TITLE_WORD = re.compile(r"[^\W_]+")
 SCHEMA = ("create table if not exists answers (source text not null, title text not null, asked real not null, "
           "works text not null, primary key (source, title))")
 
@@ -79,10 +76,3 @@ class LookupCache:
             raise
         return records
 
-
-def title_key(title: str) -> str:
-    """Return a title as its words in lower case without accents, the form under which the cache keeps it.
-
-    Case, accents, and marks such as a quote or a hyphen between two words change no search of an index, while a
-    hyphen that a line end leaves inside a word does, therefore the two parts of such a word stay apart."""
-    return " ".join(TITLE_WORD.findall(folded(title)))

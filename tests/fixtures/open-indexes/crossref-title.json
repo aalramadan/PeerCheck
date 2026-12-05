@@ -1,0 +1,7 @@
+{"status": "ok", "message-type": "work-list", "message-version": "1.0.0", "message": {
+  "facets": {}, "total-results": 2, "items-per-page": 5, "query": {"start-index": 0, "search-terms": "A made up study of patch porting Quill 2021"},
+  "items": [
+    {"title": ["A Made-Up Study of Patch Porting"], "subtitle": ["Lessons from Forks"], "type": "proceedings-article",
+     "author": [{"given": "Ada", "family": "Quill", "sequence": "first", "affiliation": []},
+                {"given": "Ben", "family": "Reed", "sequence": "additional", "affiliation": []}]},
+    {"title": ["Proceedings of a Made-Up Meeting on Patches"], "type": "proceedings"}]}}

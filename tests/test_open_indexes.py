@@ -4,13 +4,15 @@ local server.
 datacite-dois.json answers for two arXiv DOIs and crossref-dois.json for three DOIs of publishers. doi-agencies.json
 answers for six DOIs of five registration agencies and one DOI that does not exist. datacite-title.json,
 openalex-title.json, and openreview-title.json each answer for one title, the last one cut to the fields that
-PeerCheck reads.
+PeerCheck reads. crossref-title.json is a made-up answer of Crossref to a title search.
 """
 
 from __future__ import annotations
 
 import json
 import threading
+import time
+import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,7 +20,8 @@ from pathlib import Path
 import pytest
 
 from peercheck.papers import open_indexes
-from peercheck.papers.open_indexes import Work
+from peercheck.papers.lookup_cache import LookupCache
+from peercheck.papers.open_indexes import Breaker, IndexLookups, Question, Work
 
 FIXTURES = Path(__file__).parent / "fixtures" / "open-indexes"
 VASWANI = ("Ashish Vaswani", "Noam Shazeer", "Niki Parmar", "Jakob Uszkoreit", "Llion Jones", "Aidan N. Gomez",
@@ -43,7 +46,7 @@ def service(monkeypatch):
     """A stand-in for the services, in an environment without the key of OpenAlex and the address for Crossref."""
     fake = Service()
     monkeypatch.setattr(open_indexes, "_answer", fake)
-    for name in ("OPENREVIEW_PACE", "CROSSREF_PACE"):
+    for name in ("OPENREVIEW_PACE", "CROSSREF_PACE", "CROSSREF_POLITE_PACE", "OPENALEX_PACE"):
         pace = getattr(open_indexes, name)
         monkeypatch.setattr(open_indexes, name, open_indexes.Pace(pace.times.maxlen, pace.window))
     monkeypatch.delenv("OPENALEX_KEY", raising=False)
@@ -454,3 +457,271 @@ def test_answer_that_ends_early_raises_a_lookup_error(server):
     server.body, server.announced = b'{"data": [', 4000
     with pytest.raises(open_indexes.LOOKUP_ERRORS):
         open_indexes.datacite_works("A made-up title")
+
+
+def test_crossref_works_asks_for_the_title_the_first_author_and_the_year_with_a_few_records(service):
+    service.answers.append("crossref-title.json")
+    works = open_indexes.crossref_works("A made-up study of patch porting!", "Quill", "2021")
+    assert service.requests == [(open_indexes.CROSSREF_URL, {
+        "query.bibliographic": "A made up study of patch porting Quill 2021", "rows": 5,
+        "select": "title,subtitle,author,type"})]
+    assert works == [Work("A Made-Up Study of Patch Porting: Lessons from Forks", ("Ada Quill", "Ben Reed")),
+                     Work("Proceedings of a Made-Up Meeting on Patches", (), container=True)]
+
+
+def test_crossref_works_without_an_author_or_a_year_asks_for_the_title_alone(service):
+    service.answers.append({"message": {"items": []}})
+    assert open_indexes.crossref_works("A made-up title") == []
+    assert service.requests[0][1]["query.bibliographic"] == "A made up title"
+
+
+def test_crossref_works_names_the_address_of_the_user_only_when_it_is_set(service, monkeypatch):
+    service.answers.extend([{"message": {"items": []}}] * 2)
+    open_indexes.crossref_works("A made-up title")
+    monkeypatch.setenv("CROSSREF_MAILTO", "chair@example.org")
+    open_indexes.crossref_works("A made-up title")
+    assert ["mailto" in query for _url, query in service.requests] == [False, True]
+    assert service.requests[1][1]["mailto"] == "chair@example.org"
+
+
+@pytest.mark.parametrize(("address", "most"), [("", 1), ("chair@example.org", 3)])
+def test_crossref_gets_one_request_at_a_time_without_an_address_and_three_with_one(monkeypatch, address, most):
+    monkeypatch.setenv("CROSSREF_MAILTO", address)
+    monkeypatch.setattr(open_indexes, "CROSSREF_PACE", open_indexes.Pace(100, 1.0))
+    monkeypatch.setattr(open_indexes, "CROSSREF_POLITE_PACE", open_indexes.Pace(100, 1.0))
+    running, seen, turn = [0], [], threading.Lock()
+
+    def answer(url, query):
+        with turn:
+            running[0] += 1
+            seen.append(running[0])
+        time.sleep(0.05)
+        with turn:
+            running[0] -= 1
+        return {"message": {"items": []}}
+
+    monkeypatch.setattr(open_indexes, "_answer", answer)
+    requests = [threading.Thread(target=open_indexes.crossref_works, args=("A made-up title",)) for _ in range(6)]
+    for request in requests:
+        request.start()
+    for request in requests:
+        request.join(60)
+    assert max(seen) == most
+
+
+def test_openalex_gets_ten_requests_a_second(service, monkeypatch):
+    clock, waits = [1000.0], []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(open_indexes.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(open_indexes.time, "sleep", sleep)
+    service.answers.extend([{"results": []}] * 11)
+    for _request in range(11):
+        open_indexes.openalex_works("A made-up title")
+    assert waits == [1.0]
+
+
+def test_title_key_folds_case_accents_and_marks_between_words():
+    assert open_indexes.title_key("“A Made-Up Títle: on Patches.”") == "a made up title on patches"
+
+
+def _refusal(code: int, retry_after: str | None = None) -> urllib.error.HTTPError:
+    headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    return urllib.error.HTTPError("https://example.org", code, "made-up refusal", headers, None)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock of the breaker that moves only when the test moves it."""
+    now = [1000.0]
+    monkeypatch.setattr(open_indexes.time, "monotonic", lambda: now[0])
+    return now
+
+
+def test_breaker_pauses_after_three_failures_in_a_row_for_longer_each_time(clock):
+    notices = []
+    breaker = Breaker("CrossRef", notice=notices.append)
+    for _failure in range(2):
+        breaker.record(OSError("made-up outage"))
+    assert breaker.until == 0.0
+    breaker.record(OSError("made-up outage"))
+    assert breaker.until == 1030.0
+    clock[0] = 1030.0
+    breaker.record(OSError("made-up outage"))
+    assert breaker.until == 1150.0
+    assert notices == ["CrossRef did not answer 3 requests, so its lookups wait 30 seconds.",
+                       "CrossRef did not answer 4 requests, so its lookups wait 120 seconds."]
+
+
+def test_breaker_lets_the_source_come_back_after_an_answer(clock):
+    breaker = Breaker("CrossRef")
+    for _failure in range(3):
+        breaker.record(OSError("made-up outage"))
+    clock[0] = 1030.0
+    breaker.record(None)
+    breaker.record(OSError("made-up outage"))
+    assert (breaker.failures, breaker.pauses, breaker.until, breaker.stopped) == (1, 0, 1030.0, False)
+
+
+def test_breaker_stops_the_source_once_the_request_after_its_last_pause_fails(clock):
+    breaker = Breaker("CrossRef")
+    for _failure in range(3 + len(open_indexes.PAUSES)):
+        clock[0] = max(clock[0], breaker.until)
+        breaker.record(OSError("made-up outage"))
+    assert breaker.stopped and breaker.reason == "since it did not answer after a wait of 600 seconds"
+    assert not breaker.admit()
+
+
+def test_breaker_takes_no_failure_while_the_source_pauses(clock):
+    breaker = Breaker("CrossRef")
+    for _failure in range(5):
+        breaker.record(OSError("made-up outage"))
+    assert (breaker.failures, breaker.pauses, breaker.until) == (3, 1, 1030.0)
+
+
+def test_breaker_waits_the_time_that_the_source_names(clock):
+    notices = []
+    breaker = Breaker("DataCite", notice=notices.append)
+    breaker.record(_refusal(503, "90"))
+    assert breaker.until == 1090.0 and not breaker.stopped
+    assert notices == ["DataCite asked for a wait of 90 seconds, so its lookups wait 90 seconds."]
+
+
+def test_breaker_stops_a_source_that_names_a_longer_wait_than_its_last_pause(clock):
+    breaker = Breaker("DataCite")
+    breaker.record(_refusal(429, "3600"))
+    assert breaker.stopped
+
+
+@pytest.mark.parametrize("retry_after", [None, "40000"])
+def test_breaker_stops_a_source_with_a_daily_budget_at_once_when_it_refuses_without_a_short_wait(clock, retry_after):
+    notices = []
+    breaker = Breaker("OpenAlex", daily_budget=True, notice=notices.append)
+    breaker.record(_refusal(429, retry_after))
+    assert breaker.stopped
+    assert notices == [("OpenAlex gets no further request in this run, since its daily budget is spent until "
+                       "midnight UTC.")]
+
+
+def test_breaker_of_a_source_without_a_daily_budget_takes_a_refusal_without_a_wait_as_a_failure(clock):
+    breaker = Breaker("CrossRef")
+    breaker.record(_refusal(429))
+    assert (breaker.stopped, breaker.failures) == (False, 1)
+
+
+def test_breaker_lets_one_request_alone_go_after_a_pause(monkeypatch):
+    monkeypatch.setattr(open_indexes, "PAUSES", (0.05, 0.05, 0.05))
+    breaker = Breaker("CrossRef")
+    for _failure in range(3):
+        breaker.record(OSError("made-up outage"))
+    assert breaker.admit()
+    second = threading.Thread(target=breaker.admit, daemon=True)
+    second.start()
+    second.join(0.3)
+    assert second.is_alive()
+    breaker.record(None)
+    second.join(5)
+    assert not second.is_alive()
+
+
+class Index:
+    """Stands in for the title search of an index: answers from a list per title, or fails, and counts the
+    requests."""
+
+    def __init__(self, answers=None, failing=()):
+        self.answers = answers or {}
+        self.failing = set(failing)
+        self.asked: list[tuple[str, str, str]] = []
+        self.turn = threading.Lock()
+
+    def __call__(self, title, author="", year=""):
+        with self.turn:
+            self.asked.append((title, author, year))
+        if title in self.failing:
+            raise OSError("made-up outage")
+        return self.answers.get(title, [])
+
+
+@pytest.fixture
+def lookups(tmp_path, monkeypatch):
+    """Lookups of one run with a stand-in for Crossref and a cache in the folder of the test."""
+    index = Index({"A made-up title on patches": [Work("A made-up title on patches", ("Ada Quill",))]})
+    monkeypatch.setattr(open_indexes, "crossref_works", index)
+    return IndexLookups(LookupCache(tmp_path / "kept.sqlite")), index
+
+
+def test_index_lookups_return_the_records_of_each_question_in_order(lookups):
+    run, index = lookups
+    found = run.works("CrossRef", [Question("A made-up title on patches", "Quill", "2021"),
+                                   Question("A made-up title that no index holds")])
+    assert found == [[Work("A made-up title on patches", ("Ada Quill",))], []]
+    assert sorted(index.asked) == [("A made-up title on patches", "Quill", "2021"),
+                                   ("A made-up title that no index holds", "", "")]
+
+
+def test_index_lookups_ask_once_for_a_title_that_comes_twice_in_another_form(lookups):
+    run, index = lookups
+    found = run.works("CrossRef", [Question("A made-up title on patches"), Question("A Made-Up Title on Patches.")])
+    assert found[0] == found[1] and len(index.asked) == 1
+
+
+def test_index_lookups_take_a_kept_answer_without_a_request(lookups):
+    run, index = lookups
+    kept = [Work("A made-up title on ports", ("Ben Reed",))]
+    run.kept.keep("CrossRef", "A made-up title on ports", kept)
+    assert run.works("CrossRef", [Question("A made-up title on ports")]) == [kept]
+    assert index.asked == []
+
+
+def test_index_lookups_keep_no_answer_of_a_failed_request_and_count_it_as_left_open(lookups):
+    run, index = lookups
+    index.failing.add("A made-up title on patches")
+    assert run.works("CrossRef", [Question("A made-up title on patches")] * 2) == [None, None]
+    assert run.kept.known("CrossRef", "A made-up title on patches") is None
+    assert run.left_open() == {"CrossRef": 2}
+    assert run.summary() == ["CrossRef left 2 lookups without an answer. A later run repeats them."]
+
+
+def test_index_lookups_send_no_request_to_a_stopped_index_and_say_why_at_the_end(lookups):
+    run, _index = lookups
+    run.breakers["OpenAlex"] = Breaker("OpenAlex", daily_budget=True)
+    run.breakers["OpenAlex"].record(_refusal(429))
+    assert run.works("OpenAlex", [Question("A made-up title on patches")]) == [None]
+    assert run.summary() == [("OpenAlex left 1 lookup without an answer, since its daily budget is spent until "
+                             "midnight UTC. A later run repeats them.")]
+
+
+def test_index_lookups_report_progress_after_each_answer(lookups):
+    run, _index = lookups
+    run.kept.keep("CrossRef", "A made-up title on ports", [])
+    steps = []
+    questions = [Question("A made-up title on ports"), Question("A made-up title on patches"),
+                 Question("A made-up title on forks")]
+    run.works("CrossRef", questions, progress=lambda done, total: steps.append((done, total)))
+    assert sorted(steps) == [(2, 3), (3, 3)]
+
+
+def test_index_lookups_give_each_index_its_own_breaker(lookups, monkeypatch):
+    run, _index = lookups
+    monkeypatch.setattr(open_indexes, "datacite_works", Index(failing={"A made-up title on patches"}))
+    run.works("DataCite", [Question("A made-up title on patches")])
+    run.works("CrossRef", [Question("A made-up title on patches")])
+    assert (run.breakers["DataCite"].failures, run.breakers["CrossRef"].failures) == (1, 0)
+    assert not run.breakers["DataCite"].daily_budget
+
+
+def test_index_lookups_stop_openalex_at_once_once_its_daily_budget_is_spent(lookups, monkeypatch):
+    run, _index = lookups
+    asked = []
+
+    def spent(title):
+        asked.append(title)
+        raise _refusal(429)
+
+    monkeypatch.setattr(open_indexes, "openalex_works", spent)
+    titles = [Question(f"A made-up title number {number}") for number in range(30)]
+    assert run.works("OpenAlex", titles) == [None] * 30
+    assert len(asked) <= open_indexes.REQUESTS_AT_ONCE
