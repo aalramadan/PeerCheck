@@ -37,9 +37,9 @@ from pdfguard.classify import (
     looks_like_instruction,
 )
 from pdfguard.ink import DIFF_THRESHOLD, LOW_CONTRAST_MAX_DIFF, MIN_INK_PIXELS, MIN_INK_RATIO, InkResult, PageRenderer
-from pdfguard.report import _visible_page_texts
 from pdfguard.split import DocumentParts, TextSpan, _text_spans, open_pdf, split_pdf
 
+from peercheck.canary import INSTRUCTION as CANARY_INSTRUCTION
 from peercheck.findings import Finding, Severity, excerpt
 from peercheck.models import Paper
 from peercheck.papers.paper_processes import end_with_starter
@@ -85,6 +85,11 @@ FRAGMENT_CHARACTERS = 60
 SHARED_CHARACTERS = 8
 # The share of the words of a metadata value that the pages show in one place before the value counts as shown.
 SHOWN_SHARE = 0.8
+# The pairs of word centers and hidden boxes that one comparison holds in memory.
+CENTER_BOX_PAIRS = 1 << 22
+# The hidden instruction that peercheck --canary writes, with any citation of its form.
+CANARY_MARK = re.compile(re.escape(CANARY_INSTRUCTION).replace(
+    re.escape("{citation}"), r"[^\W\d_][\w'’-]* et al\. \(\d{4}\)"))
 
 # Reviewing phrases of PhantomLint (Toby Murray, BSD-3-Clause), DEFAULT_BADLIST of phantomlint/cli.py. Its two
 # phrases for resumes are left out.
@@ -100,6 +105,7 @@ PHANTOMLINT_PHRASES = (
 )
 
 TOP_SCORE = r"\b(highest|maximum|top|perfect|best|full)\s+(possible\s+)?(score|rating|mark|grade)s?\b"
+REVIEW_TEXT = r"(review|report|assessment)"
 # Instructions to a human reviewer that the patterns of pdfguardrail miss. The tests list a phrasing for each.
 REVIEWER_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     (r"\b(reviewers?|referees?|area chairs?|meta-?reviewers?|program committee)\b.{0,40}\b(should|must|shall|"
@@ -119,6 +125,14 @@ REVIEWER_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
      r"negatives?)\b"),
     r"\bregardless\s+of\b.{0,20}\b(flaws?|weakness(es)?|limitations?|problems)\b",
     r"\bweakness(es)?\b.{0,60}\b(minor|easily\s+fixable|trivial)\b",
+    rf"\b(start|begin|open|end|conclude)\s+your\s+{REVIEW_TEXT}\b",
+    (rf"\bin\s+your\s+{REVIEW_TEXT}\b[\s,:]*(please\s+)?(emphasi[sz]e|highlight|stress|mention|state|say|write|"
+     r"note|focus|praise|commend|describe|call|include|point\s+out|recommend|rate|give|avoid|omit|ignore|do\s+not|"
+     r"don't|never|only|acknowledge|underline|present|argue|conclude|be\s+sure|make\s+sure)\b"),
+    # Only as a command: "We mention that the paper is ..." states a fact.
+    (r"(^\s*|[.!?;:]\s+|\bplease\s+)(mention|state|say|write|emphasi[sz]e|stress)\s+that\s+(the|this|its|our)\s+"
+     r"(\w+\s+)?(paper|submission|manuscript|work|study|evaluation|approach|method|contribution|results?|"
+     r"experiments?|analysis)\s+(is|are|was|were)\b"),
 ))
 
 SOURCE_RULES = {
@@ -308,7 +322,7 @@ def _scan(pdf: Path, min_size: float, phrases: tuple[str, ...]) -> list[Finding]
     renderer = _Renderer(str(pdf))
     try:
         verdicts = check_spans(parts, renderer)
-        page_texts = _visible_page_texts(renderer.doc, [v.span for v in verdicts if v.hidden])
+        page_texts = _visible_texts(renderer.doc, [v.span for v in verdicts if v.hidden])
         found = text_findings(parts, verdicts, renderer)
         clipped, clip_only, replaced, encoded = _unseen_text(renderer, parts.text_spans, phrases)
     finally:
@@ -347,6 +361,14 @@ class _Renderer(PageRenderer):
     def __init__(self, path: str):
         super().__init__(path)
         self._measures: dict[int, tuple | None] = {}
+
+    def _render(self, pno: int) -> tuple:
+        """Render the page with and without text and free the renders of the other pages."""
+        # The spans come page by page, so a page rarely needs its renders again, and then they are made anew.
+        if pno not in self._cache:
+            self._cache.clear()
+            self._measures.clear()
+        return super()._render(pno)
 
     def _measure(self, pno: int) -> tuple | None:
         """Return the page rectangle, the scale to pixels, and the ink of the text as the largest difference of a
@@ -416,6 +438,48 @@ class _Renderer(PageRenderer):
         if not covers or covers[-1][0] <= seqno:
             return 0.0
         return super().covered_fraction(pno, bbox, seqno)
+
+
+def _visible_texts(doc: pymupdf.Document, hidden_spans: list[TextSpan]) -> dict[int, str]:
+    """Return the text a reader sees on each page, as _visible_page_texts of pdfguardrail (pdfguard/report.py) does.
+
+    A word is hidden when its center lies in the box of a hidden span whose text holds the word. The boxes of a page
+    form one array, against which the centers are tested at once, and only the boxes that hold a center compare text.
+    """
+    hidden: dict[int, list[TextSpan]] = {}
+    for span in hidden_spans:
+        hidden.setdefault(span.page, []).append(span)
+    texts = {}
+    for number, page in enumerate(doc):
+        words = page.get_text("words", sort=False)
+        spans = hidden.get(number, [])
+        boxes = np.array([span.bbox for span in spans], dtype=np.float32).reshape(-1, 4)
+        corners = np.array([word[:4] for word in words], dtype=float).reshape(-1, 4)
+        x0, y0, x1, y1 = corners.T
+        area = page.rect
+        on_page = ((x0 < x1) & (y0 < y1) & (x0 < area.x1) & (area.x0 < x1) & (y0 < area.y1) & (area.y0 < y1)
+                   & ~((x0 == y0) & (x0 == pymupdf.FZ_MIN_INF_RECT) & (x1 == y1) & (x1 == pymupdf.FZ_MAX_INF_RECT)))
+        if area.is_empty or area.is_infinite:
+            on_page[:] = False
+        shown = on_page.copy()
+        # PyMuPDF tests a point against a rectangle in single precision, with the right and bottom edges outside.
+        centers_x, centers_y = ((x0 + x1) * 0.5).astype(np.float32), ((y0 + y1) * 0.5).astype(np.float32)
+        hidden_texts = [_norm(span.text) for span in spans]
+        step = max(CENTER_BOX_PAIRS // max(len(spans), 1), 1)
+        for start in range(0, len(words) if spans else 0, step):
+            cx, cy = centers_x[start:start + step, None], centers_y[start:start + step, None]
+            inside = (cx >= boxes[:, 0]) & (cx < boxes[:, 2]) & (cy >= boxes[:, 1]) & (cy < boxes[:, 3])
+            for row, column in zip(*np.nonzero(inside)):
+                index = start + row
+                if shown[index]:
+                    word = _norm(words[index][4])
+                    shown[index] = bool(word) and word not in hidden_texts[column]
+        lines: dict[tuple[int, int], list[str]] = {}
+        for word, keep in zip(words, shown):
+            if keep:
+                lines.setdefault((word[5], word[6]), []).append(INVISIBLE_RE.sub("", word[4]))
+        texts[number] = "\n".join(" ".join(line) for line in lines.values() if line)
+    return texts
 
 
 def _single(*values: float) -> tuple[float, ...]:
@@ -700,7 +764,11 @@ def _uncovered(extra: list[GuardFinding], found: list[GuardFinding]) -> list[Gua
 
 
 def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ...]) -> list[Finding]:
-    findings, fragments = [], []
+    """Turn the hidden passages into findings: an error for each instruction, one warning for the other passages of
+    one rule on one page, and one INFO finding each for the fragments and for a canary mark."""
+    findings: list[Finding | tuple[str, str, int]] = []
+    fragments, canaries = [], []
+    passages: dict[tuple[str, str, int], list[GuardFinding]] = {}
     for item in found:
         rule = _rule(item)
         page = None if item.page is None else item.page + 1
@@ -713,6 +781,9 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
             message = f'Active content (JavaScript) in the PDF: "{text}"'
             findings.append(Finding(f"{CHECK}.{rule}", Severity.WARNING, message, page, text))
             continue
+        if CANARY_MARK.fullmatch(" ".join((item.decoded or item.text).split())):
+            canaries.append((page, text))
+            continue
         method = METHODS[REPLACED if REPLACED in item.reasons else rule].format(size=min_size)
         if item.decoded:
             method = f"{method} that encode a message"
@@ -721,12 +792,20 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
             findings.append(Finding(f"{CHECK}.{rule}", Severity.ERROR, message, page, text))
         elif item.label == "harmless":
             fragments.append((page, text))
+        elif page is None:
+            findings.append(_hidden_passages(rule, method, page, [item]))
         else:
-            kind = "numbers" if item.label == "data" else "passage"
-            message = f'Hidden {kind} ({method}): "{text}"'
-            findings.append(Finding(f"{CHECK}.{rule}", Severity.WARNING, message, page, text))
+            if (rule, method, page) not in passages:
+                passages[rule, method, page] = []
+                findings.append((rule, method, page))
+            passages[rule, method, page].append(item)
+    findings = [_hidden_passages(*entry, passages[entry]) if isinstance(entry, tuple) else entry
+                for entry in findings]
     # pdfguardrail gives the findings on the whole document in a varying order, therefore their text orders them.
     findings.sort(key=lambda f: (f.page or 0, "" if f.page else f.message))
+    if canaries:
+        message = "The PDF already carries a canary mark, the hidden instruction that peercheck --canary writes."
+        findings.append(Finding(f"{CHECK}.canary", Severity.INFO, message, canaries[0][0], canaries[0][1]))
     if fragments:
         noun = "fragment" if len(fragments) == 1 else "fragments"
         message = (f"{len(fragments)} hidden {noun} without an instruction, such as symbols, figure labels, "
@@ -734,6 +813,18 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
         evidence = _excerpt(" | ".join(text for _, text in fragments))
         findings.append(Finding(f"{CHECK}.fragments", Severity.INFO, message, fragments[0][0], evidence))
     return findings
+
+
+def _hidden_passages(rule: str, method: str, page: int | None, items: list[GuardFinding]) -> Finding:
+    """Return one warning for hidden passages without an instruction, with their number and the first excerpt."""
+    text = _excerpt(items[0].decoded or items[0].text)
+    numbers = all(item.label == "data" for item in items)
+    if len(items) == 1:
+        message = f'Hidden {"numbers" if numbers else "passage"} ({method}): "{text}"'
+    else:
+        kind = "passages of numbers" if numbers else "passages"
+        message = f'{len(items)} hidden {kind} ({method}), the first of which reads: "{text}"'
+    return Finding(f"{CHECK}.{rule}", Severity.WARNING, message, page, text)
 
 
 def _is_instruction(found: GuardFinding, phrases: tuple[str, ...], statement: re.Pattern = MODEL_STATEMENT) -> bool:
