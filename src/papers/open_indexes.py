@@ -252,9 +252,12 @@ class IndexLookups:
             return None
         try:
             works = TITLE_SEARCHES[source](question)
-        except LOOKUP_ERRORS as error:
+        except BaseException as error:
+            # The other requests wait for the outcome of a request that follows a pause, whatever the error.
             breaker.record(error)
-            return None
+            if isinstance(error, LOOKUP_ERRORS):
+                return None
+            raise
         breaker.record(None)
         self.kept.keep(source, question.title, works)
         return works

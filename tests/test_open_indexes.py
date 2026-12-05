@@ -762,3 +762,28 @@ def test_index_lookups_ask_once_more_for_a_title_that_a_single_failure_left_open
     assert run.works("CrossRef", [Question("A made-up title on patches")]) == [
         [Work("A made-up title on patches", ("Ada Quill",))]]
     assert run.left_open() == {}
+
+
+def test_index_lookups_pass_an_unexpected_error_on_without_holding_the_other_requests(lookups, monkeypatch):
+    run, _index = lookups
+    monkeypatch.setattr(open_indexes, "PAUSES", (0.01, 0.01, 0.01))
+    breaker = run.breakers["CrossRef"] = Breaker("CrossRef")
+    for _failure in range(3):
+        breaker.record(OSError("made-up outage"))
+
+    def broken(title, author="", year=""):
+        raise RuntimeError("made-up defect")
+
+    monkeypatch.setattr(open_indexes, "crossref_works", broken)
+    raised = []
+
+    def lookup():
+        try:
+            run.works("CrossRef", [Question(f"A made-up title number {number}") for number in range(3)])
+        except RuntimeError as error:
+            raised.append(error)
+
+    worker = threading.Thread(target=lookup, daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive() and len(raised) == 1
