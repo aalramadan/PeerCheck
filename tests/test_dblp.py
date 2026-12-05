@@ -115,7 +115,17 @@ class TestNames:
     def test_parse_pid_rejects_other_text(self):
         assert dblp.parse_pid("https://dblp.org/pers/hd/z/Zeller:Andreas") == ""
         assert dblp.parse_pid("https://example.org/pid/x") == ""
+        assert dblp.parse_pid("https://orcid.org/0000-0002-1825-0097") == ""
         assert dblp.parse_pid("") == ""
+
+    @pytest.mark.parametrize("text", [
+        "0000-0002-1825-009X", "https://orcid.org/0000-0002-1825-009X", "orcid.org/0000-0002-1825-009x/",
+    ])
+    def test_parse_orcid_reads_ids_and_urls(self, text):
+        assert dblp.parse_orcid(text) == "0000-0002-1825-009X"
+
+    def test_parse_orcid_rejects_other_text(self):
+        assert dblp.parse_orcid("22/2001") == dblp.parse_orcid("0000-0002-1825") == dblp.parse_orcid("") == ""
 
 
 class TestScan:
@@ -389,6 +399,29 @@ class TestIdentity:
         assert keys(index, person) == ["conf/sigsoft/Lemaitre23"]
         assert reads == ["read_people", "read_people", "read_publications"]
 
+    def test_ambiguous_identity_keeps_each_dblp_person_apart(self):
+        identity = build(Person("Ana", "Pérez")).identity(Person("Ana", "Pérez"))
+        assert identity.candidates == (("22/2001", ("Ana Pérez 0001",)), ("22/2002", ("Ana Pérez 0002",)))
+
+    def test_orcid_selects_the_person_record_that_holds_it(self, tmp_path, monkeypatch):
+        dump = write_dump(
+            tmp_path,
+            '<www key="homepages/10/0001"><author>Wei Zhang 0001</author></www>'
+            '<www key="homepages/10/0002"><author>Wei Zhang 0002</author>'
+            "<url>https://orcid.org/0000-0002-1825-009X</url></www>"
+            '<article key="journals/x/1"><author>Wei Zhang 0002</author><title>T.</title><year>2024</year></article>',
+        )
+        parsed = parsed_keys(monkeypatch)
+        person = Person("W.", "Zhang", dblp="https://orcid.org/0000-0002-1825-009X")
+        index = build(person, dump=dump)
+        identity = index.identity(person)
+        assert (identity.names, identity.pid, identity.method) == (("Wei Zhang 0002",), "10/0002", "orcid")
+        assert keys(index, person) == parsed == ["journals/x/1"]
+
+    def test_orcid_that_no_record_holds_falls_back_to_the_name(self):
+        person = Person("Jürgen", "Müller", dblp="0000-0002-1825-009X")
+        assert build(person).identity(person).method == "name"
+
     def test_unknown_pid_reports_pid_not_found(self):
         person = Person("Nobody", "Here", dblp="12/34")
         identity = build(person).identity(person)
@@ -425,6 +458,48 @@ class TestIndex:
     def test_missing_lists_the_people_the_index_was_not_built_for(self):
         index = build(Person("Jürgen", "Müller"))
         assert index.missing([Person("Jürgen", "Müller"), Person("Lena", "Brandt")]) == [Person("Lena", "Brandt")]
+
+    def test_cut_off_index_file_raises_an_error_that_asks_for_a_new_build(self, tmp_path):
+        path = tmp_path / "index.json.gz"
+        build(Person("Jürgen", "Müller")).save(path)
+        path.write_bytes(path.read_bytes()[:40])
+        with pytest.raises(ValueError, match="damaged"):
+            dblp.load_index(path)
+
+    def test_save_that_stops_midway_keeps_the_earlier_index(self, tmp_path, monkeypatch):
+        path = tmp_path / "index.json.gz"
+        build(Person("Jürgen", "Müller")).save(path)
+
+        def stop(data, handle):
+            handle.write('{"version": 3, "publi')
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(dblp.json, "dump", stop)
+        with pytest.raises(KeyboardInterrupt):
+            build(Person("Ana", "Pérez")).save(path)
+        assert dblp.load_index(path).identity(Person("Jürgen", "Müller")).names == ("Jürgen Müller",)
+        assert [file.name for file in tmp_path.iterdir()] == ["index.json.gz"]
+
+    def test_scan_shows_the_share_of_the_dump_read(self, capsys):
+        dblp.build_index(DUMP, [Person("Jürgen", "Müller")], progress=True)
+        err = capsys.readouterr().err
+        assert "DBLP person records, MB of the dump: 1 of 1" in err
+        assert "DBLP publications, MB of the dump: 1 of 1" in err
+
+    def test_scan_is_silent_by_default(self, capsys):
+        build(Person("Jürgen", "Müller"))
+        assert capsys.readouterr().err == ""
+
+    def test_index_of_the_second_version_loads_and_counts_everyone_as_missing(self, tmp_path):
+        person = Person("Jürgen", "Müller")
+        data = {"version": 2, "source": "dblp.xml", "publications": [],
+                "names": {"jurgen muller": ["name:jurgen muller|"]},
+                "identities": {"name:jurgen muller|": [["Jürgen Müller"], "11/1001", 1, False, "name"]}}
+        with gzip.open(tmp_path / "index.json.gz", "wt", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        loaded = dblp.load_index(tmp_path / "index.json.gz")
+        assert loaded.identity(person).names == ("Jürgen Müller",)
+        assert loaded.missing([person]) == [person]
 
     def test_index_of_the_first_version_loads_and_counts_everyone_as_missing(self, tmp_path):
         person = Person("Jürgen", "Müller")

@@ -5,10 +5,12 @@ character entities of dblp.dtd resolved. The index keeps, for each person of the
 names that count as that person, and the publications (key, year, title, DOI, authors) under those
 names.
 
-A person matches dblp in one of three ways.
+A person matches dblp in one of four ways.
 
 - A dblp person ID in Person.dblp, such as 12/3456 or https://dblp.org/pid/12/3456.html, selects
   the names of that person record exactly, after the crossref of a merged record.
+- An ORCID iD in Person.dblp, such as https://orcid.org/0000-0002-1825-0097, selects the person
+  record that lists it. An ORCID iD that no record lists leaves the person to the name.
 - Otherwise the name selects the person records whose names fold to the same words once the dblp
   homonym suffix, such as " 0001", is removed, together with the records whose names share the
   first and the last word, such as Lionel C. Briand for Lionel Briand, since dblp may keep one
@@ -25,12 +27,13 @@ A person matches dblp in one of three ways.
   with whole folded words in place of letters, a rapidfuzz token set ratio of at least 80, since a
   partial ratio lets ETH fit the word Netherlands. An affiliation of three letters or fewer, such as
   UW, picks no record. One surviving record resolves the name. Otherwise the identity is ambiguous
-  and keeps the names of every matching record, with their number, for a person to check.
+  and keeps the names of every matching record, with their number, and each record apart, so that
+  the conflict check can pick the record that the co-authors of a paper point to.
 
 The dump is read twice, first for the person records and then for the publications under the names
 of the matched records. Each read hands lxml only the records it may need, which it finds in the raw
 bytes. A further read of the person records runs only for a merged record whose target came earlier
-in the dump.
+in the dump. On request, each read shows the share of the dump read so far.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ import gzip
 import json
 import re
 import unicodedata
+import zlib
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import product
@@ -49,6 +53,7 @@ from lxml import etree
 from rapidfuzz import fuzz
 
 from peercheck.models import Person
+from peercheck.progress import Progress
 
 RECORDS = (
     "article", "inproceedings", "proceedings", "book", "incollection", "phdthesis", "mastersthesis", "www",
@@ -59,8 +64,9 @@ AFFILIATION_MIN = 80
 # Affiliations of at most this many letters, such as UW, may name several organizations.
 SHORT_AFFILIATION = 3
 MAX_SCANS = 3
-# An index of version 1 resolved the names by other rules. It loads, and is built again.
-INDEX_VERSION = 2
+# An index of an earlier version resolved the names by other rules or kept no homonym apart. It loads, and is built
+# again.
+INDEX_VERSION = 3
 PEOPLE = ("www", "person")
 # The start of the tags of people and of authors, cut to five bytes, the longest that CPython searches fast.
 _PEOPLE_TAGS, _AUTHOR_TAG = (b"<www", b"<pers"), b"<auth"
@@ -82,6 +88,9 @@ _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "å": "aa", "ø": 
 # The second letter of ae, oe, ue, and aa before a consonant, where the two letters may spell an umlaut.
 _DIGRAPH = re.compile(r"(?:(?<=[aou])e|(?<=a)a)(?=[b-df-hj-np-tv-z])")
 _PID = re.compile(r"(?:^|^pid/|/pid/|homepages/)([a-z0-9]+/[A-Za-z0-9_-]+)$")
+_ORCID = re.compile(r"(?:^|orcid\.org/)(\d{4}-\d{4}-\d{4}-\d{3}[\dX])$", re.IGNORECASE)
+_ORCID_URL = "orcid.org/"
+_MEGABYTE = 1 << 20
 _WORD = re.compile(r"[a-z0-9]+")
 _DOI = re.compile(r"(?:doi\.org/|^doi:)(10\.\d{4,9}/\S+)$", re.IGNORECASE)
 _ARXIV = re.compile(r"arxiv\.org/abs/([a-z.-]+/\d{7}|\d{4}\.\d{4,5})", re.IGNORECASE)
@@ -112,6 +121,8 @@ class Identity:
     records: int = 0
     ambiguous: bool = False
     method: str = "no match"
+    # The person ID and the names of each person record that an ambiguous name matches.
+    candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass
@@ -140,13 +151,17 @@ class DblpIndex:
         identity = self.identity(person)
         if identity is None:
             return []
+        found = self.publications_under(identity.names)
+        return [p for p in found if since is None or (p.year is not None and p.year >= since)]
+
+    def publications_under(self, names: Iterable[str]) -> list[Publication]:
+        """Return the indexed publications with an author under one of the dblp names, in the order of their keys."""
         if not self._by_name:
             for publication in self.publications.values():
                 for author in publication.authors:
                     self._by_name.setdefault(author, []).append(publication.key)
-        keys = sorted({key for name in identity.names for key in self._by_name.get(name, ())})
-        found = [self.publications[key] for key in keys]
-        return [p for p in found if since is None or (p.year is not None and p.year >= since)]
+        keys = sorted({key for name in names for key in self._by_name.get(name, ())})
+        return [self.publications[key] for key in keys]
 
     def find_doi(self, doi: str) -> Publication | None:
         """Return the indexed publication with a DOI, compared without case, or None."""
@@ -160,36 +175,54 @@ class DblpIndex:
         return [person for person in people if self.version != INDEX_VERSION or self.identity(person) is None]
 
     def save(self, path: Path) -> None:
-        """Write the index to a gzip-compressed JSON file."""
+        """Write the index to a gzip-compressed JSON file, which replaces the earlier file only once it is complete."""
         data = {
             "version": INDEX_VERSION,
             "source": self.source,
             "publications": [[p.key, p.year, p.title, p.doi, list(p.authors)] for p in self.publications.values()],
             "identities": {
-                key: [list(i.names), i.pid, i.records, i.ambiguous, i.method] for key, i in self.identities.items()
+                key: [list(i.names), i.pid, i.records, i.ambiguous, i.method,
+                      [[pid, list(names)] for pid, names in i.candidates]]
+                for key, i in self.identities.items()
             },
             "names": self.names,
         }
-        with gzip.open(path, "wt", encoding="utf-8") as handle:
-            json.dump(data, handle)
+        partial = path.with_name(path.name + ".partial")
+        try:
+            with gzip.open(partial, "wt", encoding="utf-8") as handle:
+                json.dump(data, handle)
+            partial.replace(path)
+        finally:
+            partial.unlink(missing_ok=True)
 
 
 def load_index(path: Path) -> DblpIndex:
-    """Read an index that DblpIndex.save wrote."""
-    with gzip.open(path, "rt", encoding="utf-8") as handle:
-        data = json.load(handle)
-    if data.get("version") not in (1, INDEX_VERSION):
-        raise ValueError(f"{path} holds a dblp index of another version; build it again")
-    return DblpIndex(
-        publications={row[0]: Publication(row[0], row[1], row[2], row[3], tuple(row[4])) for row in data["publications"]},
-        identities={
-            key: Identity(tuple(names), pid, records, ambiguous, method)
-            for key, (names, pid, records, ambiguous, method) in data["identities"].items()
-        },
-        names=data["names"],
-        source=data["source"],
-        version=data["version"],
-    )
+    """Read an index that DblpIndex.save wrote, and raise ValueError for a damaged file, such as one cut off."""
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            data = json.load(handle)
+        version = data.get("version")
+        if version not in (1, 2, INDEX_VERSION):
+            raise ValueError(f"{path} holds a dblp index of another version; build it again")
+        return DblpIndex(
+            publications={
+                row[0]: Publication(row[0], row[1], row[2], row[3], tuple(row[4])) for row in data["publications"]
+            },
+            identities={key: _identity(row) for key, row in data["identities"].items()},
+            names=data["names"],
+            source=data["source"],
+            version=version,
+        )
+    except (EOFError, zlib.error, gzip.BadGzipFile, UnicodeDecodeError, json.JSONDecodeError, AttributeError,
+            KeyError, IndexError, TypeError) as exc:
+        raise ValueError(f"the saved dblp index {path} is damaged ({exc}); build it again") from exc
+
+
+def _identity(row: list) -> Identity:
+    """Return the identity of a row of a saved index, whose candidates an index before version 3 lacks."""
+    names, pid, records, ambiguous, method, *rest = row
+    candidates = tuple((one, tuple(held)) for one, held in rest[0]) if rest else ()
+    return Identity(tuple(names), pid, records, ambiguous, method, candidates)
 
 
 def files(cache: Path) -> tuple[Path, Path, Path]:
@@ -198,17 +231,18 @@ def files(cache: Path) -> tuple[Path, Path, Path]:
     return folder / "dblp.xml.gz", folder / "dblp.dtd", folder / "coauthors.json.gz"
 
 
-def build_index(dump: Path, people: Iterable[Person], dtd: Path | None = None) -> DblpIndex:
-    """Scan the dblp dump and index the publications of the given people."""
+def build_index(dump: Path, people: Iterable[Person], dtd: Path | None = None, progress: bool = False) -> DblpIndex:
+    """Scan the dblp dump and index the publications of the given people, showing the progress of each read if asked."""
     people = list({person_key(p): p for p in people}.values())
-    scan = _Scan(dump, dtd or dump.with_name("dblp.dtd"))
+    scan = _Scan(dump, dtd or dump.with_name("dblp.dtd"), progress)
     loose = {key for p in people for key in _umlaut_keys(p.name)} - {""}
     pids = {parse_pid(p.dblp) for p in people} - {""}
+    orcids = {parse_orcid(p.dblp) for p in people} - {""}
     for _ in range(MAX_SCANS):
-        scan.read_people(loose, pids)
+        scan.read_people(loose, pids, orcids)
         identities = {person_key(p): _resolve(p, scan) for p in people}
         pids = {i.pid for i in identities.values() if i.method == "pid not found" and i.pid not in scan.pids}
-        loose = set()
+        loose, orcids = set(), set()
         if not pids:
             break
     scan.read_publications(frozenset(name for i in identities.values() for name in i.names))
@@ -268,10 +302,18 @@ def _name_words(name: str) -> tuple[str, list[str], str]:
     return (words[0] if words else ""), words[1:-1], (words[-1] if len(words) > 1 else "")
 
 
+def parse_orcid(text: str) -> str:
+    """Return the ORCID iD of an iD or an ORCID URL, with a capital X as its check character, or an empty string."""
+    match = _ORCID.search(text.strip().rstrip("/"))
+    return match.group(1).upper() if match else ""
+
+
 def person_key(person: Person) -> str:
-    """Return the key of a person in the index, by dblp person ID or else by name and affiliation."""
-    pid = parse_pid(person.dblp)
-    return f"pid:{pid}" if pid else f"name:{fold(person.name)}|{fold(person.affiliation)}"
+    """Return the key of a person in the index, by dblp person ID, by ORCID iD, or else by name and affiliation."""
+    pid, orcid = parse_pid(person.dblp), parse_orcid(person.dblp)
+    if pid:
+        return f"pid:{pid}"
+    return f"orcid:{orcid}" if orcid else f"name:{fold(person.name)}|{fold(person.affiliation)}"
 
 
 @dataclass(frozen=True)
@@ -280,6 +322,7 @@ class _Record:
     names: tuple[str, ...]
     affiliations: tuple[str, ...]
     disambiguation: bool
+    orcids: tuple[str, ...] = ()
 
 
 class _DtdResolver(etree.Resolver):
@@ -297,7 +340,7 @@ class _DtdResolver(etree.Resolver):
 class _Scan:
     """The publications and person records that the reads of one dump collected so far."""
 
-    def __init__(self, dump: Path, dtd: Path) -> None:
+    def __init__(self, dump: Path, dtd: Path, progress: bool = False) -> None:
         if not dump.is_file():
             raise FileNotFoundError(f"dblp dump not found: {dump}")
         if not dtd.is_file():
@@ -308,40 +351,47 @@ class _Scan:
         self.by_name: dict[str, list[str]] = {}
         self.by_loose: dict[str, list[str]] = {}
         self.redirects: dict[str, str] = {}
+        self.by_orcid: dict[str, str] = {}
         self.pids: set[str] = set()
         self.entities = _entities(dtd)
+        self.progress = progress
 
-    def read_people(self, loose: set[str], pids: set[str]) -> None:
-        """Read the dump once and collect the person records that the names and person IDs select."""
+    def read_people(self, loose: set[str], pids: set[str], orcids: Collection[str] = ()) -> None:
+        """Read the dump once and collect the person records that the names, person IDs, and ORCID iDs select."""
         # Targets of merged records join the wanted IDs during the read, while only the IDs wanted from
         # the start count as covered, since a target may precede its merged record in the dump.
         wanted = set(pids)
         named = _name_spans(
             lambda names: {name for name in set(names) if not loose.isdisjoint(_umlaut_keys(name))}, self.entities,
         )
+        listed = [f">https://{_ORCID_URL}{orcid}<".encode() for orcid in orcids]
 
         def spans(data: bytes, start: int, end: int) -> list[tuple[int, int]]:
             if all(data.find(tag, start, end) < 0 for tag in _PEOPLE_TAGS):
                 return []
             # A person ID selects by the key of a record, which only lxml reads.
-            return [(start, end)] if pids else named(data, start, end)
+            if pids:
+                return [(start, end)]
+            return sorted(set(named(data, start, end)) | _needle_spans(data, start, end, listed))
 
-        for element in self._elements(spans):
+        for element in self._elements(spans, "DBLP person records"):
             if element.tag in PEOPLE:
-                self._person(element, loose, wanted)
+                self._person(element, loose, wanted, orcids)
         self.pids |= pids
 
     def read_publications(self, names: frozenset[str]) -> None:
         """Read the dump once and collect the publications with an author under one of the dblp names."""
-        for element in self._elements(_name_spans(names.intersection, self.entities)):
+        for element in self._elements(_name_spans(names.intersection, self.entities), "DBLP publications"):
             if element.tag not in PEOPLE:
                 self._publication(element, names)
 
-    def _elements(self, spans: _Spans) -> Iterator[etree._Element]:
+    def _elements(self, spans: _Spans, label: str) -> Iterator[etree._Element]:
         opener = gzip.open if self.dump.suffix == ".gz" else open
         with opener(self.dump, "rb") as handle:
+            raw = handle.fileobj if isinstance(handle, gzip.GzipFile) else handle
+            shown = _DumpProgress(label, self.dump.stat().st_size, raw.tell) if self.progress else None
             events = etree.iterparse(
-                _Selected(handle, spans), events=("end",), tag=RECORDS, load_dtd=True, resolve_entities=True,
+                _Selected(handle, spans, shown), events=("end",), tag=RECORDS, load_dtd=True, resolve_entities=True,
                 no_network=True, huge_tree=True,
             )
             events.resolvers.add(_DtdResolver(self.dtd))
@@ -351,6 +401,8 @@ class _Scan:
                 element.clear()
                 while element.getprevious() is not None:
                     del element.getparent()[0]
+            if shown is not None:
+                shown.close()
 
     def _publication(self, element, names: frozenset[str]) -> None:
         authors = tuple((child.text or "").strip() for child in element if child.tag == "author")
@@ -367,7 +419,7 @@ class _Scan:
             authors=authors,
         )
 
-    def _person(self, element, loose: set[str], pids: set[str]) -> None:
+    def _person(self, element, loose: set[str], pids: set[str], orcids: Collection[str]) -> None:
         key = element.get("key", "")
         if not key.startswith(_HOMEPAGES):
             return
@@ -379,7 +431,9 @@ class _Scan:
                 pids.add(self.redirects[pid])
             return
         names = tuple((child.text or "").strip() for child in element if child.tag == "author")
-        if pid in self.records or not (pid in pids or any(not loose.isdisjoint(_umlaut_keys(name)) for name in names)):
+        listed = tuple(parse_orcid(url.text or "") for url in element if url.tag == "url" and _ORCID_URL in (url.text or ""))
+        chosen = pid in pids or not set(orcids).isdisjoint(listed)
+        if pid in self.records or not (chosen or any(not loose.isdisjoint(_umlaut_keys(name)) for name in names)):
             return
         self.records[pid] = _Record(
             pid=pid,
@@ -388,7 +442,10 @@ class _Scan:
                 (note.text or "").strip() for note in element if note.tag == "note" and note.get("type") == "affiliation"
             ),
             disambiguation="disambiguation" in (element.get("publtype") or "").split(),
+            orcids=listed,
         )
+        for orcid in listed:
+            self.by_orcid.setdefault(orcid, pid)
         for name in names:
             self.by_name.setdefault(fold(base_name(name)), []).append(pid)
             for key in _umlaut_keys(name):
@@ -402,15 +459,15 @@ class _Selected:
     instruction. From the first of these on, and where the dump defines an entity of its own, it passes unchanged.
     """
 
-    def __init__(self, handle: BinaryIO, spans: _Spans) -> None:
-        self.parts = self._parts(handle, spans)
+    def __init__(self, handle: BinaryIO, spans: _Spans, shown: _DumpProgress | None = None) -> None:
+        self.parts = self._parts(handle, spans, shown.update if shown is not None else lambda: None)
 
     def read(self, _size: int = -1) -> bytes:
         """Return the next bytes that are left of the dump, empty at its end."""
         return next((part for part in self.parts if part), b"")
 
     @staticmethod
-    def _parts(handle: BinaryIO, spans: _Spans) -> Iterator[bytes]:
+    def _parts(handle: BinaryIO, spans: _Spans, update: Callable[[], None]) -> Iterator[bytes]:
         data = handle.read(_CHUNK)
         root = _ROOT.search(data)
         plain = root is not None and b"<!ENTITY" not in data[:root.start()]
@@ -419,13 +476,40 @@ class _Selected:
         while plain and data.find(b"<!", start) < 0 and data.find(b"<?", start) < 0:
             end = _record_end_before(data, start, len(data))
             more = handle.read(_CHUNK)
+            update()
             if end == start and not more:
                 break
             # A record longer than a chunk finds its end in the bytes that follow.
             yield b"".join(data[first:last] for first, last in spans(data, start, end))
             data, start = data[end:] + more, 0
         yield data[start:]
-        yield from iter(lambda: handle.read(_CHUNK), b"")
+        while more := handle.read(_CHUNK):
+            update()
+            yield more
+
+
+class _DumpProgress:
+    """The megabytes of the dump file that one read has passed, shown with Progress."""
+
+    def __init__(self, label: str, size: int, position: Callable[[], int]) -> None:
+        self.position = position
+        self.total = max(1, -(-size // _MEGABYTE))
+        self.done = 0
+        self.progress = Progress(f"{label}, MB of the dump", self.total)
+
+    def update(self) -> None:
+        """Count the megabytes passed since the last update."""
+        done = min(self.total, self.position() // _MEGABYTE)
+        if done > self.done:
+            self.progress.advance(done - self.done)
+            self.done = done
+
+    def close(self) -> None:
+        """Count the rest of the dump and end the line."""
+        if self.done < self.total:
+            self.progress.advance(self.total - self.done)
+            self.done = self.total
+        self.progress.close()
 
 
 def _record_end_before(data: bytes, start: int, at: int) -> int:
@@ -445,14 +529,20 @@ def _name_spans(pick: Callable[[list[str]], Collection[str]], entities: dict[str
         if names is None:
             return [(start, end)]
         kept = pick(names)
-        found = set()
-        for needle in {b">" + one + b"<" for one, name in zip(raw, names) if name in kept} if kept else ():
-            at = data.find(needle, start, end)
-            while at >= 0:
-                found.add((_record_end_before(data, start, at), _RECORD_END.search(data, at).end()))
-                at = data.find(needle, at + 1, end)
-        return sorted(found)
+        needles = {b">" + one + b"<" for one, name in zip(raw, names) if name in kept} if kept else ()
+        return sorted(_needle_spans(data, start, end, needles))
     return spans
+
+
+def _needle_spans(data: bytes, start: int, end: int, needles: Iterable[bytes]) -> set[tuple[int, int]]:
+    """Return the spans of the records between two offsets that hold one of the byte strings."""
+    found = set()
+    for needle in needles:
+        at = data.find(needle, start, end)
+        while at >= 0:
+            found.add((_record_end_before(data, start, at), _RECORD_END.search(data, at).end()))
+            at = data.find(needle, at + 1, end)
+    return found
 
 
 def _texts(raw: list[bytes], entities: dict[str, str]) -> list[str] | None:
@@ -501,7 +591,10 @@ def _doi(links: list[str]) -> str:
 
 
 def _resolve(person: Person, scan: _Scan) -> Identity:
-    pid = parse_pid(person.dblp)
+    pid, orcid = parse_pid(person.dblp), parse_orcid(person.dblp)
+    if orcid in scan.by_orcid:
+        record = scan.records[scan.by_orcid[orcid]]
+        return Identity(names=record.names, pid=record.pid, records=1, method="orcid")
     if pid:
         for _ in range(MAX_SCANS + 2):
             if pid not in scan.redirects:
@@ -535,8 +628,11 @@ def _resolve(person: Person, scan: _Scan) -> Identity:
         ]
         if len(fitting) == 1:
             return Identity(names=fitting[0].names, pid=fitting[0].pid, records=1, method="name and affiliation")
-    names = tuple(dict.fromkeys(name for r in sorted(candidates, key=lambda r: r.pid) for name in r.names))
-    return Identity(names=names, records=len(candidates), ambiguous=True, method="ambiguous name")
+    ordered = sorted(candidates, key=lambda r: r.pid)
+    names = tuple(dict.fromkeys(name for r in ordered for name in r.names))
+    # A disambiguation page gathers the papers of several people, so it never stands for one person.
+    apart = tuple((r.pid, r.names) for r in ordered if not r.disambiguation)
+    return Identity(names=names, records=len(candidates), ambiguous=True, method="ambiguous name", candidates=apart)
 
 
 def _fits(name: str, keys: tuple[str, ...], record: _Record, spell: Callable[[str], tuple[str, ...]]) -> bool:
