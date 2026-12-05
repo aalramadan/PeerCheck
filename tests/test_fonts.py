@@ -91,6 +91,24 @@ def test_main_text_spread_over_tenths_of_a_point_counts_as_one_size(tmp_path):
     assert "fonts.template-font" not in {f.check for f in run(pdf)}
 
 
+def test_body_spread_over_tenths_of_a_point_outweighs_a_listing_of_one_size(tmp_path):
+    times = [("flaky tests pass and fail " * 4, 72, 100 + 14 * n, "tiro", size, 0) for n, size in
+             enumerate((9.9, 10.0, 10.1))]
+    pdf = write_pdf(tmp_path / "listing.pdf", *times, ("assertEquals(cache.size(), 0); " * 4, 72, 180, "helv", 8, 0))
+    assert "fonts.template-font" not in {f.check for f in run(pdf)}
+
+
+def test_code_listing_in_a_monospaced_font_is_no_main_text(tmp_path):
+    times = [("flaky tests pass and fail " * 3, 72, 100 + 14 * n, "tiro", 10, 0) for n in range(3)]
+    listing = [("assertEquals(cache.size(), 0); " * 3, 72, 200 + 10 * n, "cour", 8, 0) for n in range(5)]
+    assert "fonts.template-font" not in {f.check for f in run(write_pdf(tmp_path / "code.pdf", *times, *listing))}
+
+
+def test_paper_set_only_in_a_monospaced_font_breaks_the_ieee_template(tmp_path):
+    pdf = write_pdf(tmp_path / "typewriter.pdf", ("Flaky tests pass and fail on the same code.", 72, 72, "cour", 10, 0))
+    assert "fonts.template-font" in {f.check for f in run(pdf)}
+
+
 def test_times_of_the_standard_fonts_counts_as_the_ieee_template(tmp_path):
     pdf = write_pdf(tmp_path / "times.pdf", ("Flaky tests pass and fail on the same code.", 72, 72, "tiro", 10, 0))
     assert codes(run(pdf)) == [("fonts.not-embedded", Severity.WARNING)]

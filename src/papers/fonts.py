@@ -29,6 +29,9 @@ SIZE_RANGE = 0.5
 # MuPDF keeps 31 characters of a font name with its subset tag of seven, and a text span names the rest.
 NAME_LENGTH = 24
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
+# Fonts of code listings, which Type 1 fonts such as NimbusMonL and Inconsolata do not flag as monospaced.
+MONOSPACED_NAME = re.compile(r"mono|courier|consol|typewriter|code|^(?:cm|ec|lm|sf|tx)tt", re.IGNORECASE)
+MONOSPACED_FLAG = 8
 FAMILY_END = re.compile(r"[-,]")
 
 
@@ -41,6 +44,7 @@ class Span(NamedTuple):
     characters: int
     line_characters: int
     horizontal: bool
+    monospaced: bool = False
 
 
 def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
@@ -76,7 +80,9 @@ def _spans(document: pymupdf.Document) -> list[Span]:
                     if characters:
                         name = span["font"]
                         font = names.get(name) or names.setdefault(name, SUBSET_TAG.sub("", name))
-                        spans.append(Span(number, font, span["size"], characters, line_characters, horizontal))
+                        monospaced = bool(span["flags"] & MONOSPACED_FLAG) or bool(MONOSPACED_NAME.search(font))
+                        spans.append(Span(number, font, span["size"], characters, line_characters, horizontal,
+                                          monospaced))
     return spans
 
 
@@ -116,14 +122,16 @@ def _template_font(spans: list[Span], style: str | None, families: tuple[str, ..
 
 
 def _main_text(spans: list[Span]) -> list[Span]:
-    """Return the spans within SIZE_RANGE of the size that holds the most characters."""
+    """Return the spans within SIZE_RANGE of the size whose range holds the most characters, leaving out code."""
+    prose = [span for span in spans if not span.monospaced] or spans
     sizes = Counter()
-    for span in spans:
+    for span in prose:
         sizes[round(span.size, 1)] += span.characters
     if not sizes:
         return []
-    body = sizes.most_common(1)[0][0]
-    return [span for span in spans if abs(span.size - body) <= SIZE_RANGE]
+    within = {size: sum(count for other, count in sizes.items() if abs(other - size) <= SIZE_RANGE) for size in sizes}
+    body = max(within, key=lambda size: (within[size], sizes[size]))
+    return [span for span in prose if abs(span.size - body) <= SIZE_RANGE]
 
 
 def _title_size(spans: list[Span], options: dict) -> list[Finding]:
