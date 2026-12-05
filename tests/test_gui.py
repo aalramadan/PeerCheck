@@ -1,4 +1,5 @@
-"""Tests of the local web page: the commands it runs, the uploads it keeps, and the requests it refuses."""
+"""Tests of the local web page: the commands it runs, the runs it follows and stops, the uploads it keeps, and the
+requests it refuses."""
 
 import csv
 import http.client
@@ -6,10 +7,12 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -18,6 +21,34 @@ import pytest
 from peercheck import cli, gui
 
 SAMPLES = Path(__file__).resolve().parents[1] / "examples"
+# A stand-in for peercheck that prints progress lines, waits for a file where one is named, writes its reports, and
+# ends with the status that the environment gives.
+STAND_IN = """
+import os, pathlib, signal, subprocess, sys, time
+arguments = sys.argv[1:]
+out = pathlib.Path(arguments[arguments.index("--out") + 1])
+print("arguments: " + " ".join(arguments), file=sys.stderr)
+if os.environ.get("STAND_IN_CHILD"):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    sleeper = "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(600)"
+    child = subprocess.Popen([sys.executable, "-c", sleeper])
+    pathlib.Path(os.environ["STAND_IN_CHILD"]).write_text(str(child.pid))
+print("Checking papers: 1 of 3", file=sys.stderr)
+release = os.environ.get("STAND_IN_RELEASE")
+while release and not os.path.exists(release):
+    time.sleep(0.05)
+code = int(os.environ.get("STAND_IN_EXIT", "0"))
+if code == 2:
+    print("peercheck: the template cannot be read", file=sys.stderr)
+    sys.exit(code)
+print("Checking papers: 3 of 3", file=sys.stderr)
+out.with_suffix(".html").write_text("<p>Made-up report</p>")
+out.write_text("Paper\\n1\\n")
+print(f"3 papers checked, 1 need review. Report: {out.with_suffix('.html')} and {out}")
+for note in filter(None, os.environ.get("STAND_IN_NOTES", "").split("|")):
+    print(note, file=sys.stderr)
+sys.exit(code)
+"""
 
 
 @pytest.fixture
@@ -30,6 +61,15 @@ def server(tmp_path):
     yield running
     running.shutdown()
     running.server_close()
+
+
+@pytest.fixture
+def stand_in(server, tmp_path):
+    """Let the server run the stand-in in place of peercheck."""
+    script = tmp_path / "stand_in.py"
+    script.write_text(STAND_IN, encoding="utf-8")
+    server.program = [sys.executable, str(script)]
+    return server
 
 
 def call(server, method, path, body=None, token=True, host=None, headers=None):
@@ -46,13 +86,47 @@ def call(server, method, path, body=None, token=True, host=None, headers=None):
 
 
 def start_run(server, uploads, options):
-    """Upload (field, file) pairs to a new run, start it with the options, and return the outcome."""
+    """Upload (field, file) pairs to a new run, start it with the options, and return the answer of the start."""
     run = json.loads(call(server, "POST", "/api/new")[1])["run"]
     for field, path in uploads:
         status, _ = call(server, "PUT", f"/api/file?run={run}&field={field}&name={path.name}", path.read_bytes())
         assert status == 200
     status, data = call(server, "POST", "/api/start", json.dumps({"run": run, **options}).encode())
     return status, json.loads(data)
+
+
+def state(server):
+    """Return the state of the newest run as the page reads it."""
+    status, data = call(server, "GET", "/api/state")
+    assert status == 200
+    return json.loads(data)["run"]
+
+
+def wait_for(server, ready, seconds=60):
+    """Ask for the state until ready holds for it, as the page does, and return that state."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        current = state(server)
+        if ready(current):
+            return current
+        time.sleep(0.1)
+    raise AssertionError(f"the run never reached the state: {state(server)}")
+
+
+def finished_run(server, uploads, options):
+    """Start a run and return its state once it ended."""
+    status, data = start_run(server, uploads, options)
+    assert status == 200, data
+    return wait_for(server, lambda current: not current["running"])
+
+
+def alive(pid):
+    """Tell whether a process runs, counting a process that ended but was not yet reaped as gone."""
+    stat = Path(f"/proc/{pid}/stat")
+    try:
+        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
 
 
 def test_papers_command_passes_the_uploaded_files_and_leaves_the_checks_to_the_venue_rules(tmp_path):
@@ -183,9 +257,9 @@ def test_page_deletes_the_folder_of_uploads_when_a_signal_stops_it(tmp_path, num
 def test_page_runs_the_conflict_check_and_returns_its_rows(server, monkeypatch, tmp_path):
     # An empty cache keeps the run from the DBLP copy of the machine.
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    status, outcome = start_run(server, [("authors", SAMPLES / "authors.csv"), ("pc", SAMPLES / "committee.csv")],
-                                {"kind": "conflicts", "profile": "icse-2027"})
-    assert status == 200 and outcome["ok"], outcome["log"]
+    outcome = finished_run(server, [("authors", SAMPLES / "authors.csv"), ("pc", SAMPLES / "committee.csv")],
+                           {"kind": "conflicts", "profile": "icse-2027"})
+    assert outcome["status"] == "done", outcome["log"]
     assert outcome["summary"] == "2 possible conflicts."
     status, table = call(server, "GET", outcome["table"])
     assert status == 200 and sorted(row["Paper"] for row in csv.DictReader(io.StringIO(table.decode("utf-8-sig")))) == [
@@ -198,9 +272,9 @@ def test_page_runs_a_papers_check_and_serves_its_report(server, tmp_path):
     template = tmp_path / "venue.yaml"
     template.write_text("checks:\n  hidden_text:\n", encoding="utf-8")
     server.profile = str(template)
-    status, outcome = start_run(server, [("pdfs", SAMPLES / "papers" / "conf2027-paper4.pdf")],
-                                {"kind": "papers", "profile": str(template)})
-    assert status == 200 and outcome["ok"], outcome["log"]
+    outcome = finished_run(server, [("pdfs", SAMPLES / "papers" / "conf2027-paper4.pdf")],
+                           {"kind": "papers", "profile": str(template)})
+    assert outcome["status"] == "done", outcome["log"]
     assert outcome["summary"] == "1 papers checked, 1 need review."
     reply, page = call(server, "GET", outcome["report"])
     assert reply == 200 and b"hidden-text.white-text" in page
@@ -225,3 +299,151 @@ def test_gui_in_the_docker_image_listens_on_its_address_and_port_without_a_brows
     monkeypatch.setattr(cli.gui, "serve", lambda *args: served.append(args) or 0)
     assert cli.main(["--gui"]) == 0
     assert served == [(None, 8765, False, "0.0.0.0")]
+
+
+def test_papers_command_reads_a_folder_of_the_disk_in_place_and_reports_into_the_working_folder(tmp_path,
+                                                                                               monkeypatch):
+    pdfs, work = tmp_path / "submissions", tmp_path / "work"
+    pdfs.mkdir()
+    work.mkdir()
+    monkeypatch.chdir(work)
+    arguments = gui.command("papers", {"profile": "fse-2027", "pdf_folder": str(pdfs)}, tmp_path / "run")
+    assert arguments[arguments.index("--papers") + 1] == str(pdfs)
+    assert arguments[arguments.index("--out") + 1] == str(work / "papers-report.csv")
+
+
+def test_command_writes_the_reports_into_the_folder_that_the_page_names(tmp_path):
+    (tmp_path / "reviews").mkdir()
+    (tmp_path / "reviews" / "reviews.csv").write_text("paper,review,Comments for authors\n1,A,Fine.\n")
+    arguments = gui.command("reviews", {"profile": "icse-2027", "report_folder": str(tmp_path / "kept")}, tmp_path)
+    assert arguments[-2:] == ["--out", str(tmp_path / "kept" / "reviews-report.csv")]
+
+
+def test_papers_command_refuses_a_pdf_folder_that_does_not_exist(tmp_path):
+    with pytest.raises(gui.RequestError, match="does not exist"):
+        gui.command("papers", {"profile": "fse-2027", "pdf_folder": str(tmp_path / "missing")}, tmp_path)
+
+
+def test_start_returns_at_once_and_the_state_shows_the_newest_progress_line(stand_in, tmp_path, monkeypatch):
+    release = tmp_path / "release"
+    monkeypatch.setenv("STAND_IN_RELEASE", str(release))
+    status, data = start_run(stand_in, [("pdfs", SAMPLES / "papers" / "conf2027-paper4.pdf")],
+                             {"kind": "papers", "profile": "icse-2027"})
+    assert status == 200 and data["run"]["running"]
+    running = wait_for(stand_in, lambda current: current["progress"])
+    assert running["progress"] == "Checking papers: 1 of 3" and running["status"] == "running"
+    assert "seconds" in running and "Checking papers: 1 of 3" in running["log"]
+    release.touch()
+    ended = wait_for(stand_in, lambda current: not current["running"])
+    assert ended["status"] == "done" and ended["summary"] == "3 papers checked, 1 need review."
+    assert ended["progress"] == "Checking papers: 3 of 3"
+    assert ended["id"] == running["id"] == data["run"]["id"]
+    assert call(stand_in, "GET", ended["report"])[0] == 200 and call(stand_in, "GET", ended["table"])[0] == 200
+
+
+def test_a_second_run_is_refused_while_one_is_going(stand_in, tmp_path, monkeypatch):
+    monkeypatch.setenv("STAND_IN_RELEASE", str(tmp_path / "release"))
+    assert start_run(stand_in, [], {"kind": "papers", "profile": "icse-2027"})[0] == 200
+    status, data = start_run(stand_in, [], {"kind": "papers", "profile": "icse-2027"})
+    assert status == 400 and "another check is running" in data["error"]
+    (tmp_path / "release").touch()
+    wait_for(stand_in, lambda current: not current["running"])
+
+
+def test_run_that_ends_with_status_1_shows_its_report_with_its_notes(stand_in, monkeypatch):
+    note = "The reference check stayed out of this run, since its data could not be set up: offline."
+    monkeypatch.setenv("STAND_IN_EXIT", "1")
+    monkeypatch.setenv("STAND_IN_NOTES", note)
+    ended = finished_run(stand_in, [], {"kind": "papers", "profile": "icse-2027"})
+    assert ended["status"] == "notes" and ended["notes"] == [note]
+    assert ended["summary"] == "3 papers checked, 1 need review."
+    assert call(stand_in, "GET", ended["report"])[0] == 200
+
+
+def test_run_that_stops_with_an_error_shows_no_report(stand_in, monkeypatch):
+    monkeypatch.setenv("STAND_IN_EXIT", "2")
+    ended = finished_run(stand_in, [], {"kind": "papers", "profile": "icse-2027"})
+    assert ended["status"] == "failed" and ended["report"] is None
+    assert "the template cannot be read" in ended["log"]
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="reads the state of processes from /proc")
+def test_stop_ends_the_run_with_all_of_its_child_processes(stand_in, tmp_path, monkeypatch):
+    monkeypatch.setattr(gui, "STOP_SECONDS", 0.5)
+    child = tmp_path / "child.pid"
+    monkeypatch.setenv("STAND_IN_CHILD", str(child))
+    monkeypatch.setenv("STAND_IN_RELEASE", str(tmp_path / "release"))
+    start_run(stand_in, [], {"kind": "papers", "profile": "icse-2027"})
+    wait_for(stand_in, lambda current: current["progress"])
+    pid = int(child.read_text())
+    status, data = call(stand_in, "POST", "/api/stop")
+    assert status == 200 and json.loads(data)["run"]["status"] in {"stopping", "stopped"}
+    ended = wait_for(stand_in, lambda current: not current["running"], seconds=30)
+    assert ended["status"] == "stopped" and ended["report"] is None
+    deadline = time.monotonic() + 10
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not alive(pid)
+
+
+def test_stop_without_a_run_going_is_refused(stand_in):
+    status, data = call(stand_in, "POST", "/api/stop")
+    assert status == 400 and json.loads(data)["error"]
+
+
+def test_run_of_a_pdf_folder_copies_nothing_and_keeps_its_reports_in_the_named_folder(stand_in, tmp_path):
+    pdfs, kept = tmp_path / "submissions", tmp_path / "kept"
+    pdfs.mkdir()
+    (pdfs / "conf2027-paper1.pdf").write_bytes(b"%PDF-1.4\n")
+    run = json.loads(call(stand_in, "POST", "/api/new")[1])["run"]
+    options = {"run": run, "kind": "papers", "profile": "icse-2027", "pdf_folder": str(pdfs),
+               "report_folder": str(kept)}
+    assert call(stand_in, "POST", "/api/start", json.dumps(options).encode())[0] == 200
+    ended = wait_for(stand_in, lambda current: not current["running"])
+    assert f"--papers {pdfs} " in ended["log"] and ended["folder"] == str(kept)
+    assert not (stand_in.root / run / "pdfs").exists()
+    assert (kept / "papers-report.html").is_file() and (kept / "papers-report.csv").is_file()
+    status, page = call(stand_in, "GET", ended["report"])
+    assert status == 200 and b"Made-up report" in page
+
+
+def test_state_and_stop_need_the_token_of_the_session(stand_in):
+    assert call(stand_in, "GET", "/api/state", token=False)[0] == 403
+    assert call(stand_in, "POST", "/api/stop", token=False)[0] == 403
+
+
+def test_state_before_any_run_holds_no_run(stand_in):
+    assert state(stand_in) is None
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="reads the state of processes from /proc")
+def test_closing_the_server_ends_a_run_that_is_going(tmp_path, monkeypatch):
+    script = tmp_path / "stand_in.py"
+    script.write_text(STAND_IN, encoding="utf-8")
+    child = tmp_path / "child.pid"
+    monkeypatch.setenv("STAND_IN_CHILD", str(child))
+    monkeypatch.setenv("STAND_IN_RELEASE", str(tmp_path / "release"))
+    (tmp_path / "session").mkdir()
+    running = gui.Server(0, "icse-2027", tmp_path / "session")
+    running.program = [sys.executable, str(script)]
+    threading.Thread(target=running.serve_forever, daemon=True).start()
+    try:
+        start_run(running, [], {"kind": "papers", "profile": "icse-2027"})
+        wait_for(running, lambda current: current["progress"])
+    finally:
+        running.shutdown()
+        running.server_close()
+    pid = int(child.read_text())
+    deadline = time.monotonic() + 10
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not alive(pid)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to read the script of the page")
+def test_script_of_the_page_is_valid_javascript(tmp_path):
+    script = re.search(r"<script>(.*)</script>", gui.PAGE.read_text(encoding="utf-8"), re.DOTALL).group(1)
+    (tmp_path / "page.js").write_text(script, encoding="utf-8")
+    checked = subprocess.run(["node", "--check", str(tmp_path / "page.js")], capture_output=True, text=True,
+                             check=False)
+    assert checked.returncode == 0, checked.stderr
