@@ -412,7 +412,7 @@ class TestHomonyms:
         assert notes == [
             "DBLP matched 3 of 6 people: 2 by name, 1 by name and co-authors.",
             ("1 person bears a name that several dblp people hold and stays out of the co-author check. Committee "
-            "members among them: Dax Morrow (2 dblp people). A dblp person ID in the dblp column of the committee "
+            "members among them: Dax Morrow (2 dblp records). A dblp person ID in the dblp column of the committee "
             "file brings each in."),
             "The dblp person ID 12/34 of Nobody Here is not in DBLP.",
             "1 person is not in DBLP.",

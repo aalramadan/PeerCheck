@@ -14,7 +14,8 @@ A person matches dblp in one of four ways.
 - Otherwise the name selects the person records whose names fold to the same words once the dblp
   homonym suffix, such as " 0001", is removed, together with the records whose names share the
   first and the last word, such as Lionel C. Briand for Lionel Briand, since dblp may keep one
-  person under both forms. The first and the last word are compared without a generational suffix,
+  person under both forms. A name with middle names that one record holds in full selects that
+  record alone. The first and the last word are compared without a generational suffix,
   such as Jr. An umlaut also matches its ASCII spelling, such as Juergen Mueller for Jürgen Müller,
   while two plain names stay apart, such as Xue and Xu. A plain name that no person record holds
   also finds the other plain spelling of an umlaut, where ae, oe, ue, or aa stands before a
@@ -621,6 +622,10 @@ def _resolve(person: Person, scan: _Scan) -> Identity:
     if len(people) == 1 and len(candidates) == 1:
         method = "name" if people[0].pid in exact else "first and last name"
         return Identity(names=people[0].names, pid=people[0].pid, records=1, method=method)
+    # A name with middle names that one record holds in full names that person, beside the records of shorter forms.
+    held = [r for r in people if r.pid in exact]
+    if len(held) == 1 and _name_words(person.name)[1]:
+        return Identity(names=held[0].names, pid=held[0].pid, records=1, method="name")
     wanted = fold(person.affiliation)
     if len(wanted.replace(" ", "")) > SHORT_AFFILIATION:
         fitting = [

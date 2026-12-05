@@ -379,6 +379,16 @@ class TestIdentity:
             ("Mona Reza Farid",), ("Mona Reza Farid",), ("Mona Amin Farid",), ("Mona Reza Farid", "Mona Amin Farid"),
         ]
 
+    def test_full_name_that_one_record_holds_exactly_is_that_record_beside_shorter_forms(self, tmp_path):
+        dump = write_dump(
+            tmp_path,
+            '<www key="homepages/13/0001"><author>Mona Reza Farid</author></www>'
+            '<www key="homepages/13/0002"><author>Mona Farid</author></www>'
+            '<www key="homepages/13/0003"><author>Mona R. Farid</author></www>',
+        )
+        identity = build(Person("Mona Reza", "Farid"), dump=dump).identity(Person("Mona Reza", "Farid"))
+        assert (identity.names, identity.method) == (("Mona Reza Farid",), "name")
+
     def test_alias_of_a_record_excuses_no_other_middle_name(self, tmp_path):
         people = "<author>Mona Amin Farid</author><author>Mona Quellmar</author>"
         dump = write_dump(tmp_path, f'<www key="homepages/13/0002">{people}</www>')

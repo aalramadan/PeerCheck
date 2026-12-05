@@ -323,9 +323,10 @@ def dblp_notes(authors: dict[int, list[Person]], committee: list[Person], index:
     notes = [f"DBLP matched {sum(matched.values()):,} of {len(seen):,} people{': ' + ways if ways else ''}."]
     ambiguous = sum(1 for profile in seen.values() if profile.records)
     if ambiguous:
-        note = (f"{_counted(ambiguous, 'person', 'people')} {'bears' if ambiguous == 1 else 'bear'} a name that several dblp people hold "
-                f"and {'stays' if ambiguous == 1 else 'stay'} out of the co-author check.")
-        unclear = [f"{m.person.name} ({m.records:,} dblp people)" for m in members if m.records]
+        one = ambiguous == 1
+        note = (f"{_counted(ambiguous, 'person', 'people')} {'bears' if one else 'bear'} a name that several dblp "
+                f"people hold and {'stays' if one else 'stay'} out of the co-author check.")
+        unclear = [f"{m.person.name} ({_counted(m.records, 'dblp record')})" for m in members if m.records]
         if unclear:
             note += (f" Committee members among them: {', '.join(unclear)}. A dblp person ID in the dblp column of "
                      "the committee file brings each in.")
@@ -424,9 +425,9 @@ class _Profiles:
         exact: set[str] = set()
         loose: set[str] = set()
         for fellow in listed:
-            other = self.of(fellow)
             if fellow == person:
                 continue
+            other = self.of(fellow)
             if other.names and not other.records:
                 exact.update(other.names)
             else:
@@ -545,7 +546,7 @@ def _match(profile: _Profile) -> str:
     if profile.method in MATCHES:
         return f"dblp {profile.pid} {MATCHES[profile.method]}"
     if profile.records:
-        return f"{profile.records:,} dblp people of this name"
+        return f"{_counted(profile.records, 'dblp record')} of this name"
     if profile.method == "pid not found":
         return f"dblp {profile.pid} not found"
     return "not in dblp"
