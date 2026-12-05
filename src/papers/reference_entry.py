@@ -41,6 +41,7 @@ ONLY_VENUE = re.compile(r"(?:in:?\s|https?:|www\.|doi\b|arxiv|corr\b|proc\b|proc
 VENUE_NUMBERS = re.compile(r"\d+\s?\(\d+\)|\((?:19|20)\d\d\)|\bpp?\.\s?\d|\bvol\.\s?\d|\d+\s?\u2013\s?\d+")
 LINK = re.compile(r"(?:https?://|www\.|doi:\s?|arxiv:\s?)\S*", re.IGNORECASE)
 TITLE_STOP = re.compile(r"\s(?:https?://|www\.)|\s\[online\]|\sin:\s|,\s\d+(?:st|nd|rd|th)\sed\.", re.IGNORECASE)
+EDITION = re.compile(r"\s*\(\d+(?:st|nd|rd|th)?\s+ed(?:\.|ition)?\)$", re.IGNORECASE)
 TITLE_MARK = re.compile(r"[?!](?=\s)")
 COMMA = re.compile(r",\s+")
 MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
@@ -74,6 +75,7 @@ GROUP_WORDS = GROUP_MARKS | {"of", "for", "the", "and", "on"}
 NAME_WORDS = 6
 # A long list of authors may hold a name with a lowercase part, as Han chung Lee, in one of this many names.
 LONG_LIST = 10
+LOOSE_NAME = re.compile(r"[^\W\d_][\w.'-]*(?: [\w.'-]+){0,2} [^\W\d_][\w'-]*")
 REPEATED_AUTHOR = re.compile(r"^[-\u2013\u2014_]{2,}$")
 
 
@@ -95,6 +97,8 @@ def split(text: str) -> Fields:
     trailing = TRAILING_YEAR.search(title)
     if trailing:
         title, rest = title[:trailing.start()], f"{trailing.group(0)} {rest}"
+    if LINK.match(title):
+        title = ""
     year = _marked_year(entry[authors_end:title_start]) or _year(rest) or _year(head)
     return Fields(title=title, authors=_authors(head), year=year, venue=_venue(rest))
 
@@ -262,7 +266,7 @@ def _names_only(block: str) -> bool:
     names = [name for name in NAME_SPLIT.split(EDITORS.sub("", ET_AL.sub("", block))) if name.strip()]
     others = [name for name in names if not _is_name(name)]
     return bool(names) and (not others or (len(names) >= LONG_LIST and len(others) * LONG_LIST <= len(names)
-                                           and _is_name(names[0]) and _is_name(names[-1])))
+                                           and all(LOOSE_NAME.fullmatch(name.strip()) for name in others)))
 
 
 def _is_name(name: str) -> bool:
@@ -283,8 +287,9 @@ def _is_initials_name(name: str) -> bool:
 
 
 def _clean_title(title: str) -> str:
-    """Return a title without its quotes, the marks that close its field, and a final period."""
-    return title.strip().strip("\u201c\u201d\"'\u2018\u2019\u00ab\u00bb\u201e").rstrip(" ,.;:").strip()
+    """Return a title without its quotes, the marks that close its field, a final period, and an edition in
+    parentheses."""
+    return EDITION.sub("", title.strip().strip("\u201c\u201d\"'\u2018\u2019\u00ab\u00bb\u201e").rstrip(" ,.;:")).strip()
 
 
 def _marked_year(marker: str) -> int | None:

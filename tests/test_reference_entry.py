@@ -175,3 +175,19 @@ def test_report_with_a_lowercase_organization_gives_the_organization_as_author()
 def test_word_cut_at_a_line_end_is_joined_again(cut, joined):
     entry = f"A. Quill, \u201cA made-up {cut} for patches,\u201d Made-up Journal, 2020."
     assert split(entry).title == f"A made-up {joined} for patches"
+
+
+def test_edition_in_parentheses_is_no_part_of_the_title():
+    entry = "Ann Quill and Ben Reed. 2021. Made-up Architecture in Practice (4th ed.). Made-up Press."
+    assert split(entry).title == "Made-up Architecture in Practice"
+
+
+def test_entry_that_holds_only_a_link_has_no_title():
+    assert split("https://example.org/gizmo/issues/12, 2019.") == Fields("", (), 2019, "")
+
+
+def test_long_lncs_author_list_ends_at_the_colon_before_a_title_with_a_colon():
+    names = ", ".join(f"Quill{letter}, A." for letter in "abcdefghijklmnop")
+    entry = (f"{names}: Gizmo engineering: Roadmap and challenges ahead. Made-up Transactions on Software and "
+             "Methodology 34(5) (2025). Article 154, pp. 1\u201348. https://doi.org/10.1/x")
+    assert split(entry).title == "Gizmo engineering: Roadmap and challenges ahead"
