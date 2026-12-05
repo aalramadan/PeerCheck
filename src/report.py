@@ -6,11 +6,12 @@ import csv
 import datetime
 import html
 import re
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from peercheck import __version__
-from peercheck.findings import Finding, Severity, count, needs_review
+from peercheck.findings import Finding, Severity, count, failed_checks, is_failed_check, needs_review
 from peercheck.inputs import EXCEL_SUFFIXES
 from peercheck.papers.layout import REPORT_COLUMNS
 
@@ -20,37 +21,125 @@ if TYPE_CHECKING:
 
 HTML_STYLE = """
 :root{--bg:#ffffff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--head:#f6f8fa;--error:#cf222e;--warning:#9a6700;
---info:#59636e;--clear:#1a7f37;color-scheme:light}
+--info:#59636e;--not-run:#8250df;--clear:#1a7f37;color-scheme:light}
 :root[data-theme=dark]{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--head:#151b23;--error:#f85149;
---warning:#d29922;--info:#9198a1;--clear:#3fb950;color-scheme:dark}
+--warning:#d29922;--info:#9198a1;--not-run:#ab7df8;--clear:#3fb950;color-scheme:dark}
 body{font-family:system-ui,sans-serif;margin:2rem;color:var(--fg);background:var(--bg)}
 h1{font-size:1.4rem;margin:0 0 .3rem}
 .meta{color:var(--muted);margin:0 0 1rem}
-.controls{display:flex;gap:1rem;align-items:center;margin-bottom:1rem}
+.run-note{margin:0 0 .6rem;padding-left:.6rem;border-left:3px solid var(--line)}
+.triage{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:1rem}
+.triage button{font:inherit;font-size:.85rem;color:var(--fg);background:var(--head);border:1px solid var(--line);
+border-radius:.4rem;padding:.15rem .5rem;cursor:pointer}
+.triage button[aria-pressed=true]{outline:2px solid var(--fg)}
+.controls{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;margin-bottom:1rem}
 input[type=search]{padding:.3rem .5rem;min-width:16rem}
 table{border-collapse:collapse;width:100%;font-size:.9rem}
 th,td{border:1px solid var(--line);padding:.35rem .5rem;text-align:left;vertical-align:top}
 td:not(:last-child){white-space:nowrap}
 th{background:var(--head);position:sticky;top:0}
+th button{font:inherit;font-weight:600;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+th[aria-sort=ascending] button::after{content:" \\25B2"}th[aria-sort=descending] button::after{content:" \\25BC"}
 tr.flagged td:first-child{border-left:4px solid var(--error)}
+tr.not-run td:first-child{border-left:4px solid var(--not-run)}
 tr.clear td:first-child{border-left:4px solid var(--clear)}
 ul{margin:.4rem 0;padding-left:1.1rem}
 li{margin:.25rem 0}
 .badge{display:inline-block;min-width:4.2rem;padding:0 .3rem;border-radius:.6rem;color:#fff;font-size:.75rem;text-align:center}
-li.error .badge{background:var(--error)}li.warning .badge{background:var(--warning)}li.info .badge{background:var(--info)}
+.error>.badge{background:var(--error)}.warning>.badge{background:var(--warning)}.info>.badge{background:var(--info)}
+.not-run>.badge{background:var(--not-run)}
 .evidence{color:var(--muted);font-family:ui-monospace,monospace;font-size:.8rem;white-space:pre-wrap;word-break:break-word}
 .notes{margin-top:1rem;color:var(--muted)}
 """
 HTML_SCRIPT = """
-const root=document.documentElement,theme=document.getElementById('theme');
-root.dataset.theme=localStorage.getItem('peercheck-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
-theme.addEventListener('click',()=>{root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';
-localStorage.setItem('peercheck-theme',root.dataset.theme);});
-const q=document.getElementById('q'),only=document.getElementById('only'),sev=document.getElementById('sev');
-function apply(){const t=q.value.toLowerCase();for(const r of document.querySelectorAll('tbody tr')){
-r.hidden=!((!t||r.textContent.toLowerCase().includes(t))&&(!only.checked||r.classList.contains('flagged'))
-&&(!sev.value||r.dataset.sev.split(' ').includes(sev.value)));}}
-[q,only,sev].forEach(e=>e.addEventListener('input',apply));
+const root = document.documentElement;
+root.dataset.theme = localStorage.getItem('peercheck-theme')
+  || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+document.getElementById('theme').addEventListener('click', () => {
+  root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('peercheck-theme', root.dataset.theme);
+});
+
+const search = document.getElementById('q');
+const needsReview = document.getElementById('only');
+const notRun = document.getElementById('not-run');
+const severity = document.getElementById('sev');
+const shown = document.getElementById('shown');
+const codeButtons = Array.from(document.querySelectorAll('#triage button'));
+const sortButtons = Array.from(document.querySelectorAll('thead button'));
+const tbody = document.querySelector('tbody');
+// The text of each row is read once, since reading thousands of rows at each keystroke stalls the page.
+const rows = Array.from(tbody.rows, element => ({
+  element,
+  text: element.textContent.toLowerCase(),
+  flagged: element.classList.contains('flagged'),
+  notRun: element.dataset.notRun !== undefined,
+  severities: element.dataset.sev.split(' '),
+  codes: element.dataset.codes.split(' '),
+}));
+const collator = new Intl.Collator('en', {numeric: true, sensitivity: 'base'});
+let code = '';
+let typing;
+let sortColumn = -1;
+let ascending = true;
+
+function matches(row, text) {
+  if (needsReview.checked && !row.flagged) return false;
+  if (notRun.checked && !row.notRun) return false;
+  if (severity.value && !row.severities.includes(severity.value)) return false;
+  if (code && !row.codes.includes(code)) return false;
+  return row.text.includes(text);
+}
+
+function applyFilters() {
+  const text = search.value.trim().toLowerCase();
+  let count = 0;
+  for (const row of rows) {
+    row.element.hidden = !matches(row, text);
+    if (!row.element.hidden) count += 1;
+  }
+  shown.textContent = `${count.toLocaleString('en-US')} of ${rows.length.toLocaleString('en-US')} rows shown`;
+}
+
+function sortKey(cell) {
+  const text = (cell.dataset.sort ?? cell.textContent).trim();
+  return text !== '' && Number.isFinite(Number(text)) ? Number(text) : text;
+}
+
+function compareKeys(a, b) {
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  if (typeof a === 'number') return -1;
+  if (typeof b === 'number') return 1;
+  return collator.compare(a, b);
+}
+
+function sortBy(column) {
+  ascending = column === sortColumn ? !ascending : true;
+  sortColumn = column;
+  const direction = ascending ? 1 : -1;
+  const keys = new Map(rows.map(row => [row, sortKey(row.element.cells[column])]));
+  // Empty cells stay at the end in both directions, and equal cells keep the order on screen.
+  rows.sort((a, b) => (keys.get(a) === '') - (keys.get(b) === '') || direction * compareKeys(keys.get(a), keys.get(b)));
+  tbody.append(...rows.map(row => row.element));
+  sortButtons.forEach((button, index) => {
+    const order = index !== column ? 'none' : ascending ? 'ascending' : 'descending';
+    button.parentElement.setAttribute('aria-sort', order);
+  });
+}
+
+search.addEventListener('input', () => {
+  clearTimeout(typing);
+  typing = setTimeout(applyFilters, 150);
+});
+for (const control of [needsReview, notRun, severity]) control.addEventListener('change', applyFilters);
+for (const button of codeButtons) {
+  button.addEventListener('click', () => {
+    code = code === button.dataset.code ? '' : button.dataset.code;
+    for (const other of codeButtons) other.setAttribute('aria-pressed', String(other.dataset.code === code));
+    applyFilters();
+  });
+}
+sortButtons.forEach((button, index) => button.addEventListener('click', () => sortBy(index)));
 """
 # The page leaves out file names and paper titles, which can identify a submission.
 HIDDEN_COLUMNS = ("Findings", "Needs Review", "Source File", "Title")
@@ -60,6 +149,11 @@ NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?")
 # Control characters other than the tab and the line breaks, such as U+000E from the text of a PDF.
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 CONFLICT_COLUMNS = ("Paper", "PC member", "With", "Kinds")
+# Excel cuts a cell at 32,767 characters; the rest leaves room for the line on the findings left out.
+CELL_LIMIT = 32_000
+# The class and the badge of a finding on the page, in the order of the list of codes above the table.
+FINDING_KINDS = (("error", "error"), ("warning", "warning"), ("info", "info"), ("not-run", "not run"))
+SEVERITY_RANK = {Severity.ERROR: 0, Severity.WARNING: 1, Severity.INFO: 2}
 
 
 def paper_rows(run: PapersRun) -> list[dict]:
@@ -70,19 +164,37 @@ def paper_rows(run: PapersRun) -> list[dict]:
         rows.append({"Paper": result.paper.paper_id, **({"Title": result.paper.title} if run.titles else {}),
                      **{name: metrics.get(name) for name in REPORT_COLUMNS},
                      "Errors": count(result.findings, Severity.ERROR),
-                     "Warnings": count(result.findings, Severity.WARNING),
+                     "Warnings": _warnings(result.findings),
+                     "Checks Not Run": ", ".join(failed_checks(result.findings)),
                      "Needs Review": "yes" if needs_review(result.findings) else "no",
                      "Findings": findings_text(result.findings)})
     for paper_id in run.missing_pdfs:
         missing = Finding("input.missing-pdf", Severity.WARNING, "the submissions file lists the paper, which has no PDF")
         rows.append({"Paper": paper_id, "Title": run.titles.get(paper_id, ""), "Errors": 0, "Warnings": 1,
-                     "Needs Review": "yes", "Findings": missing.as_text()})
+                     "Checks Not Run": "", "Needs Review": "yes", "Findings": missing.as_text()})
     return rows
 
 
 def findings_text(findings: list[Finding]) -> str:
-    """Return the findings as the text of one cell, one finding per line with its evidence in brackets."""
-    return "\n".join(f.as_text() + (f" [{' '.join(f.evidence.split())}]" if f.evidence else "") for f in findings)
+    """Return the findings as the text of one cell, one finding per line with its evidence in brackets.
+
+    A cell beyond the limit of Excel keeps the errors first, then the warnings and the notes, as long as whole
+    findings fit, and ends with a line on the number of findings that it leaves out.
+    """
+    lines = [f.as_text() + (f" [{' '.join(f.evidence.split())}]" if f.evidence else "") for f in findings]
+    if sum(len(line) + 1 for line in lines) <= CELL_LIMIT:
+        return "\n".join(lines)
+    ranked = sorted(zip(lines, findings, strict=True), key=lambda pair: SEVERITY_RANK[pair[1].severity])
+    kept, size = [], 0
+    for line, _ in ranked:
+        size += len(line) + 1
+        if size > CELL_LIMIT:
+            break
+        kept.append(line)
+    left_out = len(lines) - len(kept)
+    kept.append(f"This cell leaves out {left_out:,} finding{'' if left_out == 1 else 's'}, and the HTML page shows "
+                "all of them.")
+    return "\n".join(kept)
 
 
 def csv_path(out: Path | None, default: str, *sources: Path | None) -> Path:
@@ -117,7 +229,7 @@ def write_papers_html(out: Path, run: PapersRun) -> None:
         metrics = result.layout.row() if result.layout else {}
         records.append(([result.paper.paper_id, metrics.get("Main Pages"),
                          metrics.get("Reference-only Pages"), metrics.get("Paper Size (height x width, pt)"),
-                         count(result.findings, Severity.ERROR), count(result.findings, Severity.WARNING)],
+                         count(result.findings, Severity.ERROR), _warnings(result.findings)],
                         result.findings))
     notes = [f"Paper {paper_id} has no PDF." for paper_id in run.missing_pdfs]
     if run.numbered:
@@ -126,7 +238,8 @@ def write_papers_html(out: Path, run: PapersRun) -> None:
     if run.duplicates:
         notes.append(f"Skipped {len(run.duplicates)} PDF(s) that repeat a paper number; the messages of the run name "
                      "them.")
-    _write_html(out, "PeerCheck, Papers", columns, records, notes + [f"Checks run: {', '.join(run.checks)}."])
+    _write_html(out, "PeerCheck, Papers", columns, records, notes + [f"Checks run: {', '.join(run.checks)}."],
+                run.notes)
 
 
 def write_rows_html(out: Path, title: str, rows: list[dict], findings: dict[str, list[Finding]], key: str,
@@ -150,33 +263,72 @@ def write_conflicts_html(out: Path, rows: list[dict], notes: list[str]) -> None:
     _write_html(out, "PeerCheck, Conflicts of interest", CONFLICT_COLUMNS, records, notes)
 
 
-def _write_html(out: Path, title: str, columns, records, notes: list[str]) -> None:
-    rows = []
-    for cells, findings in records:
-        items = "".join(
-            f'<li class="{f.severity.value}"><span class="badge">{f.severity.value}</span> <code>{_e(f.check)}</code> '
-            f"{_e(f.message)}{f' (page {f.page})' if f.page else ''}"
-            f"{f'<div class=evidence>{_e(f.evidence)}</div>' if f.evidence else ''}</li>" for f in findings)
-        detail = f"<details><summary>{len(findings)} finding(s)</summary><ul>{items}</ul></details>" if findings else ""
-        severities = " ".join(sorted({f.severity.value for f in findings}))
-        state = "flagged" if needs_review(findings) else "clear"
-        rows.append(f'<tr class="{state}" data-sev="{severities}">' + "".join(f"<td>{_e(c)}</td>" for c in cells)
-                    + f"<td>{detail}</td></tr>")
+def _write_html(out: Path, title: str, columns, records, notes: list[str], run_notes: tuple | list = ()) -> None:
+    rows = "".join(_html_row(cells, findings) for cells, findings in records)
     flagged = sum(1 for _, findings in records if needs_review(findings))
-    header = "".join(f"<th>{_e(c)}</th>" for c in columns) + "<th>Findings</th>"
+    not_run = sum(1 for _, findings in records if any(map(is_failed_check, findings)))
+    header = "".join(f'<th aria-sort="none"><button type="button">{_e(c)}</button></th>' for c in (*columns, "Findings"))
     page = (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{_e(title)}</title>'
             f"<style>{HTML_STYLE}</style></head><body><h1>{_e(title)}</h1>"
-            f'<p class="meta">{len(records)} rows, {flagged} need review. PeerCheck {__version__}, '
-            f"{datetime.date.today().isoformat()}.</p>"
-            '<div class="controls"><input id="q" type="search" placeholder="Filter rows">'
-            '<label><input id="only" type="checkbox"> Needs review only</label><select id="sev">'
+            f'<p class="meta">{len(records):,} rows, {flagged:,} need review, {not_run:,} with a check that could not '
+            f"run. PeerCheck {__version__}, {datetime.date.today().isoformat()}.</p>"
+            + "".join(f'<p class="run-note">{_e(note)}</p>' for note in run_notes)
+            + _triage(records)
+            + '<div class="controls"><input id="q" type="search" placeholder="Filter rows" aria-label="Filter rows">'
+            '<label><input id="only" type="checkbox"> Needs review only</label>'
+            '<label><input id="not-run" type="checkbox"> Check not run only</label><select id="sev">'
             '<option value="">All severities</option><option>error</option><option>warning</option>'
-            '<option>info</option></select><button id="theme" type="button">Light or dark</button></div>'
-            f"<table><thead><tr>{header}</tr></thead><tbody>{''.join(rows)}</tbody></table>"
+            '<option>info</option></select><button id="theme" type="button">Light or dark</button>'
+            f'<span id="shown" class="meta" aria-live="polite">{len(records):,} of {len(records):,} rows shown</span>'
+            f"</div><table><thead><tr>{header}</tr></thead><tbody>{rows}</tbody></table>"
             + "".join(f'<p class="notes">{_e(note)}</p>' for note in notes)
             + f"<script>{HTML_SCRIPT}</script></body></html>")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
+
+
+def _html_row(cells: list, findings: list[Finding]) -> str:
+    items = "".join(_html_finding(f) for f in findings)
+    detail = f"<details><summary>{len(findings)} finding(s)</summary><ul>{items}</ul></details>" if findings else ""
+    on_row = [f for f in findings if not is_failed_check(f)]
+    severities = " ".join(sorted({f.severity.value for f in on_row}))
+    codes = " ".join(dict.fromkeys(f.check for f in findings))
+    failed = len(on_row) < len(findings)
+    state = "flagged" if needs_review(findings) else "not-run" if failed else "clear"
+    return (f'<tr class="{state}" data-sev="{severities}" data-codes="{_e(codes)}"{" data-not-run" if failed else ""}>'
+            + "".join(f"<td>{_e(c)}</td>" for c in cells) + f'<td data-sort="{len(findings)}">{detail}</td></tr>')
+
+
+def _html_finding(finding: Finding) -> str:
+    kind, badge = FINDING_KINDS[_kind(finding)]
+    return (f'<li class="{kind}"><span class="badge">{badge}</span> <code>{_e(finding.check)}</code> '
+            f"{_e(finding.message)}{f' (page {finding.page})' if finding.page else ''}"
+            f"{f'<div class=evidence>{_e(finding.evidence)}</div>' if finding.evidence else ''}</li>")
+
+
+def _triage(records) -> str:
+    """Return the buttons that show the rows of one finding code, each with its kind and its number of rows."""
+    rows_with = Counter(code for _, findings in records for code in {f.check for f in findings})
+    kinds = {}
+    for _, findings in records:
+        for finding in findings:
+            kinds[finding.check] = min(kinds.get(finding.check, len(FINDING_KINDS)), _kind(finding))
+    if not kinds:
+        return ""
+    buttons = "".join(
+        f'<button type="button" class="{FINDING_KINDS[kinds[code]][0]}" data-code="{_e(code)}" aria-pressed="false">'
+        f'<span class="badge">{FINDING_KINDS[kinds[code]][1]}</span> <code>{_e(code)}</code> '
+        f"{rows_with[code]:,} row{'' if rows_with[code] == 1 else 's'}</button>"
+        for code in sorted(kinds, key=lambda code: (kinds[code], -rows_with[code], code)))
+    return f'<div id="triage" class="triage" role="group" aria-label="Show the rows of one finding">{buttons}</div>'
+
+
+def _kind(finding: Finding) -> int:
+    return len(FINDING_KINDS) - 1 if is_failed_check(finding) else SEVERITY_RANK[finding.severity]
+
+
+def _warnings(findings: list[Finding]) -> int:
+    return sum(1 for f in findings if f.severity is Severity.WARNING and not is_failed_check(f))
 
 
 def _e(value) -> str:
