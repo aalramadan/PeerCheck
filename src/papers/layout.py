@@ -3,8 +3,8 @@
 banal reports the paper size, the margins, the columns, the fonts, the headings, and a type for each page
 (body, bib, appendix, figure, or blank). This module turns that report into page counts and checks them
 against the format rules of the template. Pages that banal types as bib from the start of the
-references on count as reference-only pages, and every other page counts toward the main text, as in the
-ICSE 2027 rule of 10 pages plus up to 2 pages that contain only references.
+references on count as reference-only pages, and every other page but a blank one after them counts toward the
+main text, as in the ICSE 2027 rule of 10 pages plus up to 2 pages that contain only references.
 """
 
 from __future__ import annotations
@@ -157,16 +157,17 @@ def measure(report: dict, exempt: tuple[str, ...] = ()) -> Layout:
     if layout.exempt_start:
         # The page of the heading may still hold main text, therefore only the pages after it are exempt.
         layout.exempt_pages = start - layout.exempt_start - 1
-    layout.main_pages = layout.total_pages - layout.reference_pages - layout.exempt_pages
     layout.blank_pages = sum(1 for p in pages if p.get("type") == "blank")
+    blank_after = sum(1 for n, p in enumerate(pages, 1) if n >= start and p.get("type") == "blank")
+    layout.main_pages = layout.total_pages - layout.reference_pages - layout.exempt_pages - blank_after
     layout.appendix_pages = sum(1 for p in pages if p.get("type") == "appendix")
     layout.figure_pages = sum(1 for p in pages if p.get("type") == "figure")
     layout.words = int(report.get("w") or 0)
     layout.page_types = [str(p.get("type", "body")) for p in pages]
     layout.page_characters = [int(p.get("c", 0)) for p in pages]
     layout.characters = sum(layout.page_characters)
-    layout.body_font = report.get("bodyfontsize")
-    layout.reference_font = next((p["reffontsize"] for p in pages if "reffontsize" in p), layout.body_font)
+    layout.body_font = _points(report.get("bodyfontsize"))
+    layout.reference_font = next((_points(p["reffontsize"]) for p in pages if "reffontsize" in p), layout.body_font)
     layout.leading = _main_text_leading(pages, start, report.get("leading"))
     margins = report.get("margin")
     layout.margins = tuple(margins) if margins and any(margins) else None
@@ -268,7 +269,7 @@ def opens_page(pdf: Path, number: int, sections: tuple[str, ...], top: float) ->
     try:
         with pymupdf.open(pdf) as document:
             blocks = sorted(document[number - 1].get_text("blocks"), key=lambda block: (block[1], block[0]))
-    except (RuntimeError, ValueError, IndexError):
+    except (*READ_ERRORS, IndexError):
         return False
     # Running heads sit in the top margin, above the text block of the template.
     body = [block[4] for block in blocks if block[1] >= top - 1 and block[4].strip()]
@@ -290,6 +291,14 @@ def _readable(pdf: Path, folder: Path) -> Path:
             return copy
     except (RuntimeError, pymupdf.mupdf.FzErrorBase):
         return path
+
+
+def _points(size: float | None) -> float | None:
+    """Return a font size of banal in points.
+
+    banal adds 1 to the size that pdftohtml gives in thirds of a point, so that it reports 10 pt as 10.3.
+    """
+    return None if size is None else round((round(3 * size) - 1) / 3, 1)
 
 
 def _main_text_leading(pages: list[dict], start: int, leading: float | None) -> float | None:
@@ -362,7 +371,7 @@ def _first_page_text(pdf: Path) -> str | None:
     try:
         with pymupdf.open(pdf) as document:
             return document[0].get_text() if document.page_count else None
-    except (RuntimeError, ValueError):
+    except READ_ERRORS:
         return None
 
 

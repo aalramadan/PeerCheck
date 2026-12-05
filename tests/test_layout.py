@@ -95,6 +95,58 @@ def test_reference_pages_count_only_bib_pages_from_the_references_heading_on():
     assert (measured.references_start, measured.reference_pages, measured.main_pages) == (3, 1, 4)
 
 
+def test_blank_page_after_the_references_is_no_page_of_main_text():
+    pages = [{} for _ in range(10)] + [{"type": "bib", "headings": ["REFERENCES"]}, {"type": "bib"}, {"type": "blank"}]
+    measured = layout.measure({"pages": pages, "w": 9000})
+    assert (measured.main_pages, measured.reference_pages, measured.blank_pages) == (10, 2, 1)
+
+
+def test_blank_page_before_the_references_counts_as_main_text():
+    pages = [{}, {"type": "blank"}, {}, {"type": "bib", "headings": ["REFERENCES"]}]
+    assert layout.measure({"pages": pages, "w": 3000}).main_pages == 3
+
+
+@needs_banal
+def test_ieee_paper_with_a_blank_page_after_the_references_keeps_its_page_count(tmp_path):
+    with pymupdf.open(PAPERS / "ieee-refs-start-p10.pdf") as document:
+        document.new_page(width=612, height=792)
+        document.save(tmp_path / "blank-end.pdf")
+    result = layout.inspect(Paper(1, tmp_path / "blank-end.pdf"), profile.load("icse-2027"))
+    assert (result.layout.total_pages, result.layout.main_pages) == (13, 10)
+    assert "layout.main-pages" not in _checks(result)
+
+
+@pytest.mark.parametrize(("reported", "points"), [(10.3, 10.0), (9.3, 9.0), (8.3, 8.0), (8.7, 8.3), (11.3, 11.0)])
+def test_measure_turns_the_font_sizes_of_banal_into_points(reported, points):
+    measured = layout.measure({"pages": [{"reffontsize": reported}], "bodyfontsize": reported, "w": 900})
+    assert (measured.body_font, measured.reference_font) == (points, points)
+
+
+def test_body_font_message_gives_the_size_in_points():
+    measured = layout.measure({"pages": [{}], "bodyfontsize": 9.3, "w": 900})
+    (finding,) = [f for f in layout.evaluate(measured, profile.load("icse-2027").format, "Abstract")
+                  if f.check == "layout.body-font"]
+    assert finding.message == "body font 9 pt, minimum 9.8 pt"
+
+
+@needs_banal
+def test_ieeetran_body_and_references_measure_10_and_8_points():
+    result = _inspect("ieee-refs-start-p10.pdf")
+    assert (result.layout.body_font, result.layout.reference_font) == (10.0, 8.0)
+
+
+def test_mupdf_error_in_a_helper_keeps_the_layout_of_banal(tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise pymupdf.mupdf.FzErrorBase(2, "broken page tree")
+
+    pages = [{"headings": ["I. INTRODUCTION"]}, {"headings": ["8 DATA AVAILABILITY"]}, {"type": "bib"}]
+    monkeypatch.setattr(layout, "run_banal", lambda pdf: {"pages": pages, "w": 2700})
+    monkeypatch.setattr(layout.pymupdf, "open", broken)
+    result = layout.inspect(Paper(1, tmp_path / "paper.pdf"), profile.load("fse-2027"))
+    assert (result.layout.total_pages, result.layout.main_pages) == (3, 2)
+    assert not layout.opens_page(tmp_path / "paper.pdf", 2, ("data availability",), top=84)
+
+
 def test_measure_keeps_the_type_and_the_characters_of_each_page():
     pages = [{"c": 4900}, {"c": 6400}, {"type": "figure", "c": 500}, {"type": "blank"}, {"type": "bib", "c": 8100}]
     measured = layout.measure({"pages": pages, "w": 5000})
