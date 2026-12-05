@@ -23,6 +23,7 @@ import pymupdf
 from peercheck import tools
 from peercheck.findings import Finding, Severity
 from peercheck.models import Paper
+from peercheck.papers import style_rules
 from peercheck.profile import FormatRules, Profile
 
 BANAL_TIMEOUT = 300
@@ -182,10 +183,13 @@ def measure(report: dict, exempt: tuple[str, ...] = ()) -> Layout:
 
 
 def evaluate(layout: Layout, rules: FormatRules, first_page_text: str | None) -> list[Finding]:
-    """Check a layout against the format rules of a venue."""
+    """Check a layout against the format rules of a venue, with those that its style implies as warnings."""
     findings = []
+    rules, implied = style_rules.completed(rules)
 
-    def add(check: str, severity: Severity, message: str) -> None:
+    def add(check: str, severity: Severity, message: str, rule: str = "") -> None:
+        if rule in implied:
+            severity, message = Severity.WARNING, f"{message}, which the {rules.style} style implies"
         findings.append(Finding(f"layout.{check}", severity, message))
 
     if layout.paper_size:
@@ -213,20 +217,24 @@ def evaluate(layout: Layout, rules: FormatRules, first_page_text: str | None) ->
     if layout.body_font and rules.body_font_max and layout.body_font > rules.body_font_max:
         add("body-font", Severity.ERROR, f"body font {layout.body_font:g} pt, limit {rules.body_font_max:g} pt")
     if layout.body_font and rules.body_font_min and layout.body_font < rules.body_font_min:
-        add("body-font", Severity.ERROR, f"body font {layout.body_font:g} pt, minimum {rules.body_font_min:g} pt")
+        add("body-font", Severity.ERROR, f"body font {layout.body_font:g} pt, minimum {rules.body_font_min:g} pt",
+            "body_font_min")
     if layout.leading and rules.leading_min and layout.leading < rules.leading_min:
-        add("line-spacing", Severity.ERROR, f"line spacing {layout.leading:g} pt, minimum {rules.leading_min:g} pt")
+        add("line-spacing", Severity.ERROR, f"line spacing {layout.leading:g} pt, minimum {rules.leading_min:g} pt",
+            "leading_min")
     if layout.reference_font and rules.reference_font_min and layout.reference_font < rules.reference_font_min:
         add("reference-font", Severity.ERROR,
-            f"reference font {layout.reference_font:g} pt, minimum {rules.reference_font_min:g} pt")
+            f"reference font {layout.reference_font:g} pt, minimum {rules.reference_font_min:g} pt",
+            "reference_font_min")
     if layout.columns and rules.columns and layout.columns != rules.columns:
         add("columns", Severity.ERROR, f"{layout.columns} column(s), expected {rules.columns}")
     # Only a narrower margin gains space for text, therefore a wider one breaks no rule.
     if rules.margins and layout.margins and len(layout.margins) == 4 and any(
             want - got > rules.margin_tolerance for got, want in zip(layout.margins, rules.margins)):
-        add("margins", Severity.ERROR,
-            f"margins {_join(layout.margins)} pt, narrower than the {_join(rules.margins)} pt of the template "
-            f"by more than {rules.margin_tolerance:g} pt")
+        source = "of the template" if "margins" not in implied else f"that the {rules.style} style implies"
+        findings.append(Finding("layout.margins", Severity.WARNING if "margins" in implied else Severity.ERROR,
+                                f"margins {_join(layout.margins)} pt, narrower than the {_join(rules.margins)} pt "
+                                f"{source} by more than {rules.margin_tolerance:g} pt"))
     if layout.page_number_margin is not None and rules.page_numbers != "ignore":
         severity = Severity.ERROR if rules.page_numbers == "error" else Severity.WARNING
         add("page-numbers", severity, "page numbers present")

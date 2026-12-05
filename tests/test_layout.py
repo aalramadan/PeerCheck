@@ -147,6 +147,44 @@ def test_mupdf_error_in_a_helper_keeps_the_layout_of_banal(tmp_path, monkeypatch
     assert not layout.opens_page(tmp_path / "paper.pdf", 2, ("data availability",), top=84)
 
 
+def _style_findings(report, **rules):
+    """Return the findings of the body font, line spacing, reference font, and margins under the default template."""
+    venue = profile.load("default").with_format(style="IEEE", paper_size=(792.0, 612.0), **rules)
+    return [(f.check, f.severity, f.message) for f in layout.evaluate(layout.measure(report), venue.format, None)
+            if f.check in ("layout.body-font", "layout.line-spacing", "layout.reference-font", "layout.margins")]
+
+
+def test_rule_that_only_the_style_implies_is_a_warning_that_says_so():
+    report = {"pages": [{"reffontsize": 8.3}], "bodyfontsize": 9.3, "leading": 12, "w": 900}
+    assert _style_findings(report) == [("layout.body-font", Severity.WARNING,
+                                        "body font 9 pt, minimum 9.5 pt, which the IEEE style implies")]
+
+
+def test_margins_that_only_the_style_implies_are_a_warning_that_says_so():
+    report = {"pages": [{}], "margin": [52, 48, 40, 48], "w": 900}
+    assert _style_findings(report) == [("layout.margins", Severity.WARNING, (
+        "margins 52, 48, 40, 48 pt, narrower than the 52, 48, 72, 48 pt that the IEEE style implies by more than "
+        "18 pt"))]
+
+
+def test_rule_of_the_template_stays_an_error_beside_the_rules_of_the_style():
+    report = {"pages": [{}], "bodyfontsize": 9.3, "w": 900}
+    assert _style_findings(report, body_font_min=9.8) == [
+        ("layout.body-font", Severity.ERROR, "body font 9 pt, minimum 9.8 pt")]
+
+
+def test_ieeetran_paper_meets_every_rule_that_its_style_implies():
+    report = {"pages": [{"reffontsize": 8.3}], "bodyfontsize": 10.3, "leading": 12, "margin": [52, 48, 72, 48],
+              "w": 900}
+    assert _style_findings(report) == []
+
+
+def test_batch_without_a_style_gets_no_rule_of_a_style():
+    report = {"pages": [{}], "bodyfontsize": 6.3, "margin": [10, 10, 10, 10], "w": 900}
+    venue = profile.load("default").with_format(paper_size=(792.0, 612.0))
+    assert not [f for f in layout.evaluate(layout.measure(report), venue.format, None) if "implies" in f.message]
+
+
 def test_measure_keeps_the_type_and_the_characters_of_each_page():
     pages = [{"c": 4900}, {"c": 6400}, {"type": "figure", "c": 500}, {"type": "blank"}, {"type": "bib", "c": 8100}]
     measured = layout.measure({"pages": pages, "w": 5000})

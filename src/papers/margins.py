@@ -13,6 +13,7 @@ import pymupdf
 
 from peercheck.findings import Finding, Severity, excerpt
 from peercheck.models import Paper
+from peercheck.papers import style_rules
 from peercheck.profile import FormatRules, Profile
 
 CHECK = "margins"
@@ -112,11 +113,16 @@ class PageInk:
 
 
 def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
-    """Return an error for each page whose content runs past a margin of the template by more than the tolerance."""
-    rules = profile.format
+    """Return an error for each page whose content runs past a margin of the template by more than the tolerance, or a
+    warning where the margins are those that the style implies."""
+    rules, implied = style_rules.completed(profile.format)
     if rules.margins is None or rules.paper_size is None:
         return []
     tolerance = float(profile.options("margins").get("tolerance", DEFAULT_TOLERANCE))
+    implied_by = rules.style if "margins" in implied else None
+    if implied_by:
+        # The margins of a style span several formats, so they take the wider tolerance of the layout check.
+        tolerance = max(tolerance, rules.margin_tolerance)
     try:
         document = pymupdf.open(paper.pdf)
     except READ_ERRORS:
@@ -137,7 +143,7 @@ def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
         _add_recurring_heads(pages, tolerance)
         for marks in pages:
             try:
-                finding = _page_finding(document[marks.number], marks, tolerance)
+                finding = _page_finding(document[marks.number], marks, tolerance, implied_by)
             except READ_ERRORS as exc:
                 finding = _error(f"the margin check could not render this page ({exc})", marks.number + 1)
             if finding is not None:
@@ -271,7 +277,7 @@ def _template_part(mark: Mark, block: pymupdf.Rect, tolerance: float) -> bool:
     return shape and mark.rect.x0 >= block.x0 - tolerance and mark.rect.x1 <= block.x1 + tolerance
 
 
-def _page_finding(page: pymupdf.Page, marks: PageMarks, tolerance: float) -> Finding | None:
+def _page_finding(page: pymupdf.Page, marks: PageMarks, tolerance: float, implied_by: str | None) -> Finding | None:
     """Return the finding of one page, or None if the ink of its content stays within the tolerance."""
     block = marks.block
     candidates = [mark for mark in marks.marks if mark not in marks.template and mark.overshoot(block) > tolerance]
@@ -287,7 +293,7 @@ def _page_finding(page: pymupdf.Page, marks: PageMarks, tolerance: float) -> Fin
             if distance is not None and distance > tolerance:
                 farthest, marks_of_side = reached.get(side, (0.0, []))
                 reached[side] = (max(farthest, distance), marks_of_side + [mark])
-    return _finding(page, reached, tolerance) if reached else None
+    return _finding(page, reached, tolerance, implied_by) if reached else None
 
 
 def _render(page: pymupdf.Page, blanked: set[Mark]) -> PageInk:
@@ -308,15 +314,20 @@ def _pixels(box: pymupdf.Rect) -> tuple[int, int, int, int]:
     return math.floor(box.x0 * z) - 1, math.floor(box.y0 * z) - 1, math.ceil(box.x1 * z) + 1, math.ceil(box.y1 * z) + 1
 
 
-def _finding(page: pymupdf.Page, reached: dict[str, tuple[float, list[Mark]]], tolerance: float) -> Finding:
-    """Return one error that names each side the content of the page runs into and how far."""
+def _finding(page: pymupdf.Page, reached: dict[str, tuple[float, list[Mark]]], tolerance: float,
+             implied_by: str | None) -> Finding:
+    """Return one error that names each side the content of the page runs into and how far, or a warning for margins
+    that the style named by implied_by implies."""
     parts = [f"{round(reached[side][0] * INK_ZOOM) / INK_ZOOM:g} pt into the {_shown(side, page)} margin"
              for side in SIDES if side in reached]
     marks = {mark for _, marks_of_side in reached.values() for mark in marks_of_side}
     kinds = ", ".join(kind for kind in KINDS if any(mark.kind == kind for mark in marks))
     message = f"content ({kinds}) runs {' and '.join(parts)}, beyond the tolerance of {tolerance:g} pt"
+    if implied_by:
+        message += f", of margins that the {implied_by} style implies"
     words = " ".join(mark.text for mark in sorted(marks, key=lambda mark: (mark.rect.y0, mark.rect.x0)) if mark.text)
-    return Finding(f"{CHECK}.overflow", Severity.ERROR, message, page.number + 1, excerpt(words))
+    severity = Severity.WARNING if implied_by else Severity.ERROR
+    return Finding(f"{CHECK}.overflow", severity, message, page.number + 1, excerpt(words))
 
 
 def _shown(side: str, page: pymupdf.Page) -> str:

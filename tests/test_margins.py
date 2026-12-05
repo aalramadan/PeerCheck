@@ -323,11 +323,19 @@ def test_text_up_the_left_margin_without_a_preprint_identifier_is_found(tmp_path
     assert "into the left margin" in finding.message
 
 
-def test_profile_without_margins_gives_no_finding():
-    profile = load("icse-2027")
-    profile = dataclasses.replace(profile, format=dataclasses.replace(profile.format, margins=None))
+def test_profile_without_margins_or_style_gives_no_finding():
+    profile = load("icse-2027").with_format(margins=None, style=None)
     pdf = FIXTURES / "ieee-wide-table.pdf"
     assert margins.check(Paper(1, pdf), profile, pdf.parent) == []
+
+
+def test_content_beyond_the_margins_that_the_style_implies_is_a_warning_that_says_so():
+    pdf = FIXTURES / "ieee-wide-table.pdf"
+    errors = margins.check(Paper(1, pdf), load("icse-2027"), pdf.parent)
+    warnings = margins.check(Paper(1, pdf), load("icse-2027").with_format(margins=None), pdf.parent)
+    assert errors and [f.page for f in warnings] == [f.page for f in errors]
+    assert all(f.severity is Severity.WARNING and f.message.endswith(
+        "beyond the tolerance of 18 pt, of margins that the IEEE style implies") for f in warnings)
 
 
 def test_damaged_or_missing_pdf_gives_a_warning(tmp_path):
