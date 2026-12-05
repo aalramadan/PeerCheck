@@ -91,34 +91,21 @@ def test_missing_file_is_an_error(tmp_path):
     assert (finding.check, finding.severity) == ("pdf.unreadable", Severity.ERROR)
 
 
-def test_misplaced_cross_reference_table_is_info_with_the_problems_of_qpdf():
+def test_misplaced_cross_reference_table_that_mupdf_repairs_is_info():
     (finding,) = run(FIXTURES / "broken-xref.pdf")
     assert (finding.check, finding.severity) == ("pdf.damaged", Severity.INFO)
-    assert finding.message == ("The PDF structure is damaged: MuPDF had to repair it on opening and qpdf reports "
-                               "3 problems.")
-    assert finding.evidence == "file is damaged | xref not found | Attempting to reconstruct cross-reference table"
+    assert finding.message == "The PDF structure is damaged: MuPDF had to repair it on opening."
 
 
-def test_duplicated_key_that_needs_no_repair_is_info():
-    (finding,) = run(FIXTURES / "duplicate-key.pdf")
-    assert (finding.check, finding.severity) == ("pdf.damaged", Severity.INFO)
-    assert finding.message == "The PDF structure is damaged: qpdf reports 1 problem."
-    assert finding.evidence.startswith("dictionary has duplicated key /Title")
+def test_duplicated_key_that_needs_no_repair_gives_no_finding():
+    assert run(FIXTURES / "duplicate-key.pdf") == []
 
 
-def test_file_that_qpdf_cannot_open_and_mupdf_repairs_is_info(tmp_path):
+def test_file_without_a_trailer_that_mupdf_repairs_is_info(tmp_path):
     data = (FIXTURES / "paper.pdf").read_bytes()
     pdf = tmp_path / "no-trailer.pdf"
     pdf.write_bytes(data[: data.rindex(b"startxref")])
-    (finding,) = run(pdf)
-    assert (finding.check, finding.severity) == ("pdf.damaged", Severity.INFO)
-    assert finding.evidence == "unable to find trailer dictionary while recovering damaged file"
-
-
-def test_repair_without_problems_of_qpdf_is_info(monkeypatch):
-    monkeypatch.setattr(pdf_integrity, "_syntax_problems", lambda data: [])
-    (finding,) = run(FIXTURES / "broken-xref.pdf")
-    assert finding.message == "The PDF structure is damaged: MuPDF had to repair it on opening."
+    assert codes(run(pdf)) == [("pdf.damaged", Severity.INFO)]
 
 
 @pytest.mark.parametrize("pdf", [*sorted(FIXTURES.glob("*.pdf")), PAPERS / "corrupt.pdf"], ids=lambda pdf: pdf.name)

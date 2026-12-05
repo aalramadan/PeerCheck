@@ -1,12 +1,9 @@
-"""Encryption, permissions, and damaged structure of a submission PDF, found with PyMuPDF and pikepdf."""
+"""Encryption, permissions, and damaged structure of a submission PDF, found with PyMuPDF."""
 
 from __future__ import annotations
 
-import io
-import re
 from pathlib import Path
 
-import pikepdf
 import pymupdf
 
 from peercheck.findings import Finding, Severity
@@ -22,9 +19,6 @@ PERMISSIONS = (
 )
 # Reviewers print, quote, and annotate a paper; a ban on editing alone never reaches them.
 REVIEWER_PERMISSIONS = pymupdf.PDF_PERM_PRINT | pymupdf.PDF_PERM_COPY | pymupdf.PDF_PERM_ANNOTATE
-EXAMPLES = 3
-# The object and the offset that qpdf names after the file and before its message.
-QPDF_PLACE = re.compile(r"^(?:[ ,][^:]*)?: ")
 
 
 def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
@@ -35,7 +29,7 @@ def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
         return [_unreadable(f"The PDF cannot be read ({exc.strerror or type(exc).__name__}).")]
     if not data:
         return [_unreadable("The PDF file is empty.")]
-    # Both libraries read the bytes, which keeps the path of the file out of their messages.
+    # MuPDF reads the bytes, which keeps the path of the file out of its messages.
     try:
         document = pymupdf.open(stream=data, filetype="pdf")
     except (RuntimeError, pymupdf.mupdf.FzErrorBase):
@@ -47,24 +41,11 @@ def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
         if not document.page_count:
             return [_unreadable("The PDF opens without a readable page.")]
         findings = _encryption(document)
-        repaired = document.is_repaired
-    problems = _syntax_problems(data)
-    if repaired or problems:
-        findings.append(_damage(repaired, problems))
+        # Only a repair counts, since the syntax notes of qpdf also flag benign PDFs, such as unsorted name trees.
+        if document.is_repaired:
+            findings.append(Finding("pdf.damaged", Severity.INFO,
+                                    "The PDF structure is damaged: MuPDF had to repair it on opening."))
     return findings
-
-
-def _syntax_problems(data: bytes) -> list[str]:
-    """Return the syntax and structure problems that qpdf finds in the bytes of a PDF, without the name of the file."""
-    stream = io.BytesIO(data)
-    # pikepdf names a stream by this text in each of its messages.
-    name = f"stream {stream}"
-    try:
-        with pikepdf.open(stream) as pdf:
-            problems = pdf.check_pdf_syntax()
-    except pikepdf.PikepdfError as exc:
-        problems = [str(exc)]
-    return [QPDF_PLACE.sub("", problem.removeprefix("WARNING: ").replace(name, "", 1)) for problem in problems]
 
 
 def _encryption(document: pymupdf.Document) -> list[Finding]:
@@ -77,16 +58,6 @@ def _encryption(document: pymupdf.Document) -> list[Finding]:
         return [Finding("pdf.permissions", Severity.WARNING, f"An owner password of the PDF forbids {_join(denied)}.")]
     forbids = f" and forbids {_join(denied)}" if denied else ""
     return [Finding("pdf.encrypted", Severity.INFO, f"The PDF is encrypted but opens without a password{forbids}.")]
-
-
-def _damage(repaired: bool, problems: list[str]) -> Finding:
-    """Return the info note for a PDF that MuPDF had to repair or in which qpdf finds problems."""
-    causes = ["MuPDF had to repair it on opening"] if repaired else []
-    if problems:
-        causes.append(f"qpdf reports {len(problems)} {'problem' if len(problems) == 1 else 'problems'}")
-    examples = list(dict.fromkeys(problems))[:EXAMPLES]
-    return Finding("pdf.damaged", Severity.INFO, f"The PDF structure is damaged: {' and '.join(causes)}.",
-                   evidence=" | ".join(examples))
 
 
 def _unreadable(message: str) -> Finding:
