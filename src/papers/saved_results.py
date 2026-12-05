@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 from pathlib import Path
+from typing import Self
 
 CHUNK_BYTES = 1 << 20
 _PACKAGE = Path(__file__).resolve().parent.parent
@@ -57,9 +58,35 @@ class SavedResults:
         partial.write_text("".join(self._line(*place) + "\n" for place in sorted(self._used)), encoding="utf-8")
         partial.replace(self.path)
 
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, failure, *_details) -> None:
+        # A run that stops has not read every result yet, therefore its file keeps them all.
+        if failure is None:
+            self.close()
+        else:
+            self._handle.close()
+
     def _line(self, paper_id: int, stage: str) -> str:
         key, result = self._records[(paper_id, stage)]
         return json.dumps({"paper": paper_id, "stage": stage, "key": key, "result": result}, ensure_ascii=False)
+
+
+class NoResults:
+    """Stands in for the saved results of a run that keeps none."""
+
+    def get(self, paper_id: int, stage: str, key: str) -> None:
+        """Return None, since no result is saved."""
+
+    def put(self, paper_id: int, stage: str, key: str, result: object) -> None:
+        """Keep nothing."""
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_details) -> None:
+        return None
 
 
 def digest(*parts: object) -> str:

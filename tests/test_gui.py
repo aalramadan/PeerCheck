@@ -193,11 +193,13 @@ def test_page_runs_the_conflict_check_and_returns_its_rows(server, monkeypatch, 
     assert call(server, "GET", outcome["report"])[0] == 200
 
 
-def test_page_runs_a_papers_check_and_serves_its_report(server, monkeypatch, tmp_path):
-    # An empty cache keeps the reference check from finding Hallucinator, therefore the run stays offline.
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+def test_page_runs_a_papers_check_and_serves_its_report(server, tmp_path):
+    # A template without the reference check keeps the run offline.
+    template = tmp_path / "venue.yaml"
+    template.write_text("checks:\n  hidden_text:\n", encoding="utf-8")
+    server.profile = str(template)
     status, outcome = start_run(server, [("pdfs", SAMPLES / "papers" / "conf2027-paper4.pdf")],
-                                {"kind": "papers", "profile": "icse-2027"})
+                                {"kind": "papers", "profile": str(template)})
     assert status == 200 and outcome["ok"], outcome["log"]
     assert outcome["summary"] == "1 papers checked, 1 need review."
     reply, page = call(server, "GET", outcome["report"])

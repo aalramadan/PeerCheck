@@ -189,7 +189,7 @@ def evaluate(layout: Layout, rules: FormatRules, first_page_text: str | None) ->
 
     if layout.paper_size:
         height, width = layout.paper_size
-        expected_height, expected_width = rules.paper_size
+        expected_height, expected_width = rules.paper_size or layout.paper_size
         if width > height:
             add("paper-size", Severity.ERROR, f"landscape pages ({height:g} x {width:g} pt), possibly slides")
         elif abs(height - expected_height) > rules.paper_size_tolerance or \
@@ -198,13 +198,13 @@ def evaluate(layout: Layout, rules: FormatRules, first_page_text: str | None) ->
                 f"paper size {height:g} x {width:g} pt, expected {expected_height:g} x {expected_width:g} pt")
     if layout.mixed_paper_sizes:
         add("mixed-paper-sizes", Severity.WARNING, "pages of different sizes")
-    if layout.main_pages > rules.main_pages:
+    if rules.main_pages is not None and layout.main_pages > rules.main_pages:
         add("main-pages", Severity.ERROR, f"{layout.main_pages} pages of main text, limit {rules.main_pages}")
     if rules.exempt_pages_max is not None and layout.exempt_pages > rules.exempt_pages_max:
         add("exempt-pages", Severity.WARNING,
             f"{layout.exempt_pages} pages after the heading of a section outside the page limit, such as "
             f"{rules.exempt_sections[0]}, where {rules.exempt_pages_max:g} would be expected")
-    if layout.reference_pages > rules.reference_pages:
+    if rules.reference_pages is not None and layout.reference_pages > rules.reference_pages:
         add("reference-pages", Severity.ERROR,
             f"{layout.reference_pages} reference-only pages, limit {rules.reference_pages}")
     if layout.references_start is None and layout.main_pages > MIN_PAGES_WITH_REFERENCES:
@@ -218,7 +218,7 @@ def evaluate(layout: Layout, rules: FormatRules, first_page_text: str | None) ->
     if layout.reference_font and rules.reference_font_min and layout.reference_font < rules.reference_font_min:
         add("reference-font", Severity.ERROR,
             f"reference font {layout.reference_font:g} pt, minimum {rules.reference_font_min:g} pt")
-    if layout.columns and layout.columns != rules.columns:
+    if layout.columns and rules.columns and layout.columns != rules.columns:
         add("columns", Severity.ERROR, f"{layout.columns} column(s), expected {rules.columns}")
     # Only a narrower margin gains space for text, therefore a wider one breaks no rule.
     if rules.margins and layout.margins and len(layout.margins) == 4 and any(

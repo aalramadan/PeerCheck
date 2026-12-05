@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from peercheck import profile, tools
+from peercheck import inputs, profile, tools
 from peercheck.findings import Finding, Severity
 from peercheck.papers import layout, pipeline, sigsoft
 
@@ -120,8 +120,7 @@ def test_findings_of_a_paper_stand_in_the_order_format_input_anonymity_other_che
     assert codes[3].startswith("hidden-text.") and codes[-1] == "references.x"
 
 
-def test_progress_names_each_paper_with_its_errors_and_warnings_after_the_note_on_the_references(tmp_path, monkeypatch,
-                                                                                                capsys):
+def test_progress_counts_the_papers_before_the_note_on_the_references(tmp_path, monkeypatch, capsys):
     found = [Finding("references.retracted", Severity.ERROR, "made-up"),
              Finding("references.not-found", Severity.WARNING, "made-up"),
              Finding("references.not-found", Severity.WARNING, "made-up"),
@@ -130,9 +129,7 @@ def test_progress_names_each_paper_with_its_errors_and_warnings_after_the_note_o
     pipeline.run_papers(_hidden_text_papers(tmp_path, "h01-white.pdf", "h01-white.pdf"), profile.load("icse-2027"),
                         checks=["references"])
     assert capsys.readouterr().err.splitlines() == [
-        "Looking up the references of 2 papers.",
-        "[1/2] paper 1: 1 error(s), 2 warning(s)",
-        "[2/2] paper 2: 0 error(s), 1 warning(s)"]
+        "Checking papers: 1 of 2", "Checking papers: 2 of 2", "Looking up the references of 2 papers."]
 
 
 def test_format_check_runs_the_image_check_of_peercheck(tmp_path, monkeypatch):
@@ -202,18 +199,17 @@ def test_paper_that_ends_its_process_goes_without_its_checks_while_the_other_pap
     assert "hidden-text.white-text" in codes[0] and "hidden-text.white-text" in codes[2]
 
 
-def test_check_of_all_papers_that_fails_stops_the_run_at_once(tmp_path, monkeypatch):
+def test_check_of_all_papers_that_fails_is_reported_for_each_paper_and_in_a_note_of_the_run(tmp_path, monkeypatch):
     def failing(papers, venue, folder):
         raise tools.ToolError("java not found")
 
-    pdfs = _hidden_text_papers(tmp_path, "h01-white.pdf", "h01-white.pdf", "h01-white.pdf")
-    monkeypatch.setattr(pipeline, "WORKERS", 2)
-    monkeypatch.setattr(pipeline, "_paper_checks", _never_returning)
+    pdfs = _hidden_text_papers(tmp_path, "h01-white.pdf", "h01-white.pdf")
     monkeypatch.setattr(sigsoft, "check_batch", failing)
-    start = time.monotonic()
-    with pytest.raises(tools.ToolError, match="java not found"):
-        pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["sigsoft", "hidden-text"])
-    assert time.monotonic() - start < 120
+    run = pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["sigsoft", "hidden-text"])
+    assert all(("sigsoft.error", "java not found") in _codes(result) for result in run.results)
+    assert all("hidden-text.white-text" in {f.check for f in result.findings} for result in run.results)
+    assert run.failed == ["sigsoft"]
+    assert run.notes == ["The check sigsoft did not run on any paper: java not found"]
 
 
 def test_papers_go_to_their_checks_before_the_checks_that_take_all_papers_in_one_run(tmp_path, monkeypatch):
@@ -267,3 +263,161 @@ def test_reference_check_that_fails_is_reported_for_each_paper(tmp_path, monkeyp
                               profile.load("icse-2027"), checks=["references"])
     assert [[(f.check, f.message) for f in result.findings] for result in run.results] == [
         [("references.error", "RuntimeError: made-up failure")]] * 2
+
+
+def _counted(monkeypatch):
+    """Count the papers that go to their checks, in this process."""
+    calls = []
+
+    def checks(paper, venue, names, folder):
+        calls.append(paper.paper_id)
+        return PAPER_CHECKS(paper, venue, names, folder)
+
+    monkeypatch.setattr(pipeline, "_pool", lambda papers: pipeline._SameProcess())
+    monkeypatch.setattr(pipeline, "_paper_checks", checks)
+    return calls
+
+
+def test_later_run_checks_only_the_pdfs_that_are_new_or_changed(tmp_path, monkeypatch):
+    pdfs, saved = _hidden_text_papers(tmp_path, "h01-white.pdf", "h04-tiny-05pt.pdf"), tmp_path / "saved.jsonl"
+    calls = _counted(monkeypatch)
+    venue = profile.load("icse-2027")
+    first = pipeline.run_papers(pdfs, venue, checks=["hidden-text"], saved=saved)
+    shutil.copyfile(HIDDEN / "h10-off-page.pdf", pdfs / "icse2027-paper2.pdf")
+    shutil.copyfile(HIDDEN / "h01-white.pdf", pdfs / "icse2027-paper3.pdf")
+    second = pipeline.run_papers(pdfs, venue, checks=["hidden-text"], saved=saved)
+    assert calls == [1, 2, 2, 3]
+    assert _codes(second.results[0]) == _codes(first.results[0])
+    assert _codes(second.results[1]) != _codes(first.results[1])
+    assert _codes(second.results[2]) == _codes(first.results[0])
+
+
+def test_saved_results_count_only_under_the_settings_that_they_were_checked_with(tmp_path, monkeypatch):
+    pdfs, saved = _hidden_text_papers(tmp_path, "h01-white.pdf"), tmp_path / "saved.jsonl"
+    calls = _counted(monkeypatch)
+    pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["hidden-text"], saved=saved)
+    pipeline.run_papers(pdfs, profile.load("fse-2027"), checks=["hidden-text"], saved=saved)
+    assert calls == [1, 1]
+
+
+def test_saved_layout_and_density_come_back_as_they_were_measured(tmp_path, monkeypatch):
+    pdfs = tmp_path / "pdfs"
+    pdfs.mkdir()
+    shutil.copyfile(FIXTURES / "papers" / "ieee-over-page-limit.pdf", pdfs / "icse2027-paper1.pdf")
+    calls = _counted(monkeypatch)
+    runs = [pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["layout"], saved=tmp_path / "saved.jsonl")
+            for _ in range(2)]
+    assert calls == [1]
+    assert runs[0].results[0].layout == runs[1].results[0].layout and runs[0].results[0].layout.total_pages
+    assert _codes(runs[0].results[0]) == _codes(runs[1].results[0])
+
+
+def test_check_that_could_not_run_is_tried_again_by_the_next_run(tmp_path, monkeypatch):
+    def failing(paper, venue, folder):
+        raise RuntimeError("made-up failure")
+
+    pdfs, saved = _hidden_text_papers(tmp_path, "h01-white.pdf"), tmp_path / "saved.jsonl"
+    calls = _counted(monkeypatch)
+    monkeypatch.setitem(pipeline.SINGLE_CHECKS, "hidden-text", failing)
+    for _ in range(2):
+        run = pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["hidden-text"], saved=saved)
+    assert calls == [1, 1] and run.failed == ["hidden-text"]
+
+
+def test_references_of_a_checked_pdf_are_not_looked_up_again(tmp_path, monkeypatch):
+    batches = []
+
+    def check_batch(papers, venue, folder):
+        batches.append([paper.paper_id for paper in papers])
+        return {paper.paper_id: [Finding("references.summary", Severity.INFO, "looked up")] for paper in papers}
+
+    pdfs, saved = _hidden_text_papers(tmp_path, "h01-white.pdf", "h04-tiny-05pt.pdf"), tmp_path / "saved.jsonl"
+    monkeypatch.setattr(pipeline.references, "check_batch", check_batch)
+    pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references"], saved=saved)
+    shutil.copyfile(HIDDEN / "h10-off-page.pdf", pdfs / "icse2027-paper3.pdf")
+    run = pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references"], saved=saved)
+    assert batches == [[1, 2], [3]]
+    assert [result.findings[-1].check for result in run.results] == ["references.summary"] * 3
+
+
+def _template(tmp_path, rules):
+    path = tmp_path / "venue.yaml"
+    path.write_text(yaml.safe_dump({"format": rules, "checks": {"layout": None}}))
+    return profile.load(str(path))
+
+
+def test_format_rules_that_the_template_leaves_out_come_from_most_papers_of_the_batch(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(pipeline, "_pool", lambda papers: pipeline._SameProcess())
+    monkeypatch.setattr(layout, "inspect",
+                        lambda paper, venue: seen.append(venue.format) or layout.LayoutResult(None, []))
+    pdfs = tmp_path / "pdfs"
+    pdfs.mkdir()
+    fixtures = ("ieee-over-page-limit.pdf", "ieee-refs-start-p10.pdf", "acm-small-review.pdf")
+    for number, fixture in enumerate(fixtures, start=1):
+        shutil.copyfile(FIXTURES / "papers" / fixture, pdfs / f"paper{number}.pdf")
+    run = pipeline.run_papers(pdfs, _template(tmp_path, {"main_pages": 10}))
+    assert {(rules.style, rules.paper_size, rules.columns, rules.main_pages) for rules in seen} == {
+        ("IEEE", (792.0, 612.0), 2, 10)}
+    assert run.notes[0].startswith("Most of the 3 papers read for the format use the IEEE style, US Letter pages, and "
+                                   "2 columns")
+
+
+def test_rules_that_the_template_states_are_not_read_from_the_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline.batch_format, "read", lambda pdf: pytest.fail("the batch was read"))
+    run = pipeline.run_papers(_hidden_text_papers(tmp_path, "h01-white.pdf"), profile.load("icse-2027"),
+                              checks=["hidden-text"])
+    assert run.notes == []
+
+
+def _layout_run(tmp_path, monkeypatch, pages, rules, findings=()):
+    """Run the format check on made-up layouts, one paper per number of main pages."""
+    pdfs = tmp_path / "pdfs"
+    pdfs.mkdir()
+    for number in range(1, len(pages) + 1):
+        shutil.copyfile(HIDDEN / "h01-white.pdf", pdfs / f"paper{number}.pdf")
+    monkeypatch.setattr(pipeline, "_pool", lambda papers: pipeline._SameProcess())
+    monkeypatch.setattr(pipeline, "COMPANION_CHECKS", {})
+    monkeypatch.setattr(pipeline.density, "measure", lambda paper, measured: None)
+    monkeypatch.setattr(layout, "inspect", lambda paper, venue: layout.LayoutResult(
+        layout.Layout(main_pages=pages[paper.paper_id - 1]), list(findings)))
+    return pipeline.run_papers(pdfs, _template(tmp_path, rules))
+
+
+def test_template_without_a_page_limit_warns_on_the_papers_that_are_longer_than_most(tmp_path, monkeypatch):
+    run = _layout_run(tmp_path, monkeypatch, [10] * 14 + [8] * 4 + [9] * 4 + [12, 13], {"style": "IEEE", "columns": 2,
+                                                                                         "paper_size": "letter"})
+    longer = {result.paper.paper_id: [f.message for f in result.findings if f.check == "layout.longer-than-most"]
+              for result in run.results}
+    assert [paper_id for paper_id, messages in longer.items() if messages] == [23, 24]
+    assert longer[24] == ["13 pages of main text, while 14 of the 24 papers have 10 and 2 have more"]
+    note = ("The template sets no page limit. 14 of the 24 papers have 10 pages of main text, and the 2 longer ones "
+            "carry a warning. Set main_pages in a template to check the limit of the venue.")
+    assert run.notes == [note]
+
+
+@pytest.mark.parametrize("pages", [[10] * 5 + [12], list(range(4, 28)), [10] * 14 + [12] * 10],
+                         ids=["small batch", "no common length", "many longer papers"])
+def test_batch_without_a_length_that_reads_as_a_limit_gets_no_such_warning(tmp_path, monkeypatch, pages):
+    run = _layout_run(tmp_path, monkeypatch, pages, {"style": "IEEE", "columns": 2, "paper_size": "letter"})
+    assert run.notes == [] and not any(f.check == "layout.longer-than-most" for r in run.results for f in r.findings)
+
+
+def test_format_rule_that_most_papers_break_is_named_in_a_note_of_the_run(tmp_path, monkeypatch):
+    broken = [Finding("layout.columns", Severity.ERROR, "1 column(s), expected 2")]
+    run = _layout_run(tmp_path, monkeypatch, [10] * 20, {"style": "IEEE", "columns": 2, "paper_size": "letter",
+                                                         "main_pages": 10}, broken)
+    note = ("layout.columns is an error for 20 of the 20 papers. A rule that most papers break suggests that the "
+            "template does not fit this batch.")
+    assert run.notes == [note]
+
+
+def test_pdfs_without_a_paper_number_stop_a_run_that_names_the_papers_by_number(tmp_path):
+    pdfs = tmp_path / "pdfs"
+    pdfs.mkdir()
+    for name in ("icse2027-paper1.pdf", "notes.pdf"):
+        shutil.copyfile(HIDDEN / "h01-white.pdf", pdfs / name)
+    authors = tmp_path / "authors.csv"
+    authors.write_text("paper,first,last\n1,Ada,Example\n", encoding="utf-8")
+    with pytest.raises(inputs.InputError, match=r"1 PDF\(s\) hold no paper number in their names, such as notes.pdf"):
+        pipeline.run_papers(pdfs, profile.load("icse-2027"), authors=authors, checks=["hidden-text"])

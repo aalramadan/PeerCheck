@@ -64,9 +64,10 @@ def test_file_pattern_of_a_profile_reads_names_of_another_form(tmp_path):
     assert _load(tmp_path, data).paper_id("sub-7.pdf") == 7
 
 
-def test_default_rules_load_and_stay_out_of_the_examples():
-    rules = profile.load(profile.DEFAULT).format
-    assert (rules.style, rules.columns, rules.main_pages, rules.reference_pages) == ("IEEE", 2, 10, 2)
+def test_default_template_leaves_the_format_to_the_pdfs_and_stays_out_of_the_examples():
+    venue = profile.load(profile.DEFAULT)
+    assert venue.undetected() == ("style", "paper_size", "columns")
+    assert (venue.format.main_pages, venue.format.reference_pages) == (None, None)
     assert profile.DEFAULT not in profile.available()
 
 
@@ -85,11 +86,34 @@ def test_the_required_lines_alone_make_a_profile(tmp_path):
         "ignore", 5.0, None, ())
 
 
-def test_profile_without_a_page_limit_is_rejected(tmp_path):
-    data = {"name": "A venue", "source": "https://example.org", "format": {
-        "style": "ACM", "paper_size": [792, 612], "columns": 2, "reference_pages": 2}}
-    with pytest.raises(profile.ProfileError, match="main_pages"):
-        _load(tmp_path, data)
+def test_template_may_leave_every_format_rule_to_the_batch_of_pdfs(tmp_path):
+    venue = _load(tmp_path, {"format": {"main_pages": 10}})
+    rules = venue.format
+    assert (rules.style, rules.paper_size, rules.columns, rules.main_pages, rules.reference_pages) == (
+        None, None, None, 10, None)
+    assert venue.undetected() == ("style", "paper_size", "columns")
+    assert (venue.name, venue.source) == ("venue", "")
+    filled = venue.with_format(style="ACM", columns=1)
+    assert filled.undetected() == ("paper_size",) and filled.format.main_pages == 10
+
+
+def test_template_without_the_section_checks_runs_the_checks_of_the_default_template(tmp_path):
+    venue = _load(tmp_path, {"format": {"style": "acm", "paper_size": "A4"}})
+    assert venue.checks == profile.load(profile.DEFAULT).checks
+    assert (venue.format.style, venue.format.paper_size) == ("ACM", (842.0, 595.0))
+    assert _load(tmp_path, {"checks": {"layout": None}}).checks == {"layout": {}}
+
+
+@pytest.mark.parametrize(("name", "value", "message"), [
+    ("style", "Springer", "style must be one of IEEE, ACM"), ("paper_size", "legal", "paper_size must be letter or a4")])
+def test_style_and_paper_size_of_an_unknown_name_are_rejected(tmp_path, name, value, message):
+    with pytest.raises(profile.ProfileError, match=message):
+        _load(tmp_path, {"format": {name: value}})
+
+
+def test_misspelled_check_is_rejected_with_the_key_that_it_resembles(tmp_path):
+    with pytest.raises(profile.ProfileError, match=r"checks: unknown keys conflict \(did you mean conflicts\?\)"):
+        _load(tmp_path, {"checks": {"conflict": None}})
 
 
 def test_unknown_profile_names_the_shipped_ones():
@@ -126,7 +150,7 @@ def test_template_file_with_a_yaml_mistake_that_has_no_line_is_rejected_as_a_fil
 
 
 @pytest.mark.parametrize(("name", "value"), [
-    ("columns", "two"), ("main_pages", [10]), ("main_pages", None), ("reference_pages", float("inf")),
+    ("columns", "two"), ("main_pages", [10]), ("reference_pages", float("inf")),
     ("body_font_max", "large"), ("margins", [52, 48, "wide", 48]), ("margins", [52, 48, [1], 48])])
 def test_format_rule_that_is_no_number_is_rejected_with_its_name(tmp_path, name, value):
     data = _shipped("icse-2027")

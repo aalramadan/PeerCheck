@@ -37,6 +37,7 @@ class PaperProcesses(concurrent.futures.Executor):
         self._processes: list[BaseProcess] = []
         self._lock = threading.Lock()
         self._ended = False
+        self._started = False
 
     def submit(self, fn, /, *args, **kwargs):
         """Return the future of a call, which fails with Failed when the call does not return."""
@@ -89,7 +90,12 @@ class PaperProcesses(concurrent.futures.Executor):
                 ours.recv()
             except (EOFError, OSError):
                 process.kill()
+                # Once a process has started, the checks can run here. A later one that does not start, such as with
+                # the memory used up, costs only the paper that waits for it.
+                if self._started:
+                    raise Failed("a process of the paper checks did not start") from None
                 raise RuntimeError("a process of the paper checks did not start") from None
+            self._started = True
             self._own.process = (process, ours)
         return self._own.process
 

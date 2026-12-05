@@ -12,11 +12,13 @@ from pathlib import Path
 
 from peercheck import __version__, canary, conflicts, dblp, gui, inputs, report, tools
 from peercheck import profile as profiles
-from peercheck.findings import needs_review
+from peercheck.findings import failed_checks, needs_review
 from peercheck.models import Person
 from peercheck.papers import pipeline, reference_setup
 
 COMMANDS = ("papers", "reviews", "conflicts", "canary", "setup", "gui")
+# The end of the name of the file beside a report that keeps the results of each paper for the next run.
+SAVED_SUFFIX = ".resume.jsonl"
 # The options that each command reads. Any other option beside a command is a mistake that stops the run.
 OPTIONS = {
     "papers": {"template", "out", "submissions", "authors"},
@@ -27,6 +29,15 @@ OPTIONS = {
     "gui": {"template"},
 }
 EXPECTED_ERRORS = (inputs.InputError, profiles.ProfileError, tools.ToolError, ValueError, OSError)
+# The files that a command reads without their option, where a file of this name lies in the working folder or beside
+# the PDFs or the reviews.
+USUAL_NAMES = {"template": ("template.yaml",), "authors": ("authors.csv",), "submissions": ("submissions.csv",),
+               "pc": ("pc.csv", "committee.csv"), "canaries": ("canaries.csv",)}
+# The commands that look for these files. The other commands write the files or read no input.
+FINDING_COMMANDS = {"papers": ("template", "submissions", "authors"), "reviews": ("template", "canaries"),
+                    "conflicts": ("template", "authors", "pc")}
+# The exit status of a run that wrote its report although a check could not run on any paper.
+CHECK_FAILED = 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -39,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         _check_options(args, command)
+        _find_inputs(args, command)
         return RUNNERS[command](args)
     except EXPECTED_ERRORS as exc:
         print(f"peercheck: {exc}", file=sys.stderr)
@@ -61,7 +73,8 @@ def parser() -> argparse.ArgumentParser:
                           help="find conflicts of interest between the authors and the committee")
     commands.add_argument("--canary", type=Path, metavar="FOLDER",
                           help="insert a fictitious citation into each PDF of a folder")
-    commands.add_argument("--setup", action="store_true", help="download Hallucinator, DBLP, and the Retraction Watch data")
+    commands.add_argument("--setup", action="store_true",
+                          help="download the data of the reference check ahead of its first run")
     commands.add_argument("--gui", action="store_true", help="open the browser interface")
 
     options = top.add_argument_group("options")
@@ -97,6 +110,22 @@ def _check_options(args: argparse.Namespace, command: str) -> None:
         raise inputs.InputError(f"{flags} does not work with --{command}")
 
 
+def _find_inputs(args: argparse.Namespace, command: str) -> None:
+    """Fill each option that the command line leaves out with the file of its usual name, such as authors.csv, from
+    the working folder or from the folder that holds the PDF folder or the reviews file. A line names each file."""
+    given = getattr(args, command)
+    folders = [Path.cwd()] + ([Path(given).resolve().parent] if isinstance(given, Path) else [])
+    for option in FINDING_COMMANDS.get(command, ()):
+        if getattr(args, option) is not None:
+            continue
+        found = next((folder / name for folder in dict.fromkeys(folders) for name in USUAL_NAMES[option]
+                      if (folder / name).is_file()), None)
+        if found is not None:
+            setattr(args, option, str(found) if option == "template" else found)
+            shown = found.relative_to(Path.cwd()) if found.is_relative_to(Path.cwd()) else found
+            print(f"Found {shown}, which the run reads as --{option}.", file=sys.stderr)
+
+
 def _gui_address() -> tuple[str, int]:
     """Return the address and the port of the page: 127.0.0.1 and a free port, unless the environment sets them.
 
@@ -119,26 +148,65 @@ def run_papers(args: argparse.Namespace) -> int:
     """Check a folder of submission PDFs and write the report."""
     venue = profiles.load(args.template or profiles.DEFAULT)
     if not args.template:
-        rules = venue.format
-        print(f"The default template templates/default.yaml applies: {rules.style}, {rules.columns} columns, "
-              f"{rules.main_pages} pages plus {rules.reference_pages} for references. Copy the file to set the rules "
-              "of the venue and pass the copy with --template.", file=sys.stderr)
+        print("No template is given. PeerCheck reads the style, the paper size, and the columns from the PDFs and "
+              "checks no page limit. A copy of templates/default.yaml, passed with --template, sets the rules of "
+              "the venue.", file=sys.stderr)
     off = [key for key in pipeline.PROFILE_KEYS.values() if not venue.runs(key)]
     if off:
         print(f"The template turns off {', '.join(off)}.", file=sys.stderr)
     out = report.csv_path(args.out, "papers-report.csv", args.submissions, args.authors)
-    run = pipeline.run_papers(args.papers, venue, args.submissions, args.authors)
-    # The page comes first, since the CSV file can fail, such as when it is open in Excel.
     page = out.with_suffix(".html")
+    _stop_unless_writable(out, page)
+    names = list(pipeline.selected_checks(None, venue))
+    left_out = _reference_data(names)
+    run = pipeline.run_papers(args.papers, venue, args.submissions, args.authors, checks=names or None,
+                              saved=out.with_suffix(SAVED_SUFFIX))
+    run.notes += left_out
+    # The page comes first, since the CSV file can fail, such as when it is open in Excel.
     report.write_papers_html(page, run)
     report.write_csv(out, report.paper_rows(run))
     flagged = sum(1 for result in run.results if needs_review(result.findings))
-    print(f"{len(run.results)} papers checked, {flagged} need review. Report: {page} and {out}")
+    unchecked = sum(1 for result in run.results if failed_checks(result.findings))
+    not_run = f", {unchecked:,} with a check that could not run" if unchecked else ""
+    print(f"{len(run.results):,} papers checked, {flagged:,} need review{not_run}. Report: {page} and {out}")
+    for note in run.notes:
+        print(note, file=sys.stderr)
     for paper_id, name in sorted(run.numbered.items()):
         print(f"{name} holds no paper number; checked as paper {paper_id}", file=sys.stderr)
     for name in run.duplicates:
         print(f"skipped {name}, which repeats a paper number", file=sys.stderr)
-    return 0
+    return CHECK_FAILED if run.failed or left_out else 0
+
+
+def _stop_unless_writable(*files: Path) -> None:
+    """Stop before a long run whose report cannot be written, such as into a CSV file that is open in Excel."""
+    for path in files:
+        present = path.exists()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8"):
+                pass
+        except OSError as exc:
+            raise inputs.InputError(f"the report {path} cannot be written ({exc.strerror or exc}); close the file "
+                                    "where a program holds it open, or name another one with --out") from exc
+        if not present:
+            path.unlink()
+
+
+def _reference_data(names: list[str]) -> list[str]:
+    """Download the data of the reference check before its first run. Where the download fails, take the check out
+    of the run and return a note with the reason."""
+    if "references" not in names or not reference_setup.missing(tools.cache_dir()):
+        return []
+    print("The reference check runs for the first time. It downloads a copy of DBLP and the Retraction Watch data, "
+          "about 1.2 GB, and builds its database, which takes several minutes.", file=sys.stderr)
+    try:
+        reference_setup.install_tools(tools.cache_dir())
+    except (OSError, ValueError, RuntimeError) as exc:
+        names.remove("references")
+        reason = f"The reference check stayed out of this run, since its data could not be set up: {exc}."
+        return [f"{reason} peercheck --setup tries again."]
+    return []
 
 
 def run_reviews(args: argparse.Namespace) -> int:

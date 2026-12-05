@@ -85,7 +85,7 @@ def run(args: argparse.Namespace) -> int:
             found[review_id].extend(items)
             rows[review_id]["Canary"] = _canary_state(items)
         canaries.append(f"Canary key: {args.canaries}, which holds {_key_coverage(reviews, key)} reviewed papers.")
-    pages = {"pages": venue.format.main_pages} if venue else {}
+    pages = {"pages": venue.format.main_pages} if venue and venue.format.main_pages else {}
     for name in checks:
         options = _options(venue, name)
         if name == "citations":

@@ -163,6 +163,16 @@ def test_process_that_does_not_start_stops_its_call_with_an_error_of_the_run(mon
         pool.submit(_pid_of, 1).result()
 
 
+def test_later_process_that_does_not_start_fails_only_the_call_that_waits_for_it(monkeypatch):
+    with PaperProcesses(1, 60) as pool:
+        assert pool.submit(_ending_on_2, 1).result() == 1
+        monkeypatch.setattr(paper_processes, "_work", _ending_at_once)
+        with pytest.raises(Failed, match="the checks stopped"):
+            pool.submit(_ending_on_2, 2).result()
+        with pytest.raises(Failed, match="a process of the paper checks did not start"):
+            pool.submit(_ending_on_2, 3).result()
+
+
 @pytest.mark.skipif(ON_WINDOWS, reason="Windows sends no interrupt to a single process")
 def test_interrupt_leaves_a_process_at_its_call_since_the_pool_ends_the_processes():
     with PaperProcesses(1, 600) as pool:

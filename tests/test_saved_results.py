@@ -57,6 +57,28 @@ def test_close_keeps_only_the_results_that_the_run_read_or_saved(tmp_path):
     assert len(lines) == 2 and '"paper": 2' not in "".join(lines)
 
 
+def test_run_that_stops_keeps_the_results_that_it_has_not_read_yet(tmp_path):
+    path = tmp_path / "report.jsonl"
+    with SavedResults(path) as first:
+        first.put(1, "paper", "k", "one")
+        first.put(2, "paper", "k", "two")
+    try:
+        with SavedResults(path) as second:
+            assert second.get(1, "paper", "k") == "one"
+            raise KeyboardInterrupt
+    except KeyboardInterrupt:
+        pass
+    with SavedResults(path) as third:
+        assert third.get(2, "paper", "k") == "two"
+        assert third.get(1, "paper", "k") == "one"
+
+
+def test_run_without_saved_results_reads_and_keeps_nothing():
+    with saved_results.NoResults() as kept:
+        kept.put(1, "paper", "k", "one")
+        assert kept.get(1, "paper", "k") is None
+
+
 def test_digest_differs_with_any_part_and_ignores_the_order_of_keys():
     assert saved_results.digest("a", {"x": 1, "y": 2}) == saved_results.digest("a", {"y": 2, "x": 1})
     assert saved_results.digest("a", {"x": 1}) != saved_results.digest("a", {"x": 2})

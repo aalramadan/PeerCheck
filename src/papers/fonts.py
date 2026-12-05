@@ -92,9 +92,9 @@ def _font_kinds(document: pymupdf.Document) -> dict[str, str]:
     return kinds
 
 
-def _template_font(spans: list[Span], style: str, families: tuple[str, ...]) -> list[Finding]:
+def _template_font(spans: list[Span], style: str | None, families: tuple[str, ...]) -> list[Finding]:
     """Return an error if a font outside the template holds more of the main text than the template fonts."""
-    accepted = families or TEMPLATE_FONTS.get(style.upper(), ())
+    accepted = families or TEMPLATE_FONTS.get((style or "").upper(), ())
     main = _main_text(spans)
     if not accepted or not main:
         return []

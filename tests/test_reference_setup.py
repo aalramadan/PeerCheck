@@ -18,6 +18,8 @@ from peercheck import dblp, tools
 from peercheck.papers import reference_setup, retraction_watch
 
 FIXTURES = Path(__file__).parent / "fixtures" / "references"
+# The function of the module itself, since every test runs with a stand-in that counts the data as present.
+MISSING = reference_setup.missing
 
 DUMP = (b'<?xml version="1.0" encoding="ISO-8859-1"?>\n<dblp>\n<article key="x"><author>Ren&eacute; Just</author>'
         b"<title>Tests &amp; Faults in L&eacute;vy Flights &unknown;</title></article>\n</dblp>\n")
@@ -57,6 +59,17 @@ def fake_release(monkeypatch, checksum=None):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a shell script")
+def test_cache_lacks_the_files_of_the_reference_check_until_each_one_is_there(tmp_path, monkeypatch):
+    monkeypatch.delenv(reference_setup.BUNDLED_CLI, raising=False)
+    wanted = [reference_setup.binary_path(tmp_path), tmp_path / "hallucinator" / "dblp.db",
+              tmp_path / "retraction_watch.csv"]
+    assert MISSING(tmp_path) == wanted
+    for path in wanted[:2]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"present")
+    assert MISSING(tmp_path) == wanted[2:]
+
+
 def test_install_tools_installs_the_cli_and_builds_dblp_from_the_dump_in_the_cache(tmp_path, monkeypatch):
     fetched = fake_release(monkeypatch)
     dump, dtd, _index = dblp.files(tmp_path / "cache")

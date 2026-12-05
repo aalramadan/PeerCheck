@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import concurrent.futures
+import dataclasses
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
-from peercheck import inputs
-from peercheck.findings import Finding, Severity, count
+from peercheck import inputs, tools
+from peercheck.findings import Finding, Severity, failed_checks, is_failed_check
 from peercheck.models import Paper
 from peercheck.papers import (
     accessibility,
     active_content,
+    batch_format,
     density,
     embedded_identity,
     fonts,
@@ -24,6 +28,7 @@ from peercheck.papers import (
     margins,
     pdf_integrity,
     references,
+    saved_results,
     sigsoft,
     title_match,
     unreadable_text,
@@ -31,6 +36,7 @@ from peercheck.papers import (
 )
 from peercheck.papers.paper_processes import Failed, PaperProcesses, processors
 from peercheck.profile import Profile
+from peercheck.progress import Progress
 
 PAPER_CHECKS = ("layout", "sigsoft", "hidden-text", "references")
 # The template key of each check. A check runs only while its key stands in the template.
@@ -51,6 +57,13 @@ UNOPENED = {"pdf.password", "pdf.unreadable"}
 WORKERS = min(8, processors())
 # Seconds that the checks of one paper get before their process ends, since a damaged PDF may never return.
 PAPER_SECONDS = 900
+# The code prefixes of the checks that compare a paper with the format rules of the template.
+FORMAT_CODES = ("layout.", "fonts.", "margins.")
+# The fewest papers of a batch for a note on a rule that most papers break or on the papers that are longer than most.
+MIN_BATCH = 20
+# The part of the papers that share the most common length before that length reads as the page limit of the venue,
+# and the largest part of the papers that may be longer.
+COMMON_LENGTH, LONGER = 0.3, 0.1
 
 
 @dataclass
@@ -74,6 +87,18 @@ class PapersRun:
     missing_pdfs: list[int] = field(default_factory=list)
     # What the run found out about the batch as a whole, such as the format that most papers use.
     notes: list[str] = field(default_factory=list)
+    # The checks that could not run on any paper, such as references before the reference data is there.
+    failed: list[str] = field(default_factory=list)
+
+
+class Checked(NamedTuple):
+    """What the checks of one paper alone give: its layout, the findings of the format check, the findings of the
+    other checks, and its density measures."""
+
+    layout: layout.Layout | None
+    format_findings: list[Finding]
+    findings: list[Finding]
+    density: density.Density | None = None
 
 
 def selected_checks(requested: list[str] | None, profile: Profile) -> tuple[str, ...]:
@@ -88,16 +113,25 @@ def selected_checks(requested: list[str] | None, profile: Profile) -> tuple[str,
 
 
 def run_papers(pdf_folder: Path, profile: Profile, submissions: Path | None = None, authors: Path | None = None,
-               checks: list[str] | None = None, workdir: Path | None = None) -> PapersRun:
-    """Run the selected checks on every PDF of a folder and return the results."""
+               checks: list[str] | None = None, workdir: Path | None = None, saved: Path | None = None) -> PapersRun:
+    """Run the selected checks on every PDF of a folder and return the results.
+
+    saved names a file that keeps the results of each paper as the run goes on. A later run with this file checks
+    only the PDFs that are new or changed, also after a run that stopped."""
     found = inputs.find_pdfs(pdf_folder, profile)
     titles = inputs.read_submissions(submissions, profile) if submissions else {}
     people = inputs.read_people(authors, with_paper=True) if authors else {}
+    if found.numbered and (submissions or authors):
+        raise inputs.InputError(_unnumbered(found.numbered))
     papers = [Paper(paper_id, path, titles.get(paper_id, ""), tuple(people.get(paper_id, ())))
               for paper_id, path in sorted(found.papers.items())]
     names = selected_checks(checks, profile)
-    with tempfile.TemporaryDirectory(prefix="peercheck-") as scratch, _pool(len(papers)) as pool:
+    kept = saved_results.SavedResults(saved) if saved else saved_results.NoResults()
+    # The pool ends before the saved results close, since a paper that finishes meanwhile still saves its result.
+    with tempfile.TemporaryDirectory(prefix="peercheck-") as scratch, kept, _pool(len(papers)) as pool:
         folder = workdir or Path(scratch)
+        profile, notes = _with_batch_format(profile, papers, names, pool)
+        keys = _keys(papers, profile, names) if saved else {}
         results = {paper.paper_id: PaperResult(paper) for paper in papers}
         if submissions:
             for paper_id in set(results) - set(titles):
@@ -106,28 +140,144 @@ def run_papers(pdf_folder: Path, profile: Profile, submissions: Path | None = No
         for paper_id in found.numbered:
             results[paper_id].findings.append(Finding(
                 "input.numbered", Severity.INFO, "the file name holds no paper number; PeerCheck numbered the PDF"))
-        for name in found.duplicates:
-            repeated = profile.paper_id(name)
-            if repeated in results:
-                results[repeated].findings.append(Finding(
-                    "input.repeated-pdf", Severity.WARNING, "another PDF has this paper number and was not checked"))
+        for paper_id in found.repeats:
+            results[paper_id].findings.append(Finding(
+                "input.repeated-pdf", Severity.WARNING, "another PDF has this paper number and was not checked"))
         # The pool checks each paper while this process runs the checks that take all papers in one run.
-        jobs = [pool.submit(_paper_checks, paper, profile, names, folder) for paper in papers]
+        progress = Progress("Checking papers", len(papers))
+        checked, jobs = {}, {}
+        for paper in papers:
+            record = kept.get(paper.paper_id, "paper", keys.get("paper", {}).get(paper.paper_id, ""))
+            if record is not None:
+                checked[paper.paper_id] = _from_record(record)
+                progress.advance()
+                continue
+            jobs[paper.paper_id] = pool.submit(_paper_checks, paper, profile, names, folder)
+            jobs[paper.paper_id].add_done_callback(
+                lambda job, paper=paper: _keep(job, paper, kept, keys.get("paper", {}), progress))
         if "sigsoft" in names:
-            for paper_id, found_issues in sigsoft.check_batch(papers, profile, folder).items():
+            for paper_id, found_issues in _batch_check("sigsoft", sigsoft.check_batch, papers, profile, folder, kept,
+                                                       keys.get("sigsoft", {})).items():
                 results[paper_id].findings.extend(found_issues)
-        looked_up = _references(papers, profile, folder) if "references" in names else {}
-        for number, (paper, job) in enumerate(zip(papers, jobs), start=1):
-            result = results[paper.paper_id]
-            result.layout, format_findings, findings = _outcome(job)
-            result.findings = _without_repeats(
-                format_findings + result.findings + findings + looked_up.get(paper.paper_id, []))
-            _progress(number, len(papers), paper, result.findings)
+        for paper_id, job in jobs.items():
+            checked[paper_id] = _outcome(job)
+        progress.close()
+        looked_up = _batch_check("references", references.check_batch, papers, profile, folder, kept,
+                                 keys.get("references", {})) if "references" in names else {}
+        for paper in papers:
+            result, outcome = results[paper.paper_id], checked[paper.paper_id]
+            result.layout = outcome.layout
+            result.findings = _without_repeats(outcome.format_findings + result.findings + outcome.findings
+                                               + looked_up.get(paper.paper_id, []))
         if "layout" in names:
-            for paper_id, found_issues in _density(results, profile).items():
+            for paper_id, found_issues in _density({paper_id: outcome.density for paper_id, outcome in checked.items()},
+                                                   profile).items():
                 results[paper_id].findings.extend(found_issues)
+            if profile.format.main_pages is None:
+                notes += _longer_than_most(results)
+    failed = _failed_on_every_paper(results)
+    notes += _misfit_notes(results) + [note for _name, note in failed]
     return PapersRun(list(results.values()), titles, found.numbered, found.duplicates, names,
-                     sorted(set(titles) - set(found.papers)))
+                     sorted(set(titles) - set(found.papers)), notes, [name for name, _note in failed])
+
+
+def _unnumbered(numbered: dict[int, str]) -> str:
+    """Return the message for PDFs without a paper number beside a file that names the papers by number."""
+    names = sorted(numbered.values())
+    shown = ", ".join(names[:3]) + (", and others" if len(names) > 3 else "")
+    return (f"{len(names)} PDF(s) hold no paper number in their names, such as {shown}. The authors file and the "
+            "submissions file name each paper by its number: give each PDF a name with its number, such as "
+            "paper12.pdf, or set file_pattern in the template.")
+
+
+def _with_batch_format(profile: Profile, papers: list[Paper], names: tuple[str, ...],
+                       pool: concurrent.futures.Executor) -> tuple[Profile, list[str]]:
+    """Return the profile with the format rules that it leaves out read from the batch, and a note on them."""
+    wanted = profile.undetected()
+    if not wanted or not papers or not {"layout", "sigsoft"} & set(names):
+        return profile, []
+    formats = []
+    for job in [pool.submit(batch_format.read, paper.pdf) for paper in batch_format.sample(papers)]:
+        try:
+            formats.append(job.result())
+        except Failed:
+            continue
+    rules = batch_format.majority(formats, wanted)
+    return profile.with_format(**rules), [batch_format.describe(rules, wanted, len(formats))]
+
+
+def _keys(papers: list[Paper], profile: Profile, names: tuple[str, ...]) -> dict[str, dict[int, str]]:
+    """Return the key of each paper for each kind of saved result, which changes with the PDF, with the settings
+    that the result depends on, and with the version of the checks."""
+    code, rules = saved_results.code_digest(), dataclasses.asdict(profile)
+    keys: dict[str, dict[int, str]] = {"paper": {}, "sigsoft": {}, "references": {}}
+    for paper in papers:
+        pdf = saved_results.file_digest(paper.pdf)
+        keys["paper"][paper.paper_id] = saved_results.digest(code, pdf, paper.title, paper.authors, rules, names)
+        keys["sigsoft"][paper.paper_id] = saved_results.digest(
+            code, pdf, paper.authors, rules["format"], profile.options("anonymity"))
+        keys["references"][paper.paper_id] = saved_results.digest(code, pdf, profile.options("references"))
+    return keys
+
+
+def _keep(job: concurrent.futures.Future, paper: Paper, kept, keys: dict[int, str], progress: Progress) -> None:
+    """Save the outcome of the checks of one paper as soon as it is there, unless a check could not run."""
+    progress.advance()
+    if job.cancelled() or job.exception() is not None:
+        return
+    outcome = Checked(*job.result())
+    if not failed_checks(outcome.format_findings + outcome.findings):
+        kept.put(paper.paper_id, "paper", keys.get(paper.paper_id, ""), _record(outcome))
+
+
+def _record(outcome: Checked) -> dict:
+    """Return the outcome of the checks of one paper as plain values."""
+    return {"layout": None if outcome.layout is None else dataclasses.asdict(outcome.layout),
+            "format": [finding.as_record() for finding in outcome.format_findings],
+            "findings": [finding.as_record() for finding in outcome.findings],
+            "density": None if outcome.density is None else dataclasses.asdict(outcome.density)}
+
+
+def _from_record(record: dict) -> Checked:
+    """Return the outcome that _record wrote."""
+    measures = record["layout"]
+    if measures is not None:
+        measures = {**measures, **{name: None if measures[name] is None else tuple(measures[name])
+                                   for name in ("margins", "paper_size")}}
+    return Checked(None if measures is None else layout.Layout(**measures),
+                   [Finding.from_record(finding) for finding in record["format"]],
+                   [Finding.from_record(finding) for finding in record["findings"]],
+                   None if record["density"] is None else density.Density(**record["density"]))
+
+
+def _batch_check(name: str, check, papers: list[Paper], profile: Profile, folder: Path, kept,
+                 keys: dict[int, str]) -> dict[int, list[Finding]]:
+    """Run a check that takes all papers in one run on the papers without a saved result.
+
+    A failure inside the check never stops the batch: each paper then carries the reason as a check that did not
+    run. Such a result is not saved, therefore the next run tries again."""
+    results, pending = {}, []
+    for paper in papers:
+        record = kept.get(paper.paper_id, name, keys.get(paper.paper_id, ""))
+        if record is None:
+            pending.append(paper)
+        else:
+            results[paper.paper_id] = [Finding.from_record(finding) for finding in record]
+    if not pending:
+        return results
+    if name == "references":
+        print(f"Looking up the references of {len(pending)} papers.", file=sys.stderr)
+    try:
+        found = check(pending, profile, folder)
+    except Exception as exc:  # noqa: BLE001
+        reason = str(exc) if isinstance(exc, tools.ToolError) else f"{type(exc).__name__}: {exc}"
+        found = {paper.paper_id: [Finding(f"{name}.error", Severity.WARNING, reason)] for paper in pending}
+    for paper in pending:
+        results[paper.paper_id] = found.get(paper.paper_id, [])
+        if not failed_checks(results[paper.paper_id]):
+            kept.put(paper.paper_id, name, keys.get(paper.paper_id, ""),
+                     [finding.as_record() for finding in results[paper.paper_id]])
+    return results
 
 
 class _SameProcess(concurrent.futures.Executor):
@@ -145,10 +295,8 @@ def _pool(papers: int) -> concurrent.futures.Executor:
     return PaperProcesses(workers, PAPER_SECONDS) if workers > 1 else _SameProcess()
 
 
-def _paper_checks(paper: Paper, profile: Profile, names: tuple[str, ...],
-                  folder: Path) -> tuple[layout.Layout | None, list[Finding], list[Finding]]:
-    """Run the checks that look at one paper alone and return its layout, the findings of the format check, and the
-    findings of the other checks."""
+def _paper_checks(paper: Paper, profile: Profile, names: tuple[str, ...], folder: Path) -> Checked:
+    """Run the checks that look at one paper alone."""
     try:
         inspected = layout.inspect(paper, profile) if "layout" in names else layout.LayoutResult(None, [])
     except Exception as exc:  # noqa: BLE001
@@ -160,26 +308,20 @@ def _paper_checks(paper: Paper, profile: Profile, names: tuple[str, ...],
             findings.extend(_guarded(prefix, companion, paper, profile, folder))
         if name in SINGLE_CHECKS:
             findings.extend(_guarded(name, SINGLE_CHECKS[name], paper, profile, folder))
-    return inspected.layout, inspected.findings, findings
+    try:
+        measured = density.measure(paper, inspected.layout) if "layout" in names else None
+    except Exception:  # noqa: BLE001
+        measured = None
+    return Checked(inspected.layout, inspected.findings, findings, measured)
 
 
-def _outcome(job: concurrent.futures.Future) -> tuple[layout.Layout | None, list[Finding], list[Finding]]:
+def _outcome(job: concurrent.futures.Future) -> Checked:
     """Return the outcome of the checks of one paper. A paper whose checks end their process or run out of time, as
     on a damaged PDF, goes without them."""
     try:
-        return job.result()
+        return Checked(*job.result())
     except Failed as failure:
-        return None, [Finding("pdf.error", Severity.WARNING, str(failure))], []
-
-
-def _references(papers: list[Paper], profile: Profile, folder: Path) -> dict[int, list[Finding]]:
-    # A failure inside the reference check must never stop the batch.
-    print(f"Looking up the references of {len(papers)} papers.", file=sys.stderr)
-    try:
-        return references.check_batch(papers, profile, folder)
-    except Exception as exc:  # noqa: BLE001
-        return {paper.paper_id: [Finding("references.error", Severity.WARNING, f"{type(exc).__name__}: {exc}")]
-                for paper in papers}
+        return Checked(None, [Finding("pdf.error", Severity.WARNING, str(failure))], [])
 
 
 def _without_repeats(findings: list[Finding]) -> list[Finding]:
@@ -193,19 +335,61 @@ def _without_repeats(findings: list[Finding]) -> list[Finding]:
             and not (f.check == "hidden-text.javascript" and "active-content.javascript" in codes)]
 
 
-def _density(results: dict[int, PaperResult], profile: Profile) -> dict[int, list[Finding]]:
+def _density(measures: dict[int, density.Density | None], profile: Profile) -> dict[int, list[Finding]]:
     # The density check compares each paper with the whole batch, therefore it runs once every paper is measured.
-    measures = {}
-    for paper_id, result in results.items():
-        try:
-            measures[paper_id] = density.measure(result.paper, result.layout)
-        except Exception:  # noqa: BLE001
-            measures[paper_id] = None
     try:
         return density.check_batch(measures, profile)
     except Exception as exc:  # noqa: BLE001
         return {paper_id: [Finding("density.error", Severity.WARNING, f"{type(exc).__name__}: {exc}")]
-                for paper_id in results}
+                for paper_id in measures}
+
+
+def _longer_than_most(results: dict[int, PaperResult]) -> list[str]:
+    """Warn on the papers that are longer than most, for a template without a page limit, and return a note.
+
+    Where a venue sets a limit, most papers fill it and few exceed it. A batch without such a common length, such
+    as papers of several venues, gets no warning."""
+    lengths = {paper_id: result.layout.main_pages for paper_id, result in results.items() if result.layout}
+    if len(lengths) < MIN_BATCH:
+        return []
+    common, count = Counter(lengths.values()).most_common(1)[0]
+    longer = [paper_id for paper_id, pages in lengths.items() if pages > common]
+    if count < COMMON_LENGTH * len(lengths) or len(longer) > LONGER * len(lengths) or not longer:
+        return []
+    for paper_id in longer:
+        results[paper_id].findings.append(Finding(
+            "layout.longer-than-most", Severity.WARNING,
+            f"{lengths[paper_id]} pages of main text, while {count} of the {len(lengths)} papers have {common} and "
+            f"{len(longer)} have more"))
+    note = (f"The template sets no page limit. {count} of the {len(lengths)} papers have {common} pages of main "
+            f"text, and the {len(longer)} longer ones carry a warning. Set main_pages in a template to check the "
+            "limit of the venue.")
+    return [note]
+
+
+def _misfit_notes(results: dict[int, PaperResult]) -> list[str]:
+    """Return a note for each format rule that more than half of the papers break, which suggests that the
+    template states a rule of another venue."""
+    if len(results) < MIN_BATCH:
+        return []
+    papers = Counter(code for result in results.values()
+                     for code in {f.check for f in result.findings
+                                  if f.severity is Severity.ERROR and f.check.startswith(FORMAT_CODES)})
+    advice = "A rule that most papers break suggests that the template does not fit this batch."
+    return [f"{code} is an error for {count} of the {len(results)} papers. {advice}"
+            for code, count in sorted(papers.items()) if count > len(results) / 2]
+
+
+def _failed_on_every_paper(results: dict[int, PaperResult]) -> list[tuple[str, str]]:
+    """Return each check that could not run on any paper, with a note that gives the reason of the first paper."""
+    failed = []
+    names = Counter(name for result in results.values() for name in failed_checks(result.findings))
+    for name, count in names.items():
+        if count == len(results):
+            reason = next(f.message for result in results.values() for f in result.findings
+                          if is_failed_check(f) and f.check.startswith(name))
+            failed.append((name, f"The check {name} did not run on any paper: {reason}"))
+    return failed
 
 
 def _guarded(name: str, check, paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
@@ -214,8 +398,3 @@ def _guarded(name: str, check, paper: Paper, profile: Profile, workdir: Path) ->
         return check(paper, profile, workdir)
     except Exception as exc:  # noqa: BLE001
         return [Finding(f"{name}.error", Severity.WARNING, f"{type(exc).__name__}: {exc}")]
-
-
-def _progress(number: int, total: int, paper: Paper, findings: list[Finding]) -> None:
-    errors, warnings = count(findings, Severity.ERROR), count(findings, Severity.WARNING)
-    print(f"[{number}/{total}] paper {paper.paper_id}: {errors} error(s), {warnings} warning(s)", file=sys.stderr)

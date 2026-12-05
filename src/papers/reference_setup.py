@@ -61,6 +61,13 @@ def binary_path(cache: Path) -> Path:
     return cache / "hallucinator" / VERSION / name
 
 
+def missing(cache: Path | None = None) -> list[Path]:
+    """Return the files that the reference check reads and the cache lacks, which install_tools fetches or builds."""
+    cache = Path(cache or tools.cache_dir()).expanduser()
+    wanted = (binary_path(cache), cache / "hallucinator" / "dblp.db", cache / "retraction_watch.csv")
+    return [path for path in wanted if not path.is_file()]
+
+
 def install_tools(cache: Path | None = None, retraction_csv: Path | None = None, refresh: bool = False) -> list[Path]:
     """Fill the cache with the Hallucinator CLI, the DBLP dump and its offline database, and the Retraction Watch CSV.
 

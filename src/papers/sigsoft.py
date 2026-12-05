@@ -18,12 +18,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from peercheck import profile as profiles
 from peercheck import tools
 from peercheck.findings import Finding, Severity
 from peercheck.models import Paper
 from peercheck.profile import Profile
 
 SECONDS_PER_PAPER = 60
+# The page limit that the checker gets where the template sets none, which no paper reaches.
+NO_PAGE_LIMIT = 100_000
 # The checker reads the paper number from the file name of each PDF, as the names of its links give it.
 LINK_PATTERN = r"paper(\d+)\.pdf$"
 # The exit status of the checker when it rejects its arguments, such as a file it cannot find.
@@ -178,8 +181,10 @@ def _link_group(link: str, kind: str) -> str:
 def _command(papers: list[Paper], profile: Profile, workdir: Path) -> list[str]:
     rules, anonymity = profile.format, profile.options("anonymity")
     command = [tools.program("java"), "-jar", str(tools.submission_checker()), "--json",
-               "--style", rules.style, "--mainpages", str(rules.main_pages),
-               "--refpages", str(rules.reference_pages), f"--id-pattern={LINK_PATTERN}"]
+               "--style", rules.style or profiles.STYLES[0],
+               "--mainpages", str(NO_PAGE_LIMIT if rules.main_pages is None else rules.main_pages),
+               "--refpages", str(NO_PAGE_LIMIT if rules.reference_pages is None else rules.reference_pages),
+               f"--id-pattern={LINK_PATTERN}"]
     authors = _write_authors(papers, workdir)
     if authors:
         command += ["--meta", str(authors)]

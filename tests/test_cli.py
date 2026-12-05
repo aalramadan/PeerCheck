@@ -8,22 +8,22 @@ from peercheck import cli, tools
 from peercheck.papers import pipeline
 
 
-def _papers_run(*args):
+def _papers_run(*args, **options):
     """Stand in for the paper checks with a run that found no PDF."""
     return pipeline.PapersRun([], {}, {}, [], ("layout",))
 
 
 def _used_venue(monkeypatch):
     used = []
-    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args: used.append(args) or _papers_run())
+    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **options: used.append(args) or _papers_run())
     return used
 
 
 def test_papers_command_without_a_profile_applies_the_default_rules(monkeypatch, tmp_path, capsys):
     used = _used_venue(monkeypatch)
     assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 0
-    assert used[0][1].name == "Default template"
-    assert "templates/default.yaml" in capsys.readouterr().err
+    assert used[0][1].name == "Default template" and used[0][1].format.main_pages is None
+    assert "No template is given. PeerCheck reads the style" in capsys.readouterr().err
 
 
 def test_profile_may_come_before_or_after_the_command(monkeypatch, tmp_path):
@@ -97,7 +97,7 @@ def test_papers_command_writes_the_html_report_when_the_csv_file_fails(monkeypat
 
 def test_papers_command_names_the_pdfs_that_it_numbered_or_skipped(monkeypatch, tmp_path, capsys):
     run = pipeline.PapersRun([], {}, {13: "notes.pdf"}, ["CONF_2026_paper_7 (1).pdf"], ("layout",))
-    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args: run)
+    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **options: run)
     assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 0
     err = capsys.readouterr().err
     assert "notes.pdf holds no paper number; checked as paper 13" in err
@@ -237,3 +237,85 @@ def test_setup_downloads_the_reference_database(monkeypatch, tmp_path):
                         lambda *args: calls.append(args) or [tmp_path / "dblp.db"])
     assert cli.main(["--setup", "--refresh"]) == 0
     assert calls == [(cli.tools.cache_dir(), None, True)]
+
+
+def test_papers_command_keeps_the_results_of_each_paper_beside_the_report(monkeypatch, tmp_path):
+    options = []
+    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **named: options.append(named) or _papers_run())
+    assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "venue.csv")]) == 0
+    assert options[0]["saved"] == tmp_path / "venue.resume.jsonl"
+
+
+def test_papers_command_finds_the_files_of_the_usual_names_beside_the_pdf_folder(monkeypatch, tmp_path, capsys):
+    used = _used_venue(monkeypatch)
+    (tmp_path / "pdfs").mkdir()
+    (tmp_path / "authors.csv").write_text("paper,first,last\n1,Ada,Example\n", encoding="utf-8")
+    (tmp_path / "template.yaml").write_text("name: A venue\nformat:\n  main_pages: 10\n", encoding="utf-8")
+    assert cli.main(["--papers", str(tmp_path / "pdfs"), "--out", str(tmp_path / "r.csv")]) == 0
+    venue, submissions, authors = used[0][1:4]
+    assert (venue.name, submissions, authors) == ("A venue", None, tmp_path / "authors.csv")
+    err = capsys.readouterr().err
+    assert f"Found {tmp_path / 'authors.csv'}, which the run reads as --authors." in err
+    assert "which the run reads as --template." in err and "No template is given" not in err
+
+
+def test_file_named_on_the_command_line_wins_over_the_file_of_the_usual_name(monkeypatch, tmp_path, capsys):
+    used = _used_venue(monkeypatch)
+    for name in ("authors.csv", "people.csv"):
+        (tmp_path / name).write_text("paper,first,last\n1,Ada,Example\n", encoding="utf-8")
+    (tmp_path / "pdfs").mkdir()
+    argv = ["--papers", str(tmp_path / "pdfs"), "--authors", str(tmp_path / "people.csv"), "--out", str(tmp_path / "r.csv")]
+    assert cli.main(argv) == 0
+    assert used[0][3] == tmp_path / "people.csv" and "Found" not in capsys.readouterr().err
+
+
+def test_conflicts_command_finds_the_authors_and_the_committee_in_the_working_folder(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_coauthor_index", lambda people: None)
+    (tmp_path / "authors.csv").write_text("paper,first,last,email\n1,Ada,Example,ada@uni-a.example\n", encoding="utf-8")
+    (tmp_path / "committee.csv").write_text("first,last,email\nBo,Sample,bo@uni-a.example\n", encoding="utf-8")
+    assert cli.main(["--conflicts"]) == 0
+    printed = capsys.readouterr()
+    assert "1 possible conflicts" in printed.out and (tmp_path / "conflicts-report.csv").is_file()
+    assert "Found committee.csv, which the run reads as --pc." in printed.err
+
+
+def test_report_that_cannot_be_written_stops_the_command_before_the_checks(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **options: pytest.fail("the checks ran"))
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file where the folder of the report would be", encoding="utf-8")
+    assert cli.main(["--papers", str(tmp_path), "--out", str(blocked / "report.csv")]) == 2
+    assert "cannot be written" in capsys.readouterr().err
+
+
+def test_check_that_ran_on_no_paper_gives_its_note_and_the_exit_status_1(monkeypatch, tmp_path, capsys):
+    run = pipeline.PapersRun([], {}, {}, [], ("layout",), notes=["The check sigsoft did not run on any paper: java"],
+                             failed=["sigsoft"])
+    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **options: run)
+    assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 1
+    assert "The check sigsoft did not run on any paper: java" in capsys.readouterr().err
+    assert (tmp_path / "r.html").is_file()
+
+
+def test_first_run_of_the_reference_check_downloads_its_data(monkeypatch, tmp_path, capsys):
+    calls = []
+    monkeypatch.setattr(cli.reference_setup, "missing", lambda cache: [tmp_path / "dblp.db"])
+    monkeypatch.setattr(cli.reference_setup, "install_tools", lambda cache: calls.append(cache) or [])
+    used = []
+    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **named: used.append(named) or _papers_run())
+    assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 0
+    assert calls == [cli.tools.cache_dir()] and "references" in used[0]["checks"]
+    assert "The reference check runs for the first time" in capsys.readouterr().err
+
+
+def test_reference_check_stays_out_of_a_run_whose_data_cannot_be_downloaded(monkeypatch, tmp_path, capsys):
+    def offline(cache):
+        raise OSError("no connection")
+
+    monkeypatch.setattr(cli.reference_setup, "missing", lambda cache: [tmp_path / "dblp.db"])
+    monkeypatch.setattr(cli.reference_setup, "install_tools", offline)
+    used = []
+    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **named: used.append(named) or _papers_run())
+    assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 1
+    assert "references" not in used[0]["checks"] and "layout" in used[0]["checks"]
+    assert "since its data could not be set up: no connection" in capsys.readouterr().err

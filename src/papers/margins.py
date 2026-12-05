@@ -114,7 +114,7 @@ class PageInk:
 def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
     """Return an error for each page whose content runs past a margin of the template by more than the tolerance."""
     rules = profile.format
-    if rules.margins is None:
+    if rules.margins is None or rules.paper_size is None:
         return []
     tolerance = float(profile.options("margins").get("tolerance", DEFAULT_TOLERANCE))
     try:

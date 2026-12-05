@@ -37,6 +37,7 @@ SCORE_VALUE = re.compile(r"[-+]?[0-9A-Za-z]{1,2}(\. [^\n]{0,60})?")
 EXCEL_SUFFIXES = (".xlsx", ".xlsm", ".xls")
 # A paper ID as a spreadsheet may write it, such as 7, #7, 7.0, or 1,234 and 1 234 with a thousands separator.
 PAPER_ID = re.compile(r"#?(\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\.0+)?")
+DIGITS = re.compile(r"\d+")
 
 
 class InputError(ValueError):
@@ -51,32 +52,69 @@ class PdfSet:
     # The file name of each PDF whose name holds no paper number, by the ID that PeerCheck gave the PDF.
     numbered: dict[int, str] = field(default_factory=dict)
     duplicates: list[str] = field(default_factory=list)
+    # The names in duplicates by the paper ID that they repeat.
+    repeats: dict[int, list[str]] = field(default_factory=dict)
 
 
 def find_pdfs(folder: Path, profile: Profile | None = None) -> PdfSet:
-    """Give each PDF of a folder its paper ID, the number in its name, or the next free ID for a name without one."""
+    """Give each PDF of a folder its paper ID, the number in its name, or the next free ID for a name without one.
+
+    A folder that holds no PDF itself gives the PDFs of its subfolders, such as one folder per submission. Of the
+    PDFs with one number, the one with the shortest name is the paper, since an appendix adds to the name."""
     if folder.is_file():
         raise InputError(f"{folder} is a file; give the folder that holds the PDFs")
     if not folder.is_dir():
         raise InputError(f"PDF folder not found: {folder}")
-    found = PdfSet()
-    unnumbered = []
     # An absolute path keeps a name such as -paper2.pdf from reading as an option of an external tool.
-    for path in sorted(folder.resolve().iterdir()):
-        # A name that starts with a dot, such as a ._ file that macOS writes beside a copy, holds no paper.
-        if not path.is_file() or path.suffix.lower() != ".pdf" or path.name.startswith("."):
-            continue
-        paper_id = paper_number(path.name, profile.file_pattern if profile else None)
-        if paper_id is None:
-            unnumbered.append(path)
-        elif paper_id in found.papers:
-            found.duplicates.append(path.name)
+    root = folder.resolve()
+    names = _pdf_names(root)
+    if not names:
+        packed = " Unpack its .zip file first." if any(root.glob("*.zip")) else ""
+        raise InputError(f"no PDF found in {folder}.{packed}")
+    pattern = profile.file_pattern if profile else None
+    numbers = {name: paper_number(name, pattern) for name in names}
+    # Only a folder whose names all follow another form than those of the submission systems gets its numbers by place.
+    if not pattern and not any(number is not None for number in numbers.values()):
+        numbers.update(_numbers_by_place(names))
+    found = PdfSet()
+    for name in sorted((name for name in names if numbers[name] is not None), key=lambda name: (len(name), name)):
+        if numbers[name] in found.papers:
+            found.duplicates.append(name)
+            found.repeats.setdefault(numbers[name], []).append(name)
         else:
-            found.papers[paper_id] = path
-    for paper_id, path in enumerate(unnumbered, start=max(found.papers, default=0) + 1):
-        found.papers[paper_id] = path
-        found.numbered[paper_id] = path.name
+            found.papers[numbers[name]] = root / name
+    unnumbered = [name for name in names if numbers[name] is None]
+    for paper_id, name in enumerate(unnumbered, start=max(found.papers, default=0) + 1):
+        found.papers[paper_id] = root / name
+        found.numbered[paper_id] = name
     return found
+
+
+def _pdf_names(root: Path) -> list[str]:
+    """Return the PDFs of a folder by name, or those of its subfolders by their path from the folder."""
+    for paths in (root.iterdir(), root.rglob("*")):
+        # A name that starts with a dot, such as a ._ file that macOS writes beside a copy, holds no paper.
+        names = sorted(path.relative_to(root).as_posix() for path in paths
+                       if path.suffix.lower() == ".pdf" and path.is_file()
+                       and not any(part.startswith(".") for part in path.relative_to(root).parts))
+        if names:
+            return names
+    return []
+
+
+def _numbers_by_place(names: list[str]) -> dict[str, int]:
+    """Return the paper number of each name as the one group of digits that differs between the names, such as 12
+    in fse27-12.pdf beside fse27-13.pdf, or the only group of the names. Names of other forms give nothing."""
+    groups = {name: DIGITS.findall(name[:-len(".pdf")]) for name in names}
+    sizes = {len(found) for found in groups.values()}
+    if len(sizes) != 1 or sizes == {0}:
+        return {}
+    size = sizes.pop()
+    places = [place for place in range(size) if len({found[place] for found in groups.values()}) > 1] or (
+        [0] if size == 1 else [])
+    if len(places) != 1:
+        return {}
+    return {name: int(found[places[0]]) for name, found in groups.items()}
 
 
 def read_rows(path: Path) -> list[dict[str, str]]:

@@ -31,6 +31,57 @@ def test_pdfs_whose_names_hold_no_paper_number_get_the_next_free_numbers(tmp_pat
     assert found.numbered == {13: "notes.pdf", 14: "smith-study.pdf"}
 
 
+def _pdfs(folder, *names):
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(b"%PDF-1.4")
+    return inputs.find_pdfs(folder)
+
+
+def test_number_after_the_last_paper_or_submission_of_a_name_counts(tmp_path):
+    found = _pdfs(tmp_path, "submission_2027_paper_12.pdf", "CONF_2027_submission_13.pdf")
+    assert sorted(found.papers) == [12, 13] and found.numbered == {}
+
+
+def test_plain_name_is_the_paper_among_the_pdfs_of_one_number(tmp_path):
+    found = _pdfs(tmp_path, "conf-paper12-appendix.pdf", "conf-paper12.pdf", "conf-paper13.pdf")
+    assert found.papers[12].name == "conf-paper12.pdf"
+    assert found.duplicates == ["conf-paper12-appendix.pdf"] and found.repeats == {12: ["conf-paper12-appendix.pdf"]}
+
+
+@pytest.mark.parametrize(("names", "numbers"), [
+    (("fse27-12.pdf", "fse27-13.pdf"), [12, 13]), (("42_final.pdf", "43_final.pdf"), [42, 43]),
+    (("sub-7.pdf",), [7]), (("p07.pdf", "p11.pdf", "p12.pdf"), [7, 11, 12])])
+def test_names_of_another_form_give_the_one_group_of_digits_that_differs_as_the_paper_number(tmp_path, names, numbers):
+    found = _pdfs(tmp_path, *names)
+    assert sorted(found.papers) == numbers and found.numbered == {}
+
+
+@pytest.mark.parametrize("names", [("fse27-12.pdf", "fse28-13.pdf"), ("a1.pdf", "b-2-3.pdf"), ("a1b2.pdf",)])
+def test_names_without_one_differing_group_of_digits_get_the_next_free_numbers(tmp_path, names):
+    found = _pdfs(tmp_path, *names)
+    assert sorted(found.numbered.values()) == sorted(names)
+
+
+def test_folder_with_one_subfolder_per_submission_gives_the_pdfs_of_the_subfolders(tmp_path):
+    found = _pdfs(tmp_path, "12/paper.pdf", "13/paper.pdf", "13/.hidden.pdf", ".cache/14/paper.pdf")
+    assert {number: path.relative_to(tmp_path.resolve()).as_posix() for number, path in found.papers.items()} == {
+        12: "12/paper.pdf", 13: "13/paper.pdf"}
+
+
+def test_pdfs_of_the_folder_itself_keep_the_subfolders_out(tmp_path):
+    found = _pdfs(tmp_path, "paper1.pdf", "supplements/paper2.pdf")
+    assert sorted(found.papers) == [1]
+
+
+def test_folder_without_a_pdf_is_an_input_error_that_names_a_zip_file_to_unpack(tmp_path):
+    with pytest.raises(inputs.InputError, match="no PDF found in .*"):
+        inputs.find_pdfs(tmp_path)
+    (tmp_path / "submissions.zip").write_bytes(b"PK")
+    with pytest.raises(inputs.InputError, match="Unpack its .zip file first"):
+        inputs.find_pdfs(tmp_path)
+
+
 def test_missing_pdf_folder_is_an_input_error(tmp_path):
     with pytest.raises(inputs.InputError, match="not found"):
         inputs.find_pdfs(tmp_path / "missing", profile.load("icse-2027"))
