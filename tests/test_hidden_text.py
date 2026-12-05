@@ -718,6 +718,16 @@ def test_findings_on_the_whole_document_keep_one_order_whatever_order_the_scan_g
     assert messages[0] == messages[1]
 
 
+def test_hidden_embedded_files_form_one_warning_whatever_order_the_scan_gives_them():
+    found = [hidden_text.GuardFinding("embedded_file", f"<math><mi>{letter}</mi></math>", ["embedded_file"])
+             for letter in "RHs"]
+    folded = [hidden_text._findings(order, 2.0, ()) for order in (found, found[::-1])]
+    (finding,) = folded[0]
+    assert (finding.check, finding.severity, finding.page) == ("hidden-text.embedded-file", Severity.WARNING, None)
+    assert finding.message.startswith("3 hidden passages")
+    assert folded[0] == folded[1]
+
+
 def test_error_names_no_path_or_file_of_the_pdf(tmp_path):
     bad = tmp_path / "fse2027-paper7.pdf"
     bad.write_bytes(b"not a pdf at all")

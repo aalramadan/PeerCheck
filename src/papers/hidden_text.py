@@ -766,9 +766,9 @@ def _uncovered(extra: list[GuardFinding], found: list[GuardFinding]) -> list[Gua
 def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ...]) -> list[Finding]:
     """Turn the hidden passages into findings: an error for each instruction, one warning for the other passages of
     one rule on one page, and one INFO finding each for the fragments and for a canary mark."""
-    findings: list[Finding | tuple[str, str, int]] = []
+    findings: list[Finding | tuple[str, str, int | None]] = []
     fragments, canaries = [], []
-    passages: dict[tuple[str, str, int], list[GuardFinding]] = {}
+    passages: dict[tuple[str, str, int | None], list[GuardFinding]] = {}
     for item in found:
         rule = _rule(item)
         page = None if item.page is None else item.page + 1
@@ -792,8 +792,6 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
             findings.append(Finding(f"{CHECK}.{rule}", Severity.ERROR, message, page, text))
         elif item.label == "harmless":
             fragments.append((page, text))
-        elif page is None:
-            findings.append(_hidden_passages(rule, method, page, [item]))
         else:
             if (rule, method, page) not in passages:
                 passages[rule, method, page] = []
@@ -817,7 +815,9 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
 
 def _hidden_passages(rule: str, method: str, page: int | None, items: list[GuardFinding]) -> Finding:
     """Return one warning for hidden passages without an instruction, with their number and the first excerpt."""
-    text = _excerpt(items[0].decoded or items[0].text)
+    # pdfguardrail gives the findings on the whole document in a varying order, therefore their text orders them.
+    first = items[0] if page else min(items, key=lambda item: item.decoded or item.text)
+    text = _excerpt(first.decoded or first.text)
     numbers = all(item.label == "data" for item in items)
     if len(items) == 1:
         message = f'Hidden {"numbers" if numbers else "passage"} ({method}): "{text}"'
