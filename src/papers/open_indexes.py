@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import collections
 import concurrent.futures
+import contextlib
 import html
 import http.client
 import json
 import os
+import queue
 import re
 import threading
 import time
@@ -81,6 +83,29 @@ class Pace:
             self.times.append(time.monotonic())
 
 
+class Slots:
+    """Lets a number of requests go at once, each once a time window has passed since the answer to the request
+    before it in its slot."""
+
+    def __init__(self, slots: int, window: float):
+        self.window = window
+        self.free: queue.Queue[float] = queue.Queue()
+        for _slot in range(slots):
+            self.free.put(float("-inf"))
+
+    @contextlib.contextmanager
+    def turn(self):
+        """Hold a slot for one request, once the window since the last answer in that slot has passed."""
+        answered = self.free.get()
+        try:
+            rest = answered + self.window - time.monotonic()
+            if rest > 0:
+                time.sleep(rest)
+            yield
+        finally:
+            self.free.put(time.monotonic())
+
+
 class Budget:
     """The seconds that the requests of one run get, counted from the start of the run."""
 
@@ -94,10 +119,9 @@ class Budget:
 # OpenReview answers 20 requests a minute, and two more seconds allow for the way of a request.
 OPENREVIEW_PACE = Pace(20, 62.0)
 # Crossref answers a search or a filter once a second and one at a time to a client that names no address, and three
-# times a second and three at a time to a client that names one.
-CROSSREF_PACE = Pace(1, 1.0)
-CROSSREF_POLITE_PACE = Pace(3, 1.0)
-CROSSREF_AT_ONCE = {False: threading.BoundedSemaphore(1), True: threading.BoundedSemaphore(3)}
+# times a second and three at a time to a client that names one. It counts a request when the request arrives, which
+# a request that left a second after the one before may do sooner, therefore the second counts from the answer.
+CROSSREF_SLOTS = {False: Slots(1, 1.0), True: Slots(3, 1.0)}
 # OpenAlex answers 10 requests a second to a client without a key.
 OPENALEX_PACE = Pace(10, 1.0)
 
@@ -188,8 +212,9 @@ class IndexLookups:
     def works(self, source: str, questions: list[Question], progress=None) -> list[list[Work] | None]:
         """Return the records of an index for each question, or None where the index gave no answer.
 
-        A title that the cache holds goes out to no index, and a title that comes twice goes out once. After each
-        answer, progress, when given, gets the number of titles done and the number of all titles."""
+        A title that the cache holds goes out to no index, and a title that comes twice goes out once. A title that a
+        failed request left open goes out once more after the others. After each title, progress, when given, gets
+        the number of titles done and the number of all titles."""
         breaker = self.breakers.setdefault(source, Breaker(source, source == "OpenAlex", self.notice))
         firsts: dict[str, Question] = {}
         for question in questions:
@@ -198,12 +223,15 @@ class IndexLookups:
         asked = [key for key, answer in answers.items() if answer is None]
         done = len(answers) - len(asked)
         with concurrent.futures.ThreadPoolExecutor(max_workers=REQUESTS_AT_ONCE) as pool:
-            futures = {pool.submit(self._asked, source, firsts[key], breaker): key for key in asked}
-            for future in concurrent.futures.as_completed(futures):
-                answers[futures[future]] = future.result()
-                done += 1
-                if progress:
-                    progress(done, len(answers))
+            for last in (False, True):
+                futures = {pool.submit(self._asked, source, firsts[key], breaker): key for key in asked}
+                for future in concurrent.futures.as_completed(futures):
+                    answers[futures[future]] = future.result()
+                    if answers[futures[future]] is not None or last:
+                        done += 1
+                        if progress:
+                            progress(done, len(answers))
+                asked = [key for key in asked if answers[key] is None]
         found = [answers[title_key(question.title)] for question in questions]
         breaker.left_open += sum(answer is None for answer in found)
         return found
@@ -337,8 +365,7 @@ def _crossref_answer(query: dict) -> dict:
     polite = bool(os.environ.get("CROSSREF_MAILTO"))
     if polite:
         query = {**query, "mailto": os.environ["CROSSREF_MAILTO"]}
-    with CROSSREF_AT_ONCE[polite]:
-        (CROSSREF_POLITE_PACE if polite else CROSSREF_PACE).wait()
+    with CROSSREF_SLOTS[polite].turn():
         return _answer(CROSSREF_URL, query)
 
 

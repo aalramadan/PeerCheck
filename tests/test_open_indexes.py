@@ -46,9 +46,11 @@ def service(monkeypatch):
     """A stand-in for the services, in an environment without the key of OpenAlex and the address for Crossref."""
     fake = Service()
     monkeypatch.setattr(open_indexes, "_answer", fake)
-    for name in ("OPENREVIEW_PACE", "CROSSREF_PACE", "CROSSREF_POLITE_PACE", "OPENALEX_PACE"):
+    for name in ("OPENREVIEW_PACE", "OPENALEX_PACE"):
         pace = getattr(open_indexes, name)
         monkeypatch.setattr(open_indexes, name, open_indexes.Pace(pace.times.maxlen, pace.window))
+    monkeypatch.setattr(open_indexes, "CROSSREF_SLOTS", {False: open_indexes.Slots(1, 1.0),
+                                                         True: open_indexes.Slots(3, 1.0)})
     monkeypatch.delenv("OPENALEX_KEY", raising=False)
     monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
     return fake
@@ -153,7 +155,27 @@ def test_crossref_gets_one_request_at_once_and_the_next_one_after_the_rest_of_it
     open_indexes.crossref_doi_works(["10.5555/2"])
     clock[0] += 5.0
     open_indexes.crossref_doi_works(["10.5555/3"])
-    assert waits == [0.75, 0.0]
+    assert waits == [0.75]
+
+
+def test_crossref_counts_the_second_before_a_request_from_the_answer_to_the_request_before(service, monkeypatch):
+    # A request that Crossref takes on time but answers late may reach it less than a second before the next one.
+    clock, waits = [1000.0], []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
+    def answer(url, query):
+        clock[0] += 0.6
+        return {"message": {"items": []}}
+
+    monkeypatch.setattr(open_indexes.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(open_indexes.time, "sleep", sleep)
+    monkeypatch.setattr(open_indexes, "_answer", answer)
+    open_indexes.crossref_works("A made-up title")
+    open_indexes.crossref_works("A made-up title")
+    assert waits == [1.0]
 
 
 def test_crossref_doi_works_leaves_out_a_doi_that_would_end_the_filter(service):
@@ -487,8 +509,8 @@ def test_crossref_works_names_the_address_of_the_user_only_when_it_is_set(servic
 @pytest.mark.parametrize(("address", "most"), [("", 1), ("chair@example.org", 3)])
 def test_crossref_gets_one_request_at_a_time_without_an_address_and_three_with_one(monkeypatch, address, most):
     monkeypatch.setenv("CROSSREF_MAILTO", address)
-    monkeypatch.setattr(open_indexes, "CROSSREF_PACE", open_indexes.Pace(100, 1.0))
-    monkeypatch.setattr(open_indexes, "CROSSREF_POLITE_PACE", open_indexes.Pace(100, 1.0))
+    monkeypatch.setattr(open_indexes, "CROSSREF_SLOTS", {False: open_indexes.Slots(1, 0.0),
+                                                         True: open_indexes.Slots(3, 0.0)})
     running, seen, turn = [0], [], threading.Lock()
 
     def answer(url, query):
@@ -709,7 +731,7 @@ def test_index_lookups_give_each_index_its_own_breaker(lookups, monkeypatch):
     monkeypatch.setattr(open_indexes, "datacite_works", Index(failing={"A made-up title on patches"}))
     run.works("DataCite", [Question("A made-up title on patches")])
     run.works("CrossRef", [Question("A made-up title on patches")])
-    assert (run.breakers["DataCite"].failures, run.breakers["CrossRef"].failures) == (1, 0)
+    assert (run.breakers["DataCite"].failures, run.breakers["CrossRef"].failures) == (2, 0)
     assert not run.breakers["DataCite"].daily_budget
 
 
@@ -725,3 +747,18 @@ def test_index_lookups_stop_openalex_at_once_once_its_daily_budget_is_spent(look
     titles = [Question(f"A made-up title number {number}") for number in range(30)]
     assert run.works("OpenAlex", titles) == [None] * 30
     assert len(asked) <= open_indexes.REQUESTS_AT_ONCE
+
+
+def test_index_lookups_ask_once_more_for_a_title_that_a_single_failure_left_open(lookups, monkeypatch):
+    run, index = lookups
+    outages = ["made-up outage"]
+
+    def fails_once(title, author="", year=""):
+        if outages:
+            raise OSError(outages.pop())
+        return index(title, author, year)
+
+    monkeypatch.setattr(open_indexes, "crossref_works", fails_once)
+    assert run.works("CrossRef", [Question("A made-up title on patches")]) == [
+        [Work("A made-up title on patches", ("Ada Quill",))]]
+    assert run.left_open() == {}
