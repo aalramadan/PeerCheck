@@ -30,3 +30,10 @@ def test_a_paper_needs_review_once_a_finding_is_no_info_note():
     assert not findings.needs_review(notes)
     assert findings.needs_review([*notes, Finding("a.c", Severity.WARNING, "warning")])
     assert findings.count([*notes, Finding("a.c", Severity.WARNING, "warning")], Severity.INFO) == 1
+
+
+def test_finding_comes_back_from_its_record_with_every_field():
+    finding = Finding("layout.pages", Severity.ERROR, "12 main pages", page=12, evidence="page 12 of 12")
+    assert Finding.from_record(finding.as_record()) == finding
+    assert Finding.from_record({"check": "a.b", "severity": "info", "message": "note"}) == Finding(
+        "a.b", Severity.INFO, "note")

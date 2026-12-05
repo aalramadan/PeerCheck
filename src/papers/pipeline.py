@@ -72,6 +72,8 @@ class PapersRun:
     duplicates: list[str]
     checks: tuple[str, ...]
     missing_pdfs: list[int] = field(default_factory=list)
+    # What the run found out about the batch as a whole, such as the format that most papers use.
+    notes: list[str] = field(default_factory=list)
 
 
 def selected_checks(requested: list[str] | None, profile: Profile) -> tuple[str, ...]:

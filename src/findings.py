@@ -32,6 +32,17 @@ class Finding:
         where = f" (page {self.page})" if self.page else ""
         return f"{self.severity.value.upper()} {self.check}: {self.message}{where}"
 
+    def as_record(self) -> dict:
+        """Return the finding as plain values, for a file of saved results."""
+        return {"check": self.check, "severity": self.severity.value, "message": self.message, "page": self.page,
+                "evidence": self.evidence}
+
+    @classmethod
+    def from_record(cls, record: dict) -> Finding:
+        """Return the finding that as_record wrote."""
+        return cls(record["check"], Severity(record["severity"]), record["message"], record.get("page"),
+                   record.get("evidence", ""))
+
 
 def excerpt(text: str, limit: int = EVIDENCE_LIMIT) -> str:
     """Return a text on one line for the evidence of a finding, cut with an ellipsis at the limit."""
