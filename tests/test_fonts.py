@@ -104,6 +104,17 @@ def test_code_listing_in_a_monospaced_font_is_no_main_text(tmp_path):
     assert "fonts.template-font" not in {f.check for f in run(write_pdf(tmp_path / "code.pdf", *times, *listing))}
 
 
+@pytest.mark.parametrize("name", ["NimbusMonL-Regu", "Inconsolatazi4-Regular", "SFTT0800", "LMMono10-Regular",
+                                  "SourceCodePro-Regular", "DejaVuSansMono"])
+def test_fonts_of_code_listings_count_as_monospaced_by_name(name):
+    assert fonts.MONOSPACED_NAME.search(name)
+
+
+@pytest.mark.parametrize("name", ["NimbusRomNo9L-Regu", "LinLibertineT", "TimesNewRomanPSMT", "CMR10"])
+def test_fonts_of_prose_do_not_count_as_monospaced(name):
+    assert not fonts.MONOSPACED_NAME.search(name)
+
+
 def test_paper_set_only_in_a_monospaced_font_breaks_the_ieee_template(tmp_path):
     pdf = write_pdf(tmp_path / "typewriter.pdf", ("Flaky tests pass and fail on the same code.", 72, 72, "cour", 10, 0))
     assert "fonts.template-font" in {f.check for f in run(pdf)}

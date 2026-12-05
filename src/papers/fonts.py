@@ -30,7 +30,7 @@ SIZE_RANGE = 0.5
 NAME_LENGTH = 24
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
 # Fonts of code listings, which Type 1 fonts such as NimbusMonL and Inconsolata do not flag as monospaced.
-MONOSPACED_NAME = re.compile(r"mono|courier|consol|typewriter|code|^(?:cm|ec|lm|sf|tx)tt", re.IGNORECASE)
+MONOSPACED_NAME = re.compile(r"mono|nimbusmon|courier|consol|typewriter|code|menlo|^(?:cm|ec|lm|sf|tx)tt", re.IGNORECASE)
 MONOSPACED_FLAG = 8
 FAMILY_END = re.compile(r"[-,]")
 
