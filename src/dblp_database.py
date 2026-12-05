@@ -1,0 +1,420 @@
+"""Offline database of the dblp dump for the reference check and the conflict check, built by PeerCheck itself.
+
+build() streams the dump once into one SQLite file: the publications with an index of their title words, the person
+records of dblp, and the publications under each name. Database reads it, also from several processes at once."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import gzip
+import itertools
+import os
+import sqlite3
+import struct
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import BinaryIO, Self
+
+from lxml import etree
+
+from peercheck import dblp
+from peercheck.dblp import DblpIndex, Publication
+from peercheck.models import Person
+from peercheck.papers import reference_match
+
+# A database of another schema number holds other tables or other words, so Database refuses it.
+SCHEMA = 1
+REBUILD = "Run peercheck --setup --refresh to build it again."
+# No dblp name holds a line end, so a line end joins the names of one row.
+SEPARATOR = "\n"
+# Values that one query binds at most.
+BATCH = 500
+# Rows that the build hands SQLite in one call.
+ROWS = 20_000
+# Share of the dump between two messages of progress.
+PROGRESS_STEP = 0.05
+# The page size, the number of pages, and the user_version in the first 100 bytes of a SQLite file.
+HEADER = struct.Struct(">16xH10xI28xI36x")
+# Memory of SQLite during the build, in KiB, as SQLite takes it in a negative cache_size.
+BUILD_CACHE_KIB = 262_144
+_TABLES = """
+create table meta(key text primary key, value text not null) without rowid;
+create table publications(id integer primary key, key text not null, title text not null, year integer,
+    venue text not null, doi text not null, authors text not null);
+create virtual table titles using fts5(words, content='', detail=none, tokenize='ascii');
+create table names(id integer primary key, name text not null);
+create table persons(pid text primary key, target text not null, disambiguation integer not null,
+    names text not null, affiliations text not null) without rowid;
+create table staging.written(name integer not null, publication integer not null);
+create table staging.keyed(key text not null, exact integer not null, pid text not null);
+"""
+_INDEXES = """
+create unique index publication_keys on publications(key);
+create unique index name_texts on names(name);
+create table authorship(name integer not null, publication integer not null, primary key(name, publication))
+    without rowid;
+insert or ignore into authorship select name, publication from staging.written order by name, publication;
+create table person_keys(key text not null, exact integer not null, pid text not null,
+    primary key(key, exact, pid)) without rowid;
+insert or ignore into person_keys select key, exact, pid from staging.keyed order by key, exact, pid;
+create table words(word text primary key, titles integer not null) without rowid;
+create virtual table temp.vocabulary using fts5vocab(main, titles, row);
+insert into words select term, doc from temp.vocabulary;
+"""
+_RECORD_COLUMNS = "key, title, year, venue, doi, authors"
+
+
+class DatabaseError(Exception):
+    """The DBLP database is missing, cut off, or of another version of PeerCheck."""
+
+
+@dataclass(frozen=True)
+class Record:
+    """One dblp publication with its key, title, year, venue, DOI, and authors in the order of dblp."""
+
+    key: str
+    title: str
+    year: int | None
+    venue: str
+    doi: str
+    authors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PersonRecord:
+    """One dblp person record: its person ID, its names, its affiliation notes, and whether it is a page of homonyms."""
+
+    pid: str
+    names: tuple[str, ...]
+    affiliations: tuple[str, ...]
+    disambiguation: bool
+
+
+@dataclass
+class _Found:
+    """The person records that dblp.build_index would have read for some people, in the form that it resolves."""
+
+    records: dict[str, PersonRecord] = field(default_factory=dict)
+    by_name: dict[str, list[str]] = field(default_factory=dict)
+    by_loose: dict[str, list[str]] = field(default_factory=dict)
+    redirects: dict[str, str] = field(default_factory=dict)
+
+
+def build(dump: Path, target: Path, dtd: Path | None = None,
+          progress: Callable[[str], None] | None = None) -> None:
+    """Build the database from the dblp dump into a file beside the target that replaces the target once complete.
+
+    progress, when given, gets a line on the share of the dump read and on each later step."""
+    dump, target = Path(dump), Path(target)
+    dtd = Path(dtd) if dtd else dump.with_name("dblp.dtd")
+    for needed in (dump, dtd):
+        if not needed.is_file():
+            raise FileNotFoundError(f"{needed} is missing. The DBLP database is built from the dump and its DTD.")
+    partial, staging = Path(f"{target}.partial"), Path(f"{target}.staging")
+    for leftover in (partial, staging):
+        leftover.unlink(missing_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with contextlib.closing(sqlite3.connect(partial, isolation_level=None)) as connection:
+            _fill(connection, dump, dtd, staging, progress or (lambda _line: None))
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    finally:
+        staging.unlink(missing_ok=True)
+    partial.replace(target)
+
+
+def _fill(connection: sqlite3.Connection, dump: Path, dtd: Path, staging: Path, tell: Callable[[str], None]) -> None:
+    """Write the records of the dump, then the indexes, the date of the dump, and the schema number."""
+    # The rows that wait to be sorted go to a file of their own, which leaves no free pages in the database.
+    connection.execute("attach database ? as staging", (str(staging),))
+    connection.executescript(f"pragma journal_mode=off; pragma staging.journal_mode=off; pragma synchronous=off;"
+                             f"pragma staging.synchronous=off; pragma cache_size=-{BUILD_CACHE_KIB}; {_TABLES}")
+    writer = _Writer(connection)
+    connection.execute("begin")
+    for element in _elements(dump, dtd, tell):
+        writer.add(element)
+    writer.finish()
+    connection.executemany("insert into meta values(?, ?)", [
+        ("dump_date", writer.newest), ("built", datetime.date.today().isoformat()), ("dump", dump.name),
+        ("publications", str(writer.publications)), ("persons", str(writer.persons)),
+    ])
+    connection.execute("commit")
+    tell("Building the DBLP database: indexing the names and the title words.")
+    connection.executescript(_INDEXES)
+    tell("Building the DBLP database: merging the index of the title words.")
+    connection.execute("insert into titles(titles) values('optimize')")
+    connection.execute("detach database staging")
+    connection.execute(f"pragma user_version={SCHEMA}")
+    connection.execute("pragma journal_mode=delete")
+
+
+class _Writer:
+    """Hands the records of the dump to SQLite in batches and keeps the id of each name."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.connection = connection
+        self.names: dict[str, int] = {}
+        self.rows: dict[str, list[tuple]] = {"publications": [], "titles": [], "written": [], "persons": [],
+                                             "keyed": []}
+        self.publications = self.persons = 0
+        self.newest = ""
+
+    def add(self, element) -> None:
+        """Keep one record of the dump, a publication or a person record."""
+        self.newest = max(self.newest, element.get("mdate") or "")
+        key = element.get("key", "")
+        if element.tag in dblp.PEOPLE and key.startswith(dblp._HOMEPAGES):
+            self._person(element, key[len(dblp._HOMEPAGES):])
+        else:
+            self._publication(element, key)
+        if len(self.rows["written"]) >= ROWS or len(self.rows["publications"]) >= ROWS:
+            self._flush()
+
+    def finish(self) -> None:
+        """Write the rows that are left and every name with its id."""
+        self._flush()
+        self.connection.executemany("insert into names(id, name) values(?, ?)",
+                                    ((number, name) for name, number in self.names.items()))
+        self.names.clear()
+
+    def _publication(self, element, key: str) -> None:
+        authors, links, title, year, venue = [], [], None, None, ""
+        for child in element:
+            tag = child.tag
+            if tag == "author":
+                authors.append((child.text or "").strip())
+            elif tag == "ee":
+                links.append(child.text or "")
+            elif tag == "title" and title is None:
+                title = child
+            elif tag == "year" and year is None:
+                year = (child.text or "").strip()
+            elif tag in ("journal", "booktitle") and not venue:
+                venue = " ".join((child.text or "").split())
+        self.publications += 1
+        number, text = self.publications, dblp._title(title)
+        self.rows["publications"].append((number, key, text, int(year) if year and year.isdigit() else None,
+                                          venue, dblp._doi(links), SEPARATOR.join(authors)))
+        self.rows["titles"].append((number, title_words(text)))
+        self.rows["written"].extend((self._name(name), number) for name in authors)
+
+    def _person(self, element, pid: str) -> None:
+        self.persons += 1
+        target = (element.findtext("crossref") or "").strip()
+        if target.startswith(dblp._HOMEPAGES):
+            self.rows["persons"].append((pid, target[len(dblp._HOMEPAGES):], 0, "", ""))
+            return
+        names = [(child.text or "").strip() for child in element if child.tag == "author"]
+        notes = [(note.text or "").strip() for note in element if note.tag == "note" and note.get("type") == "affiliation"]
+        disambiguation = "disambiguation" in (element.get("publtype") or "").split()
+        self.rows["persons"].append((pid, "", int(disambiguation), SEPARATOR.join(names), SEPARATOR.join(notes)))
+        for name in names:
+            self._name(name)
+            self.rows["keyed"].append((dblp.fold(dblp.base_name(name)), 1, pid))
+            self.rows["keyed"].extend((key, 0, pid) for key in dblp._umlaut_keys(name))
+
+    def _name(self, name: str) -> int:
+        return self.names.setdefault(name, len(self.names) + 1)
+
+    def _flush(self) -> None:
+        statements = {
+            "publications": "insert into publications values(?, ?, ?, ?, ?, ?, ?)",
+            "titles": "insert into titles(rowid, words) values(?, ?)",
+            "written": "insert into staging.written values(?, ?)",
+            "persons": "insert or ignore into persons values(?, ?, ?, ?, ?)",
+            "keyed": "insert into staging.keyed values(?, ?, ?)",
+        }
+        for table, rows in self.rows.items():
+            if rows:
+                self.connection.executemany(statements[table], rows)
+                rows.clear()
+
+
+def _elements(dump: Path, dtd: Path, tell: Callable[[str], None]) -> Iterator:
+    """Yield each record of the dump as lxml parses it, with the entities of the DTD resolved."""
+    with open(dump, "rb") as raw:
+        size, shown = os.fstat(raw.fileno()).st_size or 1, 0.0
+        handle: BinaryIO = gzip.GzipFile(fileobj=raw) if dump.suffix == ".gz" else raw
+        events = etree.iterparse(handle, events=("end",), tag=dblp.RECORDS, load_dtd=True, resolve_entities=True,
+                                 no_network=True, huge_tree=True)
+        events.resolvers.add(dblp._DtdResolver(dtd))
+        for _, element in events:
+            yield element
+            # Clearing each record and its finished siblings keeps the memory flat over the dump.
+            element.clear()
+            while element.getprevious() is not None:
+                del element.getparent()[0]
+            read = raw.tell() / size
+            if read - shown >= PROGRESS_STEP:
+                shown = read
+                tell(f"Building the DBLP database: {read:.0%} of the dump read.")
+
+
+def title_words(title: str) -> str:
+    """Return the words of a title as the reference check folds them, joined by spaces."""
+    # folded() changes plain ASCII only in case and by dropping ^ and `, and takes long on millions of titles.
+    plain = title.isascii() and "^" not in title and "`" not in title
+    return " ".join(reference_match.WORD.findall(title.lower() if plain else reference_match.folded(title)))
+
+
+class Database:
+    """The DBLP database that build() wrote, opened read only; each thread opens its own."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        problem = _problem(self.path)
+        if not problem:
+            self.connection = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+            try:
+                self.meta = dict(self.connection.execute("select key, value from meta"))
+                return
+            except sqlite3.DatabaseError:
+                self.connection.close()
+                problem = "is damaged"
+        raise DatabaseError(f"The DBLP database {self.path} {problem}. {REBUILD}")
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the connection to the file."""
+        self.connection.close()
+
+    @property
+    def dump_date(self) -> datetime.date:
+        """Return the date of the newest record of the dump, which is about the day dblp wrote it."""
+        return datetime.date.fromisoformat(self.meta["dump_date"])
+
+    def sharing_rare_words(self, words: Iterable[str], most: int, common: int, limit: int) -> list[Record]:
+        """Return the publications whose titles hold two of the rarest of the words, best first.
+
+        The words are folded as title_words() folds them. Only the most rarest words that fewer than common titles
+        hold count, and one word alone is enough where only one counts."""
+        counts = self._word_counts(set(words))
+        rare = sorted((word for word, count in counts.items() if count < common), key=lambda word: (counts[word], word))
+        rare = rare[:most]
+        if not rare:
+            return []
+        groups = (" AND ".join(f'"{word}"' for word in group) for group in itertools.combinations(rare, min(2, len(rare))))
+        query = " OR ".join(f"({group})" for group in groups)
+        return [_record(row) for row in self.connection.execute(
+            f"select {_RECORD_COLUMNS} from titles join publications p on p.id = titles.rowid "
+            "where titles match ? order by rank limit ?", (query, limit))]
+
+    def publication(self, key: str) -> Record | None:
+        """Return the publication of a dblp key, such as conf/icse/Doe24, or None."""
+        row = self.connection.execute(f"select {_RECORD_COLUMNS} from publications where key = ?", (key,)).fetchone()
+        return _record(row) if row else None
+
+    def publications(self, names: Iterable[str]) -> list[Record]:
+        """Return the publications with an author under one of the dblp names, such as Wei Wang 0042, by key."""
+        ids = self._many("select id from names where name in ({})", sorted(set(names)))
+        found = self._many("select publication from authorship where name in ({})", sorted(set(ids)))
+        rows = self._many(f"select {_RECORD_COLUMNS} from publications where id in ({{}})", sorted(set(found)), whole=True)
+        return sorted(map(_record, rows), key=lambda record: record.key)
+
+    def person(self, pid: str) -> PersonRecord | None:
+        """Return the person record of a dblp person ID, also of a merged record, or None."""
+        found = _Found()
+        self._follow(dblp.parse_pid(pid) or pid, found)
+        return next(iter(found.records.values()), None)
+
+    def persons(self, name: str) -> list[PersonRecord]:
+        """Return each person record under a name, its spellings, or its first and last name, homonyms apart."""
+        found = _Found()
+        self._named(name, found)
+        return [found.records[pid] for pid in sorted(found.records)]
+
+    def index(self, people: Iterable[Person]) -> DblpIndex:
+        """Return the index that dblp.build_index reads from the dump for the people, without reading the dump."""
+        people = list({dblp.person_key(p): p for p in people}.values())
+        found = _Found()
+        for person in people:
+            pid = dblp.parse_pid(person.dblp)
+            if pid:
+                self._follow(pid, found)
+            else:
+                self._named(person.name, found)
+        identities = {dblp.person_key(p): dblp._resolve(p, found) for p in people}
+        held = {name for identity in identities.values() for name in identity.names}
+        names: dict[str, list[str]] = {}
+        for p in people:
+            names.setdefault(dblp.fold(p.name), []).append(dblp.person_key(p))
+        return DblpIndex(
+            publications={r.key: Publication(r.key, r.year, r.title, r.doi, r.authors) for r in self.publications(held)},
+            identities=identities, names=names, source=str(self.path),
+        )
+
+    def _follow(self, pid: str, found: _Found) -> None:
+        """Gather the record of a person ID, through the crossref of each merged record on the way."""
+        for _ in range(dblp.MAX_SCANS + 2):
+            row = self.connection.execute(
+                "select pid, target, disambiguation, names, affiliations from persons where pid = ?", (pid,)).fetchone()
+            if row is None:
+                return
+            if not row[1]:
+                found.records[pid] = _person(row)
+                return
+            found.redirects[pid] = pid = row[1]
+
+    def _named(self, name: str, found: _Found) -> None:
+        """Gather the records of a name as dblp.build_index reads them, by the whole name and by its loose keys."""
+        exact = dblp.fold(name)
+        found.by_name[exact] = self._pids(exact, 1)
+        for key in dblp._umlaut_keys(name):
+            found.by_loose[key] = self._pids(key, 0)
+        wanted = {pid for pids in (*found.by_loose.values(), found.by_name[exact]) for pid in pids} - found.records.keys()
+        for row in self._many("select pid, target, disambiguation, names, affiliations from persons where pid in ({})",
+                              sorted(wanted), whole=True):
+            found.records[row[0]] = _person(row)
+
+    def _pids(self, key: str, exact: int) -> list[str]:
+        return [pid for (pid,) in self.connection.execute(
+            "select pid from person_keys where key = ? and exact = ?", (key, exact))]
+
+    def _word_counts(self, words: set[str]) -> dict[str, int]:
+        """Return the number of titles that hold each word that some title holds."""
+        return dict(self._many("select word, titles from words where word in ({})", sorted(words), whole=True))
+
+    def _many(self, query: str, values: list, whole: bool = False) -> list:
+        """Run a query over the values in batches and return the rows, or their first columns unless whole."""
+        rows = []
+        for start in range(0, len(values), BATCH):
+            batch = values[start:start + BATCH]
+            found = self.connection.execute(query.format(", ".join("?" * len(batch))), batch).fetchall()
+            rows.extend(found if whole else [row[0] for row in found])
+        return rows
+
+
+def _problem(path: Path) -> str:
+    """Return what keeps a file from serving as the database, read from its SQLite header, or an empty string."""
+    try:
+        with open(path, "rb") as handle:
+            header, size = handle.read(HEADER.size), os.fstat(handle.fileno()).st_size
+    except FileNotFoundError:
+        return "is missing"
+    if len(header) < HEADER.size or not header.startswith(b"SQLite format 3\x00"):
+        return "is damaged"
+    page_size, pages, schema = HEADER.unpack(header)
+    if schema != SCHEMA:
+        return "comes from another version of PeerCheck"
+    # A page size of 1 stands for 65,536 bytes in the header.
+    return "is cut off" if pages * (page_size if page_size > 1 else 65_536) != size else ""
+
+
+def _record(row: tuple) -> Record:
+    key, title, year, venue, doi, authors = row
+    return Record(key, title, year, venue, doi, tuple(authors.split(SEPARATOR)) if authors else ())
+
+
+def _person(row: tuple) -> PersonRecord:
+    pid, _target, disambiguation, names, affiliations = row
+    return PersonRecord(pid, tuple(names.split(SEPARATOR)) if names else (),
+                        tuple(affiliations.split(SEPARATOR)) if affiliations else (), bool(disambiguation))
