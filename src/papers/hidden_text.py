@@ -32,6 +32,7 @@ from pdfguard.classify import (
     _dehyphenate,
     _squash,
     classify,
+    is_hidden_prose,
     is_short_fragment,
     looks_like_directive,
     looks_like_instruction,
@@ -40,7 +41,7 @@ from pdfguard.ink import DIFF_THRESHOLD, LOW_CONTRAST_MAX_DIFF, MIN_INK_PIXELS, 
 from pdfguard.split import DocumentParts, TextSpan, _text_spans, open_pdf, split_pdf
 
 from peercheck.canary import INSTRUCTION as CANARY_INSTRUCTION
-from peercheck.findings import Finding, Severity, excerpt
+from peercheck.findings import EVIDENCE_LIMIT, Finding, Severity, excerpt
 from peercheck.models import Paper
 from peercheck.papers.paper_processes import end_with_starter
 from peercheck.profile import Profile, strings
@@ -816,17 +817,26 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
 
 
 def _hidden_passages(rule: str, method: str, page: int | None, items: list[GuardFinding]) -> Finding:
-    """Return one warning for hidden passages without an instruction, with their number and the first excerpt."""
+    """Return one warning for hidden passages without an instruction, with their number and the text of each passage
+    that fits the evidence, sentences first, and the number of the passages that the evidence leaves out."""
+    texts = [item.decoded or item.text for item in items]
     # pdfguardrail gives the findings on the whole document in a varying order, therefore their text orders them.
-    first = items[0] if page else min(items, key=lambda item: item.decoded or item.text)
-    text = _excerpt(first.decoded or first.text)
+    if not page:
+        texts.sort()
+    texts.sort(key=lambda text: not is_hidden_prose(text))
+    shown: list[str] = []
+    for text in map(_excerpt, texts):
+        if not shown or len(" | ".join([*shown, text])) <= EVIDENCE_LIMIT:
+            shown.append(text)
+    evidence = " | ".join(shown)
     numbers = all(item.label == "data" for item in items)
     if len(items) == 1:
-        message = f'Hidden {"numbers" if numbers else "passage"} ({method}): "{text}"'
+        message = f'Hidden {"numbers" if numbers else "passage"} ({method}): "{evidence}"'
     else:
         kind = "passages of numbers" if numbers else "passages"
-        message = f'{len(items)} hidden {kind} ({method}), the first of which reads: "{text}"'
-    return Finding(f"{CHECK}.{rule}", Severity.WARNING, message, page, text)
+        left_out = f" and {len(items) - len(shown)} more" if len(shown) < len(items) else ""
+        message = f'{len(items)} hidden {kind} ({method}): "{evidence}"{left_out}'
+    return Finding(f"{CHECK}.{rule}", Severity.WARNING, message, page, evidence)
 
 
 def _is_instruction(found: GuardFinding, phrases: tuple[str, ...], statement: re.Pattern = MODEL_STATEMENT) -> bool:
