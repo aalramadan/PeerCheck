@@ -1006,6 +1006,22 @@ def test_doi_of_another_work_is_reported_for_a_reference_that_a_source_holds(tmp
     assert summary(findings).endswith("0 found, 0 not found, 1 with other authors or identifiers, 0 not looked up")
 
 
+STANDARD = "Example std 802.1XYbw-2013: Media access control (MAC) safety — amendment 2: Extended packet numbering"
+
+
+@pytest.mark.parametrize(("record", "reported"), [
+    (("Example Standard for Local and metropolitan area networksMedia Access Control (MAC) Safety Amendment 2: "
+      "Extended Packet Numbering"), False),
+    ("Example Standard for the Extended Numbering of Garden Tools", True)])
+def test_doi_record_under_another_form_of_a_title_that_a_source_holds_is_no_other_work(tmp_path, cache, monkeypatch,
+                                                                                       indexes, record, reported):
+    indexes.crossref_dois[DOI] = Work(record, ())
+    indexes.titles["CrossRef"][STANDARD] = [Work(STANDARD, ())]
+    findings = run(tmp_path, cache, monkeypatch, f"Example Body. {STANDARD}, 2013. URL https://doi.org/{DOI}.")
+    assert bool(by_check(findings, "references.identifier-mismatch")) is reported
+    assert not by_check(findings, "references.not-found")
+
+
 @pytest.mark.parametrize(("entry", "title"), [
     (TECH_REPORT, TITLE), (f"A. Quill, “{TITLE},” Zenodo, 2021, doi: {DOI}.", TITLE),
     (f"A. Quill, “Deep patch search,” Meadow Press, 2021, doi: {DOI}.", "Deep patch search")])

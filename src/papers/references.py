@@ -840,7 +840,8 @@ def _has_other_work(ref: Reference) -> bool:
     if not ref.other_title:
         return False
     if ref.status == "verified":
-        return True
+        # A source holds the cited title, and the identifier may name another form of it, such as a standard.
+        return not reference_match.is_other_form(ref.title, ref.other_title)
     if _is_article(ref):
         return bool(ref.failed) or ref.status == "mismatch"
     return not reference_match.share_words(ref.title, ref.other_title)

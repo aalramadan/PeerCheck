@@ -317,3 +317,14 @@ def test_text_is_in_latin_letters_when_half_of_its_letters_and_digits_are(text, 
 def test_folded_text_is_in_lower_case_without_accents_and_with_plain_letters():
     assert reference_match.folded("Łódź, Straße, Ærø, Çelik, İstanbul") == "lodz, strasse, aero, celik, istanbul"
     assert reference_match.letters("A made-up title: 2nd ed. (αβγ)") == "amadeuptitle2ndedαβγ"
+
+
+@pytest.mark.parametrize(("first", "second", "same"), [
+    ("Example std 802.1XYbw-2013: Media access control (MAC) safety, amendment 2: Extended packet numbering",
+     ("Example Standard for Local and metropolitan area networks, Media Access Control (MAC) Safety Amendment 2: "
+      "Extended Packet Numbering"), True),
+    ("Attention is all you need", "Attention is all you need in speech separation", False),
+    ("A made-up title on the porting of patches", "Another made-up title on flaky builds", False)])
+def test_two_forms_of_one_title_share_four_longer_words_and_most_of_the_shorter_title(first, second, same):
+    assert reference_match.is_other_form(first, second) is same
+    assert reference_match.is_other_form(second, first) is same

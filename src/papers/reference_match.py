@@ -51,6 +51,8 @@ MOST_INITIALS = 3
 SPELLED_LETTERS = 3
 # Two titles of one work share this part of the words of four letters or more of the title that has fewer of them.
 LONG_WORD, SHARED_WORDS = 4, 0.5
+# Two forms of one title share this many of those words and this part of them.
+FORM_WORDS, FORM_SHARE = 4, 2 / 3
 
 
 class Citation:
@@ -192,9 +194,21 @@ def near(first: str, second: str) -> bool:
 
 def share_words(first: str, second: str) -> bool:
     """Tell whether two titles share half of their longer words, as two titles of one work do."""
+    shared, fewer = _shared_longer_words(first, second)
+    return bool(fewer) and shared >= SHARED_WORDS * fewer
+
+
+def is_other_form(first: str, second: str) -> bool:
+    """Tell whether two titles read as two forms of one title, such as the short and the full title of a standard:
+    they share four longer words or more and two thirds of those of the title that has fewer."""
+    shared, fewer = _shared_longer_words(first, second)
+    return shared >= FORM_WORDS and shared >= FORM_SHARE * fewer
+
+
+def _shared_longer_words(first: str, second: str) -> tuple[int, int]:
+    """Return the number of longer words that two titles share and of those of the title that has fewer."""
     longer = [{word for word in WORD.findall(folded(title)) if len(word) >= LONG_WORD} for title in (first, second)]
-    fewer = min(longer, key=len)
-    return bool(fewer) and len(longer[0] & longer[1]) >= SHARED_WORDS * len(fewer)
+    return len(longer[0] & longer[1]), min(map(len, longer))
 
 
 def in_latin_letters(text: str) -> bool:
