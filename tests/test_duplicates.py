@@ -43,21 +43,20 @@ class TestFixtureReviews:
     def test_every_review_gets_an_entry(self, fixture_findings):
         assert sorted(fixture_findings) == ["1A", "1B", "2A", "2B", "3A", "3B"]
 
-    def test_template_paragraph_flags_each_pair_of_reviews_that_share_it(self, fixture_findings):
-        others = {rid: sorted(f.evidence.split(" of review ")[1].split(",")[0] for f in found)
-                  for rid, found in fixture_findings.items()}
-        assert others == {"1A": ["2A", "2B"], "1B": [], "2A": ["1A", "2B"], "2B": ["1A", "2A"], "3A": [], "3B": []}
+    def test_a_paragraph_that_three_reviews_share_gives_each_review_one_finding_naming_the_other_two(
+            self, fixture_findings):
+        messages = {rid: [f.message for f in found] for rid, found in fixture_findings.items()}
+        assert messages == {"1A": ["1 paragraph nearly duplicates text of reviews 2A and 2B, 1 by the same reviewer"],
+                            "1B": [],
+                            "2A": ["1 paragraph nearly duplicates text of reviews 1A and 2B, 1 by the same reviewer"],
+                            "2B": ["1 paragraph nearly duplicates text of reviews 1A and 2A"], "3A": [], "3B": []}
 
-    def test_finding_names_the_other_review_paper_reviewer_and_similarity(self, fixture_findings):
-        finding = next(f for f in fixture_findings["1A"] if "review 2B" in f.message)
+    def test_finding_names_each_matching_paragraph_and_its_similarity(self, fixture_findings):
+        finding = fixture_findings["1A"][0]
         assert finding.check == "duplicates.near-duplicate"
         assert finding.severity is Severity.WARNING
-        assert finding.message == "1 paragraph nearly duplicates text of review 2B on paper 2 by another reviewer"
-        assert finding.evidence == "paragraph 2 here and paragraph 1 of review 2B, Jaccard 0.93"
-
-    def test_reuse_by_the_same_reviewer_says_so(self, fixture_findings):
-        finding = next(f for f in fixture_findings["2A"] if "review 1A" in f.message)
-        assert finding.message.endswith("on paper 1 by the same reviewer")
+        assert finding.evidence == ("paragraph 2 here and paragraph 1 of review 2A, Jaccard 0.87; "
+                                    "paragraph 2 here and paragraph 1 of review 2B, Jaccard 0.93")
 
     def test_short_shared_sentences_stay_below_the_length_cutoff(self, fixture_findings):
         assert fixture_findings["3A"] == fixture_findings["3B"] == []
@@ -70,6 +69,14 @@ class TestReviewers:
         same = duplicates.check_reviews([review("A", TEMPLATE, reviewer=zhang), review("B", TEMPLATE, 2, zhang)], {})
         assert other["A"][0].message.endswith("by another reviewer")
         assert same["A"][0].message.endswith("by the same reviewer")
+
+    def test_a_pair_names_the_other_reviewer_and_a_group_counts_the_same_reviewer(self):
+        muller = Person("Jürgen", "Müller", "j.mueller@testville.example")
+        found = duplicates.check_reviews([review("1A", TEMPLATE, 1, muller), review("2A", TEMPLATE, 2, muller),
+                                          review("2B", TEMPLATE, 2, Person("Kim", "Doe"))], {})
+        pair = duplicates.check_reviews([review("1A", TEMPLATE, 1, muller), review("2A", TEMPLATE, 2, muller)], {})
+        assert pair["1A"][0].message == "1 paragraph nearly duplicates text of review 2A on paper 2 by the same reviewer"
+        assert found["1A"][0].message == "1 paragraph nearly duplicates text of reviews 2A and 2B, 1 by the same reviewer"
 
 
 class TestThresholds:
@@ -135,6 +142,25 @@ class TestThresholds:
         assert [f.evidence for f in found["A"]] == [
             f"paragraph 1 here and paragraph 1 of review B, Jaccard {ratio:.2f}"]
         assert duplicates.check_reviews(reviews, {"threshold": ratio + 0.01}) == {"A": [], "B": []}
+
+    def test_a_paragraph_that_many_reviews_share_gives_each_one_note_as_shared_text(self):
+        reviews = [review(f"{number}A", TEMPLATE, number) for number in range(1, 9)]
+        found = duplicates.check_reviews(reviews, {})
+        assert [len(items) for items in found.values()] == [1] * 8
+        assert {(f.check, f.severity, f.message) for items in found.values() for f in items} == {
+            ("duplicates.shared-paragraph", Severity.INFO,
+             "1 paragraph is shared by 8 reviews, likely text of the review form or a template")}
+        assert found["1A"][0].evidence == "paragraph 1 here, also in reviews 2A, 3A, 4A, 5A, 6A, 7A, 8A"
+
+    def test_reviews_that_share_text_only_through_a_third_review_form_one_group(self):
+        first = TEMPLATE
+        middle = TEMPLATE.replace("generally well written", "mostly clear").replace("enough depth", "detail")
+        last = (middle.replace("addresses", "tackles").replace("easy to follow", "readable")
+                .replace("threats to validity", "limitations"))
+        found = duplicates.check_reviews([review("A", first), review("B", middle, 2), review("C", last, 3)],
+                                         {"threshold": 0.6})
+        assert [f.message for f in found["A"]] == ["1 paragraph nearly duplicates text of reviews B and C"]
+        assert "review C" not in found["A"][0].evidence
 
     def test_invalid_threshold_raises(self):
         with pytest.raises(ValueError, match="threshold"):
