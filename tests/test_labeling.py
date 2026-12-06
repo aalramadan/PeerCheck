@@ -53,7 +53,7 @@ def stand_in(calls: list, fail_access: bool = False, fail_after: int | None = No
             calls.append(list(texts))
             return [StandInVerdict("ai" if len(text) > 20 else "human", len(text) / 100, ("short",)) for text in texts]
 
-    return SimpleNamespace(MODEL_KEY=model, prepare=prepare, Detector=Detector, Verdict=StandInVerdict,
+    return SimpleNamespace(verdict_key=lambda: model, prepare=prepare, Detector=Detector, Verdict=StandInVerdict,
                            ModelError=StandInError)
 
 

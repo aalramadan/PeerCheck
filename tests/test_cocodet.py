@@ -106,6 +106,12 @@ def test_verdict_names_the_labels_and_sources():
     assert "longer than 2048 tokens" in verdict.notes[0]
 
 
+def test_the_key_of_a_saved_verdict_changes_with_the_label_rule(monkeypatch):
+    key = cocodet.verdict_key()
+    monkeypatch.setattr(cocodet, "_verdict", lambda main, content, style, fine, truncated: None)
+    assert cocodet.verdict_key() != key and cocodet.MODEL_REVISION in key
+
+
 def test_white_space_is_collapsed_as_in_the_original_suite():
     assert cocodet.normalize(" A  review\n\nwith\tgaps ") == "A review with gaps"
 

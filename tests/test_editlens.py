@@ -62,6 +62,14 @@ def test_label_follows_the_score_that_the_report_shows():
     assert editlens._verdict(_logits_with_score(0.09707, 0), False, 100) == editlens.Verdict("ai-edited", 0.0971)
 
 
+def test_the_key_of_a_saved_verdict_changes_with_the_thresholds_and_the_label_rule(monkeypatch):
+    key = editlens.verdict_key()
+    monkeypatch.setattr(editlens, "HUMAN_BELOW", 0.2)
+    raised = editlens.verdict_key()
+    monkeypatch.setattr(editlens, "_verdict", lambda logits, truncated, words: editlens.Verdict("ai", 1.0))
+    assert len({key, raised, editlens.verdict_key()}) == 3
+
+
 def test_text_is_lowercased_with_its_white_space_collapsed():
     assert editlens.normalize("  The PAPER\n\nis   Clear ") == "the paper is clear"
 

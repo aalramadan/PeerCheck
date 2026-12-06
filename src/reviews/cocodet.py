@@ -13,6 +13,7 @@ reports each verdict as a lead for a manual check.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,8 @@ import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
 from torch import nn
 from transformers import AutoConfig, AutoModel, AutoTokenizer
+
+from peercheck.papers.saved_results import digest
 
 MODEL_REPO = "khaaaaaan/CoCoDet"
 MODEL_FILE = "CoCoDet.bin"
@@ -33,8 +36,6 @@ BASE_REVISION = "8949b909ec900327062f0ebf497f51aef5e6f0c8"
 MAX_TOKENS = 2048
 SCALE = 30.0
 BATCH_SIZE = 8
-# The model and the reading settings under which a verdict is saved, so that a verdict of another setting is not reused.
-MODEL_KEY = f"{MODEL_REPO}@{MODEL_REVISION}, {MAX_TOKENS} tokens"
 MAIN_LABELS = ("human", "mix", "ai")
 CONTENT_LABELS = ("human", "qwen25", "qwen3", "llama", "gemini", "gpt4o", "claude", "deepseek")
 STYLE_LABELS = ("human", "qwen", "llama", "gemini", "gpt4o", "claude", "deepseek")
@@ -88,6 +89,12 @@ class CoCoDetModel(nn.Module):
         cosine = F.linear(F.normalize(pooled, p=2, dim=1), F.normalize(self.main_classifier_weight, p=2, dim=1))
         return (cosine * SCALE, self.content_classifier(pooled), self.style_classifier(pooled),
                 self.fine_grained_classifier(pooled))
+
+
+def verdict_key() -> str:
+    """Return the key of a saved verdict, which names the model, the reading settings, and a digest of the label rule,
+    so that a verdict of other settings is labeled again."""
+    return f"{MODEL_REPO}@{MODEL_REVISION}, {MAX_TOKENS} tokens, rule {digest(inspect.getsource(_verdict))}"
 
 
 def weights() -> Path:

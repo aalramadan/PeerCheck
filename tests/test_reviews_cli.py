@@ -63,7 +63,7 @@ def stand_in(labeled: list, gated: bool = False, broken: bool = False) -> Simple
             labeled.extend(texts)
             return [LensVerdict("ai-edited", 0.5) for _ in texts]
 
-    return SimpleNamespace(MODEL_KEY="stand-in@1", prepare=prepare, Detector=Detector, Verdict=LensVerdict,
+    return SimpleNamespace(verdict_key=lambda: "stand-in@1", prepare=prepare, Detector=Detector, Verdict=LensVerdict,
                            ModelError=StandInError)
 
 

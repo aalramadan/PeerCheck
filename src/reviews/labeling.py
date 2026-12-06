@@ -39,7 +39,7 @@ def label_reviews(texts: list[str], names: tuple[str, ...], saved: SavedResults 
     """Return the verdicts of each detector that ran, one per text or None, and a note on each detector that failed."""
     notes: list[str] = []
     results: dict[str, list] = {}
-    pending: dict[str, tuple[ModuleType, list[str], list[int]]] = {}
+    pending: dict[str, tuple[ModuleType, list[str], list[int], str]] = {}
     if tools.offline():
         os.environ[HUB_OFFLINE] = "1"
     for name in names:
@@ -54,7 +54,8 @@ def label_reviews(texts: list[str], names: tuple[str, ...], saved: SavedResults 
             notes.append(f"{NAMES[name]} did not run, since its Python packages could not be loaded ({_error(exc)}).")
             continue
         keys = [f"{name} {digest(text)}" for text in texts]
-        verdicts = [_restore(module, saved.get(NO_PAPER, key, module.MODEL_KEY)) if text.strip() else None
+        verdict_key = module.verdict_key()
+        verdicts = [_restore(module, saved.get(NO_PAPER, key, verdict_key)) if text.strip() else None
                     for key, text in zip(keys, texts)]
         new = [index for index, text in enumerate(texts) if text.strip() and verdicts[index] is None]
         if new:
@@ -63,15 +64,15 @@ def label_reviews(texts: list[str], names: tuple[str, ...], saved: SavedResults 
             except Exception as exc:  # noqa: BLE001
                 notes.append(_not_run(name, module, exc))
                 continue
-            pending[name] = (module, keys, new)
+            pending[name] = (module, keys, new, verdict_key)
         results[name] = verdicts
     for note in notes:
         print(note, file=sys.stderr)
     if pending:
         progress = Progress(f"Labeling reviews with {' and '.join(NAMES[name] for name in pending)}",
-                            sum(len(new) for _, _, new in pending.values()), stream=stream)
-        for name, (module, keys, new) in pending.items():
-            note = _label(name, module, texts, new, keys, results[name], saved, progress)
+                            sum(len(new) for _, _, new, _ in pending.values()), stream=stream)
+        for name, (module, keys, new, verdict_key) in pending.items():
+            note = _label(name, module, texts, new, keys, verdict_key, results[name], saved, progress)
             if note:
                 print(note, file=sys.stderr)
                 notes.append(note)
@@ -79,8 +80,8 @@ def label_reviews(texts: list[str], names: tuple[str, ...], saved: SavedResults 
     return results, notes
 
 
-def _label(name: str, module: ModuleType, texts: list[str], new: list[int], keys: list[str], verdicts: list,
-           saved: SavedResults | NoResults, progress: Progress) -> str:
+def _label(name: str, module: ModuleType, texts: list[str], new: list[int], keys: list[str], verdict_key: str,
+           verdicts: list, saved: SavedResults | NoResults, progress: Progress) -> str:
     """Label the new texts with one detector, saving each chunk of verdicts; return a note if the detector stopped."""
     # The longest texts come first, so that a lack of memory shows at once and the time left is not underestimated.
     order = sorted(new, key=lambda index: -len(texts[index]))
@@ -92,7 +93,7 @@ def _label(name: str, module: ModuleType, texts: list[str], new: list[int], keys
             for index, verdict in zip(chunk, detector.label([texts[index] for index in chunk])):
                 verdicts[index] = verdict
                 if verdict is not None:
-                    saved.put(NO_PAPER, keys[index], module.MODEL_KEY, dataclasses.asdict(verdict))
+                    saved.put(NO_PAPER, keys[index], verdict_key, dataclasses.asdict(verdict))
             done += len(chunk)
             progress.advance(len(chunk))
     except Exception as exc:  # noqa: BLE001

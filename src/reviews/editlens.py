@@ -22,6 +22,7 @@ or professional setting", therefore an EditLens label is only a note in the repo
 
 from __future__ import annotations
 
+import inspect
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ from huggingface_hub import get_token, snapshot_download
 from huggingface_hub.errors import GatedRepoError
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
+from peercheck.papers.saved_results import digest
 from peercheck.reviews.cocodet import batches
 from peercheck.reviews.short_reviews import count_words
 
@@ -39,8 +41,6 @@ MODEL_REVISION = "f93e1ace74528cfb48f337ab2fe946fb71a728cb"
 # A review is read in its first MAX_TOKENS only. Four windows of 512 tokens flagged 5 more of 1,014 human reviews than
 # one window did on the benchmark.
 MAX_TOKENS = 512
-# The model and the reading settings under which a verdict is saved, so that a verdict of another setting is not reused.
-MODEL_KEY = f"{MODEL_REPO}@{MODEL_REVISION}, {MAX_TOKENS} tokens"
 BATCH_SIZE = 8
 HUMAN_BELOW = 0.0971
 AI_FROM = 0.997
@@ -63,6 +63,13 @@ class Verdict:
     label: str
     score: float
     notes: tuple[str, ...] = ()
+
+
+def verdict_key() -> str:
+    """Return the key of a saved verdict, which names the model, the reading settings, the thresholds, and a digest of
+    the label rule, so that a verdict of other settings is labeled again."""
+    return (f"{MODEL_REPO}@{MODEL_REVISION}, {MAX_TOKENS} tokens, human below {HUMAN_BELOW}, AI from {AI_FROM}, "
+            f"rule {digest(inspect.getsource(_verdict), MIN_WORDS)}")
 
 
 def has_token() -> bool:
