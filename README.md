@@ -27,23 +27,33 @@
 ## 🔧 Installation
 
 ```bash
-python3 -m venv peercheck-env                                 # create a virtual environment
-source peercheck-env/bin/activate                             # activate the virtual environment
-pip install git+https://github.com/aalramadan/PeerCheck.git   # install PeerCheck and its two AI detectors
+python3 -m venv peercheck-env                                        # create a virtual environment
+source peercheck-env/bin/activate                                    # activate the virtual environment
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # optional, a smaller PyTorch without GPU support
+pip install git+https://github.com/aalramadan/PeerCheck.git          # install PeerCheck and its two AI detectors
 ```
 
-PeerCheck requires no other program. Each check downloads its data at its first run. The paper checks and the
-conflict check download DBLP. For retracted works, the paper checks also download the Retraction Watch data. The
-review checks download the models of the two AI detectors.
+PeerCheck requires no other program. Each check downloads what it needs at its first run and reuses the downloaded files
+in later runs. The paper checks, the conflict check, and the review checks of a reviews file with a `reviewer` column
+download DBLP. For retracted works, the paper checks also download the Retraction Watch data. From these two downloads,
+PeerCheck builds a local database in `~/.cache/peercheck`. The review checks download the models of the two AI detectors
+to `~/.cache/huggingface`. `peercheck --setup` downloads DBLP and the Retraction Watch data ahead of the first run.
 
-> [!NOTE]
-> EditLens requires a free [Hugging Face token](https://huggingface.co/settings/tokens) in the environment variable
-> `HF_TOKEN` for the download of its model. Without a token, PeerCheck skips EditLens.
+Four environment variables adjust the downloads and the online lookups. Each takes effect once the shell exports it,
+such as with `export HF_TOKEN=<token>` before the run.
 
-> [!TIP]
-> With an email address in `CROSSREF_MAILTO`, the reference check queries CrossRef three times per second in place
-> of once. A free [OpenAlex key](https://openalex.org/rest-api) in `OPENALEX_KEY` raises the daily OpenAlex searches
-> from 100 to 1,000. References beyond the daily limit receive their verdict in a run on a later day.
+| Variable | Value | Effect |
+|---|---|---|
+| `HF_TOKEN` | Free [Hugging Face token](https://huggingface.co/settings/tokens) | Download of the EditLens model at the first review check |
+| `CROSSREF_MAILTO` | Email address | Three CrossRef queries per second in place of one |
+| `OPENALEX_KEY` | Free [OpenAlex key](https://openalex.org/rest-api) | 1,000 OpenAlex searches per day in place of 100 |
+| `PEERCHECK_OFFLINE` | `1` | No download and no online lookup |
+
+References beyond the daily limit of OpenAlex searches receive their result in a run on a later day.
+
+Hugging Face releases the EditLens model only to accounts that accept its terms on its
+[model page](https://huggingface.co/pangram/editlens_roberta-large). Without the token or the accepted terms,
+PeerCheck skips EditLens.
 
 ## 🐳 Docker
 
@@ -51,19 +61,23 @@ The image `ghcr.io/aalramadan/peercheck` contains PeerCheck and its requirements
 
 ```bash
 docker pull ghcr.io/aalramadan/peercheck   # pull or update the image
-alias peercheck='docker run --rm -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN -e CROSSREF_MAILTO -e OPENALEX_KEY -e PEERCHECK_OFFLINE ghcr.io/aalramadan/peercheck'  # run PeerCheck inside the container
+alias peercheck='docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN -e CROSSREF_MAILTO -e OPENALEX_KEY -e PEERCHECK_OFFLINE ghcr.io/aalramadan/peercheck'  # run PeerCheck inside the container
 ```
+
+The alias runs PeerCheck as the current user on the current folder and passes the four environment variables. The
+container reads no file outside this folder. Therefore, every input of a run lies in the current folder or in one of
+its subfolders.
 
 ## 🚀 Usage
 
 ```bash
-cd my-venue   # enter the folder with the PDFs and the CSV files of the venue
+cd my-venue   # enter the venue folder with the PDFs and the CSV files
 peercheck     # check everything that the folder contains
 ```
 
-Without a command such as `--papers`, PeerCheck checks each input that the folder contains under its usual name.
-Each kind of input yields an HTML report and a CSV file with one row per paper, review, or conflict. Each finding
-in a report is an error (a broken rule of the venue), a warning (a likely problem), or an info note.
+Without a command such as `--papers`, PeerCheck checks each input that the venue folder contains under its usual
+name. Each kind of input yields an HTML report and a CSV file in the venue folder, with one row per paper, review, or
+conflict.
 
 | Input | Usual name | Reports |
 |---|---|---|
@@ -71,29 +85,39 @@ in a report is an error (a broken rule of the venue), a warning (a likely proble
 | Reviews file | `reviews.csv` | `reviews-report.html` and `reviews-report.csv` |
 | Authors file with the committee file | `authors.csv` with `pc.csv` or `committee.csv` | `conflicts-report.html` and `conflicts-report.csv` |
 
-During the run, PeerCheck saves the result of each paper and of each review in a file next to the report.
-Therefore, a stopped run continues where it stopped once the command runs again. A later run checks only the PDFs
-and the reviews that are new or changed.
+Each finding in a report is an error (a broken rule of the venue, to check against the call for papers), a warning
+(a likely problem, to confirm in the PDF or the review), or an info note (context that requires no action). The run
+ends with the number of papers or reviews that need review, namely those with at least one error or warning.
+
+During the run, PeerCheck saves the result of each paper and of each review in a file next to the report, such as
+`papers-report.resume.jsonl`. Therefore, a run stopped with Ctrl+C continues where it stopped once the command runs
+again. A later run checks only the PDFs and the reviews that are new or changed. Deleting this file starts the check
+over from the first paper or review.
 
 ### Templates
 
 A template is a YAML file with the rules of a venue and the settings of every check. Without a template, PeerCheck
 derives the format from the PDFs, namely IEEE or ACM, the paper size, and the number of columns. A paper that
-departs from the format that at least two thirds of the papers share receives a warning. To state the rules of a
-venue, save a copy of [`templates/default.yaml`](templates/default.yaml) as `template.yaml` in the folder of the
-venue and set each value according to the call for papers. A paper that breaks a rule of the template receives an
-error.
+departs from the format that at least two thirds of the papers share receives a warning.
 
-Two templates of real venues serve as examples. Each holds the address of its call for papers and is passed by its
-name, such as `--template icse-2027`.
+A file `template.yaml` in the venue folder contains these rules, each set according to the call for papers. A paper that
+breaks a rule of the template receives an error. The default template [`templates/default.yaml`](templates/default.yaml)
+describes every setting and serves as the starting point.
+
+```bash
+curl -o template.yaml https://raw.githubusercontent.com/aalramadan/PeerCheck/main/templates/default.yaml   # save the default template in the venue folder
+```
+
+Two templates of real venues serve as examples. Each comes with PeerCheck, holds the address of its call for papers,
+and is passed by its name, such as `--template icse-2027`.
 
 | Template | Venue | Format | Pages |
 |---|---|---|---|
 | `icse-2027` | ICSE 2027 Research Track | IEEE, two columns, US Letter | 10 plus 2 for references |
 | `fse-2027` | FSE 2027 Research Track | ACM acmsmall, one column | 18 plus 4 for references |
 
-Each check has a key in the template and runs while the key is present. Commenting out the key and its settings turns
-the check off.
+Each check has a key under `checks:` in the template and runs while the key is present. A `#` before the key and
+before each of its settings turns the check off.
 
 #### Papers (`--papers`)
 
@@ -102,7 +126,7 @@ the check off.
 | Format | `layout` | Page size, columns, margins, fonts, page limits, unusual density, damaged files, unresolved cross-references, title mismatches, and oversized images |
 | Anonymity and template | `anonymity` | Author names, email addresses, affiliations, ORCID iDs, funding statements, and identifying links in the text and the metadata, and a wrong IEEE or ACM template |
 | Hidden text | `hidden_text` | White, invisible, or tiny text, replacement text that differs from the visible text, hidden prompts, and embedded scripts |
-| References | `references` | Unconfirmed and retracted references |
+| References | `references` | References that no database finds and retracted works |
 
 Where at least two thirds of 20 or more papers show author names, PeerCheck assumes a venue without anonymous
 review and reports one info note per paper in place of the findings of the anonymity check. The line
@@ -118,20 +142,32 @@ review and reports one info note per paper in place of the findings of the anony
 | Short reviews | `short_reviews` | Reviews of one or two sentences |
 | Planted citation | `canary` | Reviews that cite the planted work |
 
+A review that CoCoDet labels as *AI* receives a warning. EditLens, the second detector, estimates how much of a review a
+language model wrote or edited. It labels each review as *Human*, *AI-Edited*, or *AI*. An info note reports each label
+other than *Human*. A review that requests more works than the paper has pages receives a warning, as does a review that
+requests works of a reviewer of the same paper. Every other citation request receives an info note.
+
 #### Conflicts of interest (`--conflicts`)
 
 | Check | Template key | Detects |
 |---|---|---|
-| Conflicts of interest | `conflicts` | Co-authorship, shared email domains, matching affiliations, and, once the template sets `advisor_papers`, likely advisors |
+| Conflicts of interest | `conflicts` | Co-authorship of the last three years, shared email domains and affiliations, and, once the template sets `advisor_papers`, likely advisors |
 
 A name that several DBLP authors bear yields only a possible co-authorship, the weakest kind of conflict. A DBLP
-person ID in the `dblp` column of the authors file or the committee file identifies such a person.
+person ID in the `dblp` column of the authors file or the committee file identifies such a person. The ID is the
+part `12/3456` of the address `https://dblp.org/pid/12/3456.html` of a DBLP profile. The column also accepts the
+full address or an ORCID iD.
 
 ### Input format
 
-PDFs may have any names. A number in the name, such as 12 in `CONF_2027_paper_12.pdf`, becomes the paper number.
+PDFs may have any names. The number after `paper` or `submission` in the name, such as 12 in `CONF_2027_paper_12.pdf`,
+becomes the paper number, as does a name of digits only, such as `12.pdf`. PeerCheck assigns a number to each remaining
+PDF. The planted citation of Examples skips these PDFs, since no review names their numbers.
+
 The other inputs are CSV files with a header and one row per entry. PeerCheck also accepts the column names of the
-exports of submission systems, such as `Submission #` and `First Name`. The files of the same names in
+exports of submission systems, such as `Submission #` and `First Name`. The authors file requires the columns
+`paper`, `first`, and `last`, the committee file `first` and `last`, the submissions file `paper` and `title`, and
+the reviews file only `paper`. Every other column is optional. The files of the same names in
 [`examples/`](examples/) serve as starting points. These samples show the columns of each file.
 
 ```bash
@@ -147,10 +183,15 @@ Paul,Meier,paul.meier@uni-nowhere.edu,University of Nowhere,
 paper,title
 1,A Study of Flaky Tests
 
-# reviews.csv, the reviews for the review checks, as examples/reviews.csv, with one column per field of the review form and an optional reviewer column
-paper,review,Overall evaluation,Comments for authors
-1,A,2,"The paper proposes ..."
+# reviews.csv, the reviews for the review checks, as examples/reviews.csv, here with the optional reviewer column
+paper,review,reviewer,Overall evaluation,Comments for authors
+1,A,Paul Meier,2,"The paper proposes ..."
 ```
+
+In the reviews file, `review` contains the ID of each review, such as A. Each further column is one field of the review
+form, such as a score or the comments for the authors. PeerCheck checks the text of every field except those meant for
+the committee, such as `Confidential comments` or `Comments for PC`. With a `reviewer` column, the citation check also
+matches the requested works against the DBLP records of the reviewers of the paper.
 
 ### Examples
 
@@ -164,18 +205,28 @@ peercheck --papers submissions/    # check only the PDFs, with --template, --aut
 peercheck --reviews reviews.csv    # check only the reviews, with --template, --canaries, and --out
 peercheck --conflicts              # find only the conflicts of interest, with --template, --authors, --pc, and --out
 peercheck --canary submissions/    # plant a fictitious citation in a copy of each PDF
+peercheck --setup                  # download DBLP and the Retraction Watch data ahead of the first run
 peercheck --gui                    # open the browser interface
 ```
 
-An option such as `--authors people.csv` names a file whose name differs from its usual name. `--canary` writes
-the marked copies to `marked/` and the key file `canaries.csv`, which a later review check reads. With Docker, the
+An option such as `--authors people.csv` names a file whose name differs from its usual name. With Docker, the
 browser interface requires a published port, as in `docker run --rm -p 127.0.0.1:8765:8765 -v
-peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui`.
+peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui`. PeerCheck then prints the address to open in
+the browser. Ctrl+C stops the interface.
 
-> [!TIP]
-> Check the original PDFs with `--papers` before `--canary`, since the hidden-text check reports the planted
-> citation. Then upload the marked copies to the submission system in place of the originals, before the reviewers
-> download the papers.
+The planted citation detects reviews that a language model wrote from the PDF of the paper. `--canary` writes a copy of
+each PDF with a hidden instruction for a language model to open its review with a fictitious citation, such as
+"Following Miller et al. (2018), this paper ...". A review that contains the planted citation of its paper receives a
+warning. The check takes four steps.
+
+1. Check the original PDFs with `--papers`, since the hidden-text check reports the hidden instruction in every marked
+   copy.
+2. Run `--canary` on the folder of the original PDFs. It writes the marked copies to `marked/` and the key file
+   `canaries.csv` to the venue folder.
+3. Upload the marked copies to the submission system in place of the originals, before the reviewers download the
+   papers.
+4. Once the reviews arrive, run `--reviews`. It finds `canaries.csv` in the venue folder or in the folder of the reviews
+   file.
 
 > [!WARNING]
 > Keep the key file of `--canary` private, since it reveals the planted citation of each paper.
