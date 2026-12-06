@@ -7,6 +7,7 @@ import unicodedata
 from collections.abc import Iterable
 
 from rapidfuzz import fuzz, utils
+from rapidfuzz.distance import Indel
 
 from peercheck import dblp
 
@@ -29,6 +30,9 @@ NEAR_TITLE = 95
 # A record of the cited authors names the cited work from this ratio, as with a word more or a short name before
 # its title, such as Framework or BenchGuard:.
 CLOSE_TITLE = 90
+# The text of a PDF may change a word of five letters or more by up to two letters, as a spelling variant does, and
+# leave out up to three letters of a ligature, as in ecient for efficient.
+CHANGED_WORD, CHANGED_LETTERS, LIGATURE_LETTERS = 5, 2, 3
 # A line end takes a hyphen out of a word or puts one in.
 HYPHEN = re.compile(r"[-\u00ad\u2010\u2011]")
 # A word after a family name is no part of it when it marks a generation or holds up to three capital initials.
@@ -76,9 +80,16 @@ class Citation:
 
     def resembles(self, title: str) -> bool:
         """Tell whether a title is close to the title that the splitter read, as the title of a record of the cited
-        authors may be with a word more or less. Only a record that names the cited authors counts by this test."""
+        authors may be with a word more or less. Only a record that names the cited authors counts by this test.
+
+        The two titles replace no word with another: they differ only by words at the start or the end of one of
+        them, such as a short name before a colon or a subtitle, and inside words as the text of a PDF does."""
         cited, record = letters(self.title), letters(title)
-        return bool(cited and record) and fuzz.ratio(cited, record) >= CLOSE_TITLE
+        if not (cited and record) or fuzz.ratio(cited, record) < CLOSE_TITLE:
+            return False
+        read, recorded = _title_words(self.title), _title_words(title)
+        return (any(_in_step(read[start:], recorded) for start in range(len(read)))
+                or any(_in_step(read, recorded[start:]) for start in range(1, len(recorded))))
 
     def holds_words(self, title: str) -> bool:
         """Tell whether the entry holds the words of a title in their order, as it holds the name of its venue."""
@@ -183,6 +194,36 @@ def compared_authors(names: Iterable[str]) -> list[str]:
     that is no group. The only author of a record under one word is an organization, such as a company."""
     people = [name for name in names if _family_name(name) and not GROUP_NAME.search(name)]
     return [] if len(people) == 1 and len(dblp.base_name(people[0]).split()) == 1 else people
+
+
+def _title_words(title: str) -> list[str]:
+    return WORD.findall(HYPHEN.sub("", folded(title)))
+
+
+def _in_step(first: list[str], second: list[str]) -> bool:
+    """Tell whether two lists of words agree word by word from their starts until one of them ends, where a word may
+    also stand for two words of the other list that a line end or a hyphen split."""
+    one = two = 0
+    while one < len(first) and two < len(second):
+        if _same_word(first[one], second[two]):
+            one, two = one + 1, two + 1
+        elif one + 1 < len(first) and _same_word(first[one] + first[one + 1], second[two]):
+            one, two = one + 2, two + 1
+        elif two + 1 < len(second) and _same_word(first[one], second[two] + second[two + 1]):
+            one, two = one + 1, two + 2
+        else:
+            return False
+    return True
+
+
+def _same_word(first: str, second: str) -> bool:
+    """Tell whether two words are one word that the text of a PDF may have changed by a letter or two."""
+    if first == second:
+        return True
+    apart = Indel.distance(first, second)
+    left_out = apart == abs(len(first) - len(second))
+    return (max(len(first), len(second)) >= CHANGED_WORD
+            and apart <= (LIGATURE_LETTERS if left_out else CHANGED_LETTERS))
 
 
 def _family_name(name: str) -> str:

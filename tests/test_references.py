@@ -282,6 +282,34 @@ def test_dblp_record_of_the_cited_authors_under_a_title_with_a_word_more_confirm
     assert summary(findings).startswith("1 reference checked offline: 1 found")
 
 
+@pytest.mark.parametrize(("record", "title"), [
+    ("Learning to represent stable programs with graphs", "Learning to represent stable proofs with graphs"),
+    ("Learning to represent stable patches with graphs", "Learning to represent stable patches with trees"),
+    ("Stablebench: a database of real backports to enable controlled testing studies",
+     "Stablebench: a database of real faults to enable controlled testing studies"),
+    ("PatchBERT: a pretrained model for programming and natural languages",
+     "PatchBERT: a pretrained model for programming and formal languages"),
+    ("Backfix: a generic method for automatic software repair", "Backfix: a generic method for automatic hardware repair"),
+    ("Distributed representations of patches and phrases and their compositionality",
+     "Distributed representations of commits and phrases and their compositionality")])
+def test_dblp_record_of_the_cited_authors_under_a_title_with_a_replaced_word_does_not_confirm_a_reference(
+        tmp_path, cache, monkeypatch, record, title):
+    dblp(cache, (record, QUILL_REED))
+    findings = run(tmp_path, cache, monkeypatch, ENTRY.replace(TITLE, title), online=False)
+    assert by_check(findings, "references.not-found")[0].message.endswith(NOT_FOUND_IN_DBLP)
+
+
+@pytest.mark.parametrize(("identifier", "authors", "found"), [
+    (f"doi: {DOI.upper()}", QUILL_REED, 1), ("arXiv:2101.00001v2", QUILL_REED, 1), (f"doi: {DOI}", OTHERS, 0)])
+def test_dblp_record_of_the_cited_doi_and_authors_under_an_earlier_title_confirms_a_reference(
+        tmp_path, cache, monkeypatch, identifier, authors, found):
+    doi = "10.48550/arxiv.2101.00001" if identifier.startswith("arXiv") else DOI
+    dblp(cache, ("A made-up survey of porting techniques for patches", authors, doi))
+    entry = f"A. Quill and B. Reed, “A made-up survey of patch porting techniques,” 2021, {identifier}."
+    findings = run(tmp_path, cache, monkeypatch, entry, online=False)
+    assert summary(findings).startswith(f"1 reference checked offline: {found} found, {1 - found} not found")
+
+
 def test_dblp_record_of_other_authors_under_a_title_with_a_word_more_does_not_confirm_a_reference(tmp_path, cache,
                                                                                                  monkeypatch):
     dblp(cache, (f"{TITLE} in Rust", OTHERS))
@@ -1163,6 +1191,26 @@ def test_openalex_record_under_half_of_a_title_confirms_a_reference_with_one_wro
     findings = run(tmp_path, cache, monkeypatch, ENTRY.replace(TITLE, title))
     assert indexes.asked["OpenAlex"][:2] == [title, "A made-up title on"]
     assert not by_check(findings, "references.not-found")
+
+
+def test_answers_for_parts_of_titles_are_read_once_for_all_references():
+    class CountedAnswers(list):
+        reads = 0
+
+        def __iter__(self):
+            CountedAnswers.reads += 1
+            return super().__iter__()
+
+    class EmptyIndex:
+        def works(self, source, questions, progress=None):
+            return CountedAnswers([] for _question in questions)
+
+    refs = [references.Reference(number=number, title=f"A made-up study of topic {number} in eight words",
+                                 text=f"A. Quill. A made-up study of topic {number} in eight words. In Proc. ICSE, 2020.",
+                                 status="not_found", authors=("A. Quill",)) for number in range(20)]
+    answers = references._confirmed_by_title(refs, EmptyIndex(), "OpenAlex", references._is_reported, halves=True)
+    assert CountedAnswers.reads == 2
+    assert all(answer.status == "not_found" and answer.answered == ("OpenAlex",) for answer in answers)
 
 
 def test_title_of_five_to_seven_words_goes_to_openalex_also_as_its_first_and_its_last_four_words(tmp_path, cache,

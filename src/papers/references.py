@@ -356,15 +356,16 @@ def _in_dblp(ref: Reference, opened: Database, searched: dict[tuple, list[Record
     answer = dataclasses.replace(ref, answered=(*ref.answered, "DBLP"))
     words = _search_words(reference_match.folded(ref.title))
     web_page = _is_web_page(ref)
+    dois = set(_identifiers(ref))
     records: dict[Record, None] = {}
     for most, common in TITLE_SEARCHES[:1] if web_page else TITLE_SEARCHES:
         records.update(dict.fromkeys(_searched(opened, searched, words, most, common)))
-        if _compared(answer, cited, _bearing(cited, records), "DBLP").status == "verified":
+        if _compared(answer, cited, _bearing(cited, records, dois), "DBLP").status == "verified":
             break
-    if not web_page and not _bearing(cited, records):
+    if not web_page and not _bearing(cited, records, dois):
         records.update(dict.fromkeys(_searched(opened, searched, _search_words(cited.entry), ENTRY_WORDS,
                                                COMMON_ENTRY_WORD)))
-    return _compared(answer, cited, _bearing(cited, records), "DBLP")
+    return _compared(answer, cited, _bearing(cited, records, dois), "DBLP")
 
 
 def _search_words(text: str) -> frozenset[str]:
@@ -382,10 +383,17 @@ def _searched(opened: Database, searched: dict[tuple, list[Record]], words: froz
     return searched[key]
 
 
-def _bearing(cited: Citation, records) -> list[Candidate]:
-    """Return the DBLP records that bear the title of a reference, with the editors of a record without authors."""
-    return _under_title(cited, [Candidate(record.title, record.authors or record.editors, record.doi)
-                                for record in records])
+def _bearing(cited: Citation, records, dois: set[str]) -> list[Candidate]:
+    """Return the DBLP records that bear the title of a reference, with the editors of a record without authors.
+
+    A record of the cited authors under a DOI or the arXiv ID of the entry also bears a title that shares words with
+    it, as the record of a preprint does whose title changed from one version to the next."""
+    candidates = [Candidate(record.title, record.authors or record.editors, record.doi) for record in records]
+    under = _under_title(cited, candidates)
+    return under + [candidate for candidate in candidates if candidate.doi in dois and candidate not in under
+                    and reference_match.share_words(cited.title, candidate.title)
+                    and reference_match.compared_authors(candidate.authors)
+                    and cited.same_authors(candidate.authors, candidate.title)]
 
 
 def _under_title(cited: Citation, candidates: list[Candidate]) -> list[Candidate]:
@@ -532,10 +540,15 @@ def _online_lookups(settings: Settings, pending: list[Reference]) -> list[Refere
 
 def _confirmed_by_identifier(refs: list[Reference]) -> list[Reference]:
     """Compare each reference with the records of its DOIs and its arXiv ID in DataCite and Crossref."""
-    dois = [[open_indexes.ARXIV_DOI + open_indexes.ARXIV_VERSION.sub("", ref.arxiv_id).lower()] * bool(ref.arxiv_id)
-            + [doi.lower() for doi in ref.dois] for ref in refs]
+    dois = [_identifiers(ref) for ref in refs]
     works, failed, unread = _registry_records(sorted({doi for found in dois for doi in found}))
     return [_identified(ref, found, works, failed, unread) if found else ref for ref, found in zip(refs, dois)]
+
+
+def _identifiers(ref: Reference) -> list[str]:
+    """Return the DOIs of a reference in lower case, the DOI of its arXiv ID first."""
+    arxiv = [open_indexes.ARXIV_DOI + open_indexes.ARXIV_VERSION.sub("", ref.arxiv_id).lower()] * bool(ref.arxiv_id)
+    return arxiv + [doi.lower() for doi in ref.dois]
 
 
 def _registry_records(dois: list[str]) -> tuple[dict[str, tuple[open_indexes.Work, str]], dict[str, tuple[str, ...]],
@@ -656,8 +669,11 @@ def _confirmed_by_title(refs: list[Reference], lookups: IndexLookups, source: st
     parts = [(index, part) for index in again for part in _halves(refs[index].title)]
     found = _works(lookups, source, [_question(refs[index], part) for index, part in parts],
                    f"Looking up parts of titles in {source}")
+    by_reference: dict[int, list] = collections.defaultdict(list)
+    for (index, _part), works in zip(parts, found):
+        by_reference[index].append(works)
     for index in again:
-        answered = [works for (place, _part), works in zip(parts, found) if place == index]
+        answered = by_reference[index]
         answers[index] = (_asked(refs[index], source) if None in answered else
                           _index_answer(answers[index], [work for works in answered for work in works], source))
     return answers
@@ -667,7 +683,8 @@ def _works(lookups: IndexLookups, source: str, questions: list[Question], label:
     """Return the records of an index for each question, with a progress line on the titles that it gets."""
     if not questions:
         return []
-    progress = Progress(label, len({open_indexes.title_key(question.title) for question in questions}))
+    progress = Progress(label, len({open_indexes.question_key(open_indexes.as_asked(source, question))
+                                    for question in questions}))
     shown = 0
 
     def advance(done: int, _total: int) -> None:

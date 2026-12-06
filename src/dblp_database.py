@@ -12,6 +12,7 @@ import itertools
 import os
 import sqlite3
 import struct
+import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,16 +91,15 @@ def build(dump: Path, target: Path, dtd: Path | None = None,
           progress: Callable[[str], None] | None = None) -> None:
     """Build the database from the dblp dump into a file beside the target that replaces the target once complete.
 
-    progress, when given, gets a line on the share of the dump read and on each later step."""
+    Each build writes files of its own, so that two builds at once leave each other whole. progress, when given,
+    gets a line on the share of the dump read and on each later step."""
     dump, target = Path(dump), Path(target)
     dtd = Path(dtd) if dtd else dump.with_name("dblp.dtd")
     for needed in (dump, dtd):
         if not needed.is_file():
             raise FileNotFoundError(f"{needed} is missing. The DBLP database is built from the dump and its DTD.")
-    partial, staging = Path(f"{target}.partial"), Path(f"{target}.staging")
-    for leftover in (partial, staging):
-        leftover.unlink(missing_ok=True)
     target.parent.mkdir(parents=True, exist_ok=True)
+    partial, staging = _own_file(target, ".partial"), _own_file(target, ".staging")
     try:
         with contextlib.closing(sqlite3.connect(partial, isolation_level=None)) as connection:
             _fill(connection, dump, dtd, staging, progress or (lambda _line: None))
@@ -109,6 +109,13 @@ def build(dump: Path, target: Path, dtd: Path | None = None,
     finally:
         staging.unlink(missing_ok=True)
     partial.replace(target)
+
+
+def _own_file(target: Path, suffix: str) -> Path:
+    """Return a new empty file beside the target that no other build uses, named after the target."""
+    handle, name = tempfile.mkstemp(suffix, f"{target.name}.", target.parent)
+    os.close(handle)
+    return Path(name)
 
 
 def _fill(connection: sqlite3.Connection, dump: Path, dtd: Path, staging: Path, tell: Callable[[str], None]) -> None:
@@ -252,6 +259,44 @@ def title_words(title: str) -> str:
     return " ".join(reference_match.WORD.findall(title.lower() if plain else reference_match.folded(title)))
 
 
+class _Queries:
+    """A connection to the database whose queries raise DatabaseError where SQLite fails, as on a damaged page."""
+
+    def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
+        self._connection = connection
+        self._path = path
+
+    def execute(self, query: str, values: Iterable = ()) -> _Rows:
+        """Run a query and return its rows."""
+        with _read(self._path):
+            return _Rows(self._connection.execute(query, tuple(values)), self._path)
+
+    def close(self) -> None:
+        """Close the connection to the file."""
+        self._connection.close()
+
+
+class _Rows:
+    """The rows of a query, which SQLite reads from the file as they are taken."""
+
+    def __init__(self, cursor: sqlite3.Cursor, path: Path) -> None:
+        self._cursor = cursor
+        self._path = path
+
+    def fetchone(self) -> tuple | None:
+        """Return the next row, or None after the last one."""
+        with _read(self._path):
+            return self._cursor.fetchone()
+
+    def fetchall(self) -> list[tuple]:
+        """Return the rows that are left."""
+        with _read(self._path):
+            return self._cursor.fetchall()
+
+    def __iter__(self) -> Iterator[tuple]:
+        return iter(self.fetchall())
+
+
 class Database:
     """The DBLP database that build() wrote, opened read only; each thread opens its own."""
 
@@ -259,11 +304,12 @@ class Database:
         self.path = Path(path)
         problem = _problem(self.path)
         if not problem:
-            self.connection = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+            self.connection = _Queries(
+                sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro&immutable=1", uri=True), self.path)
             try:
                 self.meta = dict(self.connection.execute("select key, value from meta"))
                 return
-            except sqlite3.DatabaseError:
+            except DatabaseError:
                 self.connection.close()
                 problem = "is damaged"
         raise DatabaseError(f"The DBLP database {self.path} {problem}. {REBUILD}")
@@ -385,6 +431,15 @@ class Database:
             found = self.connection.execute(query.format(", ".join("?" * len(batch))), batch).fetchall()
             rows.extend(found if whole else [row[0] for row in found])
         return rows
+
+
+@contextlib.contextmanager
+def _read(path: Path) -> Iterator[None]:
+    """Turn a failure of SQLite on the database into a DatabaseError that names the fix."""
+    try:
+        yield
+    except sqlite3.Error as exc:
+        raise DatabaseError(f"The DBLP database {path} could not be read ({exc}). {REBUILD}") from exc
 
 
 def _problem(path: Path) -> str:
