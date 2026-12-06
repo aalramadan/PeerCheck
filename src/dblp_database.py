@@ -43,7 +43,7 @@ _TABLES = """
 create table meta(key text primary key, value text not null) without rowid;
 create table publications(id integer primary key, key text not null, title text not null, year integer,
     venue text not null, doi text not null, authors text not null);
-create virtual table titles using fts5(words, content='', detail=none, tokenize='ascii');
+create virtual table titles using fts5(words, content='', tokenize='ascii');
 create table names(id integer primary key, name text not null);
 create table persons(pid text primary key, target text not null, disambiguation integer not null,
     names text not null, affiliations text not null) without rowid;
@@ -51,7 +51,6 @@ create table staging.written(name integer not null, publication integer not null
 create table staging.keyed(key text not null, exact integer not null, pid text not null);
 """
 _INDEXES = """
-create unique index publication_keys on publications(key);
 create unique index name_texts on names(name);
 create table authorship(name integer not null, publication integer not null, primary key(name, publication))
     without rowid;
@@ -307,11 +306,6 @@ class Database:
         return [_record(row) for row in self.connection.execute(
             f"select {_RECORD_COLUMNS} from titles join publications p on p.id = titles.rowid "
             "where titles match ? order by rank limit ?", (query, limit))]
-
-    def publication(self, key: str) -> Record | None:
-        """Return the publication of a dblp key, such as conf/icse/Doe24, or None."""
-        row = self.connection.execute(f"select {_RECORD_COLUMNS} from publications where key = ?", (key,)).fetchone()
-        return _record(row) if row else None
 
     def publications(self, names: Iterable[str]) -> list[Record]:
         """Return the publications with an author under one of the dblp names, such as Wei Wang 0042, by key."""

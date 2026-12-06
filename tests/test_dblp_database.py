@@ -49,6 +49,12 @@ def built(folder: Path, dump: Path) -> Database:
     return Database(folder / "dblp.sqlite")
 
 
+def titled(database: Database, title: str) -> dblp_database.Record:
+    """Return the record of a title, found by its words."""
+    words = dblp_database.title_words(title).split()
+    return next(record for record in database.sharing_rare_words(words, 6, 1_000_000, 50) if record.title == title)
+
+
 def assert_same_index(database: Database, dump: Path, people) -> None:
     from_database, from_dump = database.index(people), dblp.build_index(dump, people)
     assert from_database.identities == from_dump.identities
@@ -58,19 +64,19 @@ def assert_same_index(database: Database, dump: Path, people) -> None:
 
 class TestBuild:
     def test_publication_keeps_title_year_venue_doi_and_authors(self, database):
-        record = database.publication("conf/icse/MullerO24")
-        assert (record.title, record.year, record.venue, record.doi, record.authors) == (
-            "Flaky Tests in Synthetic Projects", 2024, "ICSE", "10.1145/1111111.1111112",
+        record = titled(database, "Flaky Tests in Synthetic Projects")
+        assert (record.key, record.year, record.venue, record.doi, record.authors) == (
+            "conf/icse/MullerO24", 2024, "ICSE", "10.1145/1111111.1111112",
             ("Jürgen Müller", "Robin X. Okafor"))
 
     def test_editors_are_no_authors(self, database):
-        assert database.publication("conf/icse/2024").authors == ()
+        assert titled(database, "Proceedings of a Synthetic Conference").authors == ()
 
     def test_arxiv_link_gives_the_arxiv_doi(self, database):
-        assert database.publication("journals/corr/abs-2401-01234").doi == "10.48550/arxiv.2401.01234"
+        assert titled(database, "Mining Synthetic Repositories").doi == "10.48550/arxiv.2401.01234"
 
-    def test_unknown_key_gives_none(self, database):
-        assert database.publication("conf/none/Nobody99") is None
+    def test_words_of_no_title_find_nothing(self, database):
+        assert database.sharing_rare_words(["unheard", "nowhere"], 6, 1_000_000, 50) == []
 
     def test_dump_date_is_the_date_of_the_newest_record(self, database):
         assert database.dump_date.isoformat() == "2026-01-10"
@@ -85,7 +91,7 @@ class TestBuild:
         dump.write_bytes(gzip.compress(DUMP.read_bytes()))
         dblp_database.build(dump, tmp_path / "dblp.sqlite", dtd=FIXTURES / "dblp.dtd")
         with Database(tmp_path / "dblp.sqlite") as opened:
-            assert opened.publication("journals/tse/PerezM20").authors == ("Ana Pérez 0001", "Jürgen Müller")
+            assert titled(opened, "An Old Study of Build Logs").authors == ("Ana Pérez 0001", "Jürgen Müller")
 
     def test_progress_tells_the_share_read_and_each_later_step(self, tmp_path):
         lines = []
@@ -156,7 +162,7 @@ class TestOpen:
         folder.chmod(0o555)
         try:
             with Database(folder / "dblp.sqlite") as first, Database(folder / "dblp.sqlite") as second:
-                assert first.publication("conf/msr/Other25") == second.publication("conf/msr/Other25")
+                assert first.publications(["Unrelated Person"]) == second.publications(["Unrelated Person"])
             assert sorted(path.name for path in folder.iterdir()) == ["dblp.sqlite"]
         finally:
             folder.chmod(0o755)
@@ -195,6 +201,15 @@ class TestTitles:
                                     '<title>Na&iuml;ve Caf&eacute; Schedulers.</title><year>2021</year></article>')
         with built(tmp_path, dump) as opened:
             assert [r.key for r in opened.sharing_rare_words(["naive", "cafe"], 6, 1_000_000, 50)] == ["journals/x/Q1"]
+
+    def test_title_that_holds_more_rare_words_comes_first(self, tmp_path):
+        titles = [f"Filler Title {n}" for n in range(20)] + [
+            "Quellar Zentrix", "Zentrix Morvane", "Quellar Zentrix Morvane: A Long Study of Scheduling in Toy Settings"]
+        records = "".join(f'<article key="journals/x/R{n}"><author>Mia Quell</author><title>{title}</title></article>'
+                          for n, title in enumerate(titles))
+        with built(tmp_path, write_dump(tmp_path, records)) as opened:
+            found = opened.sharing_rare_words(["quellar", "zentrix", "morvane"], 6, 1_000_000, 1)
+            assert [record.key for record in found] == ["journals/x/R22"]
 
 
 class TestPersons:
