@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import gzip
 import os
 import shutil
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -51,6 +53,11 @@ RENEW = "peercheck --setup --refresh"
 SETUP_LOCK = "setup.lock"
 # The status of an answer to a range that starts past the end of the file.
 RANGE_PAST_END = 416
+# The space that the database and the dump take, the errors of a disk without that space, and the result code of
+# SQLite for a full disk.
+DATABASE_BYTES, DUMP_BYTES = 3_500_000_000, 1_100_000_000
+NO_SPACE = frozenset({errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)})
+SQLITE_FULL = 13
 
 
 def database_path(cache: Path) -> Path:
@@ -80,7 +87,12 @@ def install_tools(cache: Path | None = None, retraction_csv: Path | None = None,
         if refresh or not csv_file.is_file():
             if retraction_csv:
                 partial = _partial(csv_file)
-                shutil.copyfile(retraction_csv, partial)
+                try:
+                    shutil.copyfile(retraction_csv, partial)
+                except OSError as exc:
+                    if exc.errno in NO_SPACE:
+                        raise tools.ToolError(_no_space(cache)) from exc
+                    raise
                 partial.replace(csv_file)
             else:
                 _refuse_download("the Retraction Watch data")
@@ -122,6 +134,13 @@ def _built_database(cache: Path, refresh: bool) -> Path:
         dump.unlink(missing_ok=True)
         raise tools.ToolError(f"the DBLP dump was damaged ({exc}), so PeerCheck deleted it; run peercheck --setup "
                               "again to download it anew") from exc
+    except (OSError, sqlite3.Error) as exc:
+        if _is_full(exc, target.parent):
+            raise tools.ToolError(_no_space(target.parent)) from exc
+        if isinstance(exc, OSError):
+            raise
+        raise tools.ToolError(f"the DBLP database could not be built in {target.parent} ({exc}); run peercheck "
+                              "--setup again") from exc
     return target
 
 
@@ -169,6 +188,20 @@ def _setup_turn(cache: Path) -> Iterator[None]:
         yield
 
 
+def _is_full(error: OSError | sqlite3.Error, folder: Path) -> bool:
+    """Tell whether a build failed for lack of space, by its error or, where SQLite failed to write, by the free space
+    that the folder has left."""
+    if isinstance(error, OSError):
+        return error.errno in NO_SPACE
+    return getattr(error, "sqlite_errorcode", None) == SQLITE_FULL or shutil.disk_usage(folder).free < DATABASE_BYTES
+
+
+def _no_space(folder: Path) -> str:
+    return (f"the disk that holds {folder} is full; the DBLP database needs about {DATABASE_BYTES / 1e9:.1f} GB of "
+            f"free space there and its dump about {DUMP_BYTES / 1e9:.1f} GB, so free that space and run peercheck "
+            "--setup again")
+
+
 def _refuse_download(what: str) -> None:
     if tools.offline():
         raise tools.ToolError(f"{what} is not downloaded, and {tools.OFFLINE} keeps PeerCheck from downloads")
@@ -203,7 +236,9 @@ def _fetch(url: str, target: Path, attempts: int = DOWNLOAD_ATTEMPTS) -> None:
             if exc.code == RANGE_PAST_END:
                 partial.unlink(missing_ok=True)
             continue
-        except OSError:
+        except OSError as exc:
+            if exc.errno in NO_SPACE:
+                raise tools.ToolError(_no_space(target.parent)) from exc
             continue
         if expected is None or partial.stat().st_size >= expected:
             validator_file.unlink(missing_ok=True)

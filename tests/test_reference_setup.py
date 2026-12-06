@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import gzip
 import os
 import re
@@ -11,6 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -204,6 +206,46 @@ def test_note_on_old_data_passes_over_files_that_are_missing(tmp_path):
     assert reference_setup.age_note(tmp_path / "dblp.sqlite", tmp_path / "retraction_watch.csv") == ""
 
 
+def _full_disk(*_args, **_kwargs):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def _full_database(*_args, **_kwargs):
+    error = sqlite3.OperationalError("database or disk is full")
+    error.sqlite_errorcode = reference_setup.SQLITE_FULL
+    raise error
+
+
+SPACE_NEEDED = "the DBLP database needs about 3.5 GB of free space there and its dump about 1.1 GB"
+
+
+def test_build_that_fills_the_disk_names_the_folder_and_the_space_needed(tmp_path, monkeypatch):
+    with_dump(tmp_path)
+    monkeypatch.setattr(reference_setup, "build_database", _full_database)
+    with pytest.raises(tools.ToolError, match=f"the disk that holds {tmp_path / 'dblp'} is full; {SPACE_NEEDED}"):
+        reference_setup.dblp_database(tmp_path)
+
+
+def test_build_that_sqlite_fails_names_the_folder_and_the_failure(tmp_path, monkeypatch):
+    with_dump(tmp_path)
+
+    def damaged(*_args, **_kwargs):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(reference_setup, "build_database", damaged)
+    monkeypatch.setattr(reference_setup.shutil, "disk_usage", lambda folder: SimpleNamespace(free=10**12))
+    with pytest.raises(tools.ToolError, match=(f"the DBLP database could not be built in {tmp_path / 'dblp'} "
+                                               r"\(database disk image is malformed\)")):
+        reference_setup.dblp_database(tmp_path)
+
+
+def test_copy_of_the_retraction_data_that_fills_the_disk_names_the_space_needed(tmp_path, monkeypatch):
+    with_dump(tmp_path)
+    monkeypatch.setattr(reference_setup.shutil, "copyfile", _full_disk)
+    with pytest.raises(tools.ToolError, match=f"the disk that holds {tmp_path} is full; {SPACE_NEEDED}"):
+        reference_setup.install_tools(tmp_path, retraction_csv=CSV)
+
+
 class _Dropping(BaseHTTPRequestHandler):
     """Serve a payload under an ETag, cutting the first answer in half as a dropped connection does, and honor byte
     ranges as a server does: the whole payload for a range under another ETag, and a refusal for a range past its
@@ -323,6 +365,14 @@ def test_fetch_without_a_lock_of_the_setup_writes_its_part_into_a_file_of_its_ow
     with pytest.raises(tools.ToolError, match="run the setup again"):
         _fetched(handler, tmp_path / "dblp.xml.gz", attempts=1)
     assert (tmp_path / f"dblp.xml.gz.{os.getpid()}.partial").is_file()
+
+
+def test_download_that_fills_the_disk_stops_at_once_and_names_the_space_needed(tmp_path, monkeypatch):
+    monkeypatch.setattr(reference_setup, "_copy", _full_disk)
+    handler = type("Handler", (_Dropping,), {"answers": [], "validators": []})
+    with pytest.raises(tools.ToolError, match=f"the disk that holds {tmp_path} is full; {SPACE_NEEDED}"):
+        _fetched(handler, tmp_path / "dblp.xml.gz")
+    assert len(handler.answers) == 1
 
 
 @pytest.mark.parametrize("name", ["dblp.xml.gz", "dblp.dtd", "retraction_watch.csv"])
