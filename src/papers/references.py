@@ -692,7 +692,8 @@ def _record_kind(cited: Citation, work: open_indexes.Work) -> str:
     preprint may change its title from one version to the next. A record of a whole publication or without an
     author to compare stands under the title only when it bears nearly the whole title, since an entry holds the
     name of its journal as a field and many works share the part of a title before its colon. A record of the
-    cited authors, of the volume, or of the journal is no other work."""
+    cited authors, of the volume, or of the journal is no other work, and neither is a record without an author
+    under another form of the title, such as the full title of a standard."""
     named = bool(reference_match.compared_authors(work.authors))
     same = named and cited.same_authors(work.authors, work.title)
     whole = work.container or not named
@@ -701,7 +702,8 @@ def _record_kind(cited: Citation, work: open_indexes.Work) -> str:
         return CITED_WORK
     if under:
         return OTHER_AUTHORS if named else NO_AUTHOR
-    return NOTHING if same or work.container or cited.holds_words(work.title) else OTHER_WORK
+    other_form = not named and reference_match.is_other_form(cited.title, work.title)
+    return NOTHING if same or work.container or other_form or cited.holds_words(work.title) else OTHER_WORK
 
 
 def _confirmed_by_title(refs: list[Reference], lookups: IndexLookups, source: str, wanted,
@@ -840,8 +842,7 @@ def _has_other_work(ref: Reference) -> bool:
     if not ref.other_title:
         return False
     if ref.status == "verified":
-        # A source holds the cited title, and the identifier may name another form of it, such as a standard.
-        return not reference_match.is_other_form(ref.title, ref.other_title)
+        return True
     if _is_article(ref):
         return bool(ref.failed) or ref.status == "mismatch"
     return not reference_match.share_words(ref.title, ref.other_title)

@@ -1022,6 +1022,14 @@ def test_doi_record_under_another_form_of_a_title_that_a_source_holds_is_no_othe
     assert not by_check(findings, "references.not-found")
 
 
+def test_doi_of_a_work_of_other_authors_under_a_twin_title_is_reported(tmp_path, cache, monkeypatch, indexes):
+    cited = "An empirical study of flaky tests in Python"
+    indexes.crossref_dois[DOI] = Work("An empirical study of flaky tests in JavaScript", ("Petra Zeller",))
+    indexes.titles["CrossRef"][cited] = [Work(cited, ("Ada Quill",))]
+    findings = run(tmp_path, cache, monkeypatch, f"A. Quill. {cited}. 2021. https://doi.org/{DOI}.")
+    assert len(by_check(findings, "references.identifier-mismatch")) == 1
+
+
 @pytest.mark.parametrize(("entry", "title"), [
     (TECH_REPORT, TITLE), (f"A. Quill, “{TITLE},” Zenodo, 2021, doi: {DOI}.", TITLE),
     (f"A. Quill, “Deep patch search,” Meadow Press, 2021, doi: {DOI}.", "Deep patch search")])
