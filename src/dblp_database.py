@@ -252,6 +252,44 @@ def title_words(title: str) -> str:
     return " ".join(reference_match.WORD.findall(title.lower() if plain else reference_match.folded(title)))
 
 
+class _Queries:
+    """A connection to the database whose queries raise DatabaseError where SQLite fails, as on a damaged page."""
+
+    def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
+        self._connection = connection
+        self._path = path
+
+    def execute(self, query: str, values: Iterable = ()) -> _Rows:
+        """Run a query and return its rows."""
+        with _read(self._path):
+            return _Rows(self._connection.execute(query, tuple(values)), self._path)
+
+    def close(self) -> None:
+        """Close the connection to the file."""
+        self._connection.close()
+
+
+class _Rows:
+    """The rows of a query, which SQLite reads from the file as they are taken."""
+
+    def __init__(self, cursor: sqlite3.Cursor, path: Path) -> None:
+        self._cursor = cursor
+        self._path = path
+
+    def fetchone(self) -> tuple | None:
+        """Return the next row, or None after the last one."""
+        with _read(self._path):
+            return self._cursor.fetchone()
+
+    def fetchall(self) -> list[tuple]:
+        """Return the rows that are left."""
+        with _read(self._path):
+            return self._cursor.fetchall()
+
+    def __iter__(self) -> Iterator[tuple]:
+        return iter(self.fetchall())
+
+
 class Database:
     """The DBLP database that build() wrote, opened read only; each thread opens its own."""
 
@@ -259,11 +297,12 @@ class Database:
         self.path = Path(path)
         problem = _problem(self.path)
         if not problem:
-            self.connection = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+            self.connection = _Queries(
+                sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro&immutable=1", uri=True), self.path)
             try:
                 self.meta = dict(self.connection.execute("select key, value from meta"))
                 return
-            except sqlite3.DatabaseError:
+            except DatabaseError:
                 self.connection.close()
                 problem = "is damaged"
         raise DatabaseError(f"The DBLP database {self.path} {problem}. {REBUILD}")
@@ -385,6 +424,15 @@ class Database:
             found = self.connection.execute(query.format(", ".join("?" * len(batch))), batch).fetchall()
             rows.extend(found if whole else [row[0] for row in found])
         return rows
+
+
+@contextlib.contextmanager
+def _read(path: Path) -> Iterator[None]:
+    """Turn a failure of SQLite on the database into a DatabaseError that names the fix."""
+    try:
+        yield
+    except sqlite3.Error as exc:
+        raise DatabaseError(f"The DBLP database {path} could not be read ({exc}). {REBUILD}") from exc
 
 
 def _problem(path: Path) -> str:

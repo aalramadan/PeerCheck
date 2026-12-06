@@ -190,6 +190,24 @@ class TestOpen:
             folder.chmod(0o755)
 
 
+    @pytest.mark.parametrize("query", [
+        lambda opened: opened.sharing_rare_words(["flaky", "synthetic"], 6, 1_000_000, 50),
+        lambda opened: opened.publications(["Kim Doe"]), lambda opened: opened.index(PEOPLE)])
+    def test_query_that_meets_a_damaged_page_names_the_fix(self, database, tmp_path, query):
+        damaged = tmp_path / "dblp.sqlite"
+        shutil.copy(database.path, damaged)
+        with sqlite3.connect(damaged) as connection:
+            page_size = connection.execute("pragma page_size").fetchone()[0]
+            pages = [page for (page,) in connection.execute(
+                "select rootpage from sqlite_master where name in ('publications', 'titles_data', 'names')")]
+        with open(damaged, "r+b") as handle:
+            for page in pages:
+                handle.seek((page - 1) * page_size)
+                handle.write(b"\xff" * page_size)
+        with Database(damaged) as opened, pytest.raises(DatabaseError, match="Run peercheck --setup --refresh"):
+            query(opened)
+
+
 class TestTitles:
     def test_two_rare_words_find_the_title(self, database):
         found = database.sharing_rare_words(["flaky", "synthetic", "projects"], 6, 1_000_000, 50)
