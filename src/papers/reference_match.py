@@ -7,15 +7,24 @@ import unicodedata
 from collections.abc import Iterable
 
 from rapidfuzz import fuzz, utils
-from rapidfuzz.distance import Indel
+from rapidfuzz.distance import Indel, Levenshtein
 
 from peercheck import dblp
 
 WORD = re.compile(r"[a-z0-9]+")
 NAME_WORD = re.compile(r"[^\W\d_]+")
 ET_AL = re.compile(r"\bet\s+al\b")
-# A name that ends in one of these words names a group, which stands in an entry or a record for its members.
-GROUP_NAME = re.compile(r"\b(?:collaboration|consortium|team|group|project)\W*$", re.IGNORECASE)
+# A name with one of these words names a body, such as a group, a lab, or a company, which stands in an entry or a
+# record for its members.
+BODY_NAME = re.compile(
+    r"\b(?:collaboration|consortium|team|group|project|authors|research|robotics|labs?|laboratory|institute|"
+    r"university|foundation|inc|corp|corporation|company|communication|anthropic|openai|google|deepmind|microsoft|"
+    r"nvidia|deepseek|qwen|alibaba|bytedance|tencent|baidu|huawei|xiaomi)\b|(?-i:\bAI\b)", re.IGNORECASE)
+# A cited name of one word in capitals, such as MIT, or with a capital inside, such as MadeupTeam, names a body. A
+# capital after a particle, as in McDonald or LeCun, stays a part of a family name.
+BODY_WORD = re.compile(r"[A-Z]{2,}|(?!(?:Mc|Mac|De|Di|Da|Du|La|Le|Van|Von)[A-Z])[A-Z][a-z]+[A-Z]\w*")
+# An entry may give the affiliation of an author in parentheses after the name.
+AFFILIATION = re.compile(r"\s*\([^()]*\)")
 # Letters that Unicode does not split into a plain letter and an accent.
 PLAIN_LETTERS = str.maketrans({"ł": "l", "ø": "o", "đ": "d", "ð": "d", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i"})
 # German and Nordic names write ä, ö, ü, and å also as ae, oe, ue, and aa.
@@ -38,6 +47,8 @@ HYPHEN = re.compile(r"[-\u00ad\u2010\u2011]")
 # A word after a family name is no part of it when it marks a generation or holds up to three capital initials.
 GENERATIONS = frozenset({"jr", "sr", "ii", "iii", "iv"})
 MOST_INITIALS = 3
+# A family name one letter off beside the same given name is a spelling of it, unless the shorter one has fewer letters.
+SPELLED_LETTERS = 3
 # Two titles of one work share this part of the words of four letters or more of the title that has fewer of them.
 LONG_WORD, SHARED_WORDS = 4, 0.5
 
@@ -49,15 +60,18 @@ class Citation:
     def __init__(self, text: str, title: str, authors: Iterable[str]):
         self.entry = folded(text)
         self.title = title
-        names = list(authors)
-        people = [name for name in names if not GROUP_NAME.search(name)]
+        names = [AFFILIATION.sub("", name).strip() for name in authors]
+        people = [name for name in names if not (BODY_NAME.search(name) or BODY_WORD.fullmatch(name))]
         self.cites_group = len(people) < len(names)
-        # The first letters of the other words of each cited name, by its family name.
+        # The first letters of the other words of each cited name, and those words in full, by its family name.
         self._initials: dict[str, set[str]] = {}
+        self._given_names: dict[str, set[str]] = {}
         for name in people:
             for family in family_names([name]):
-                others = (word for word in _words(name) if word != family)
+                others = [word for word in _words(name) if word != family]
                 self._initials.setdefault(_name_key(family), set()).update(word[0] for word in others)
+                self._given_names.setdefault(_name_key(family), set()).update(
+                    _name_keys(word for word in others if len(word) > 1))
         self.families = set(self._initials)
         self._given = _name_keys(word for name in people for word in _words(name)) - self.families
         self._places = [index for index, letter in enumerate(self.entry) if letter.isalnum()]
@@ -102,9 +116,12 @@ class Citation:
 
         The record does when it names at least half of the cited authors, only cited authors, as a record with a
         cut author list does, or the first author of an entry that goes on with et al. A record without an author
-        to compare counts as the same, and so does every record for an entry that names a group and no person."""
+        to compare counts as the same, and so does every record for an entry that names a body and no person or no
+        author at all."""
         names = compared_authors(authors)
         if not names or (self.cites_group and not self.families):
+            return True
+        if not self.families and not any(len(word) > 1 for word in NAME_WORD.findall(self._author_part(title))):
             return True
         named = self._named(names, title)
         cited = sum(1 for family in self.families if any(self._is_author(family, name) for name in names))
@@ -126,11 +143,16 @@ class Citation:
 
         The two bear the same family name. Otherwise the record bears the cited family name as another word, as a
         name with the family name first or with two family names does, and a cited initial opens one more word of
-        that name, unless the entry gives no initial."""
-        if family == _name_key(_family_name(name)):
+        that name, unless the entry gives no initial. A family name one letter off is a spelling of the cited one
+        where the record bears each given name that the entry spells out."""
+        recorded = _name_key(_family_name(name))
+        if family == recorded:
             return True
-        words, initials = _name_keys(_words(name)), self._initials[family]
-        return family in words and (not initials or any(word[0] in initials for word in words - {family}))
+        words, initials, given = _name_keys(_words(name)), self._initials[family], self._given_names[family]
+        if family in words:
+            return not initials or any(word[0] in initials for word in words - {family})
+        return (bool(given) and given <= words and min(len(family), len(recorded)) >= SPELLED_LETTERS
+                and Levenshtein.distance(family, recorded) == 1)
 
     def _author_part(self, title: str) -> str:
         """Return the entry before the title of a record, or before the title that the splitter read."""
@@ -191,8 +213,8 @@ def family_names(names: Iterable[str]) -> set[str]:
 
 def compared_authors(names: Iterable[str]) -> list[str]:
     """Return the authors of a record that a reference can name: each one with a family name in Latin letters
-    that is no group. The only author of a record under one word is an organization, such as a company."""
-    people = [name for name in names if _family_name(name) and not GROUP_NAME.search(name)]
+    that is no body. The only author of a record under one word is an organization, such as a company."""
+    people = [name for name in names if _family_name(name) and not BODY_NAME.search(name)]
     return [] if len(people) == 1 and len(dblp.base_name(people[0]).split()) == 1 else people
 
 

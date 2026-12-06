@@ -16,7 +16,7 @@ import pytest
 from peercheck import profile as profile_module
 from peercheck import tools
 from peercheck.dblp_database import build
-from peercheck.findings import Severity
+from peercheck.findings import Severity, failed_checks
 from peercheck.models import Paper
 from peercheck.papers import open_indexes, reference_entry, reference_list, reference_setup, references
 from peercheck.papers.open_indexes import Work
@@ -44,6 +44,7 @@ WEB_PAGE = ("Made-up Kernel Organization, “The made-up kernel documentation,�
             "http://www.example.org/doc")
 RETRACTED_DOI = "10.1109/ASWEC.2008.4483193"
 NOT_FOUND_IN_DBLP = "was not found in DBLP"
+NOT_FOUND_ANYWHERE = "was not found in DBLP, CrossRef, DataCite, OpenAlex"
 
 
 class FakeIndexes:
@@ -171,18 +172,88 @@ def cited(text: str = ENTRY, title: str | None = None, authors: tuple[str, ...] 
     return references._reference(1, text, fields)
 
 
-def test_references_that_dblp_lacks_are_reported_as_not_found(tmp_path, cache, monkeypatch):
+def test_references_that_no_source_holds_are_reported_as_not_found(tmp_path, cache, monkeypatch):
+    second = "A second made-up title on the review of fixes"
+    dblp(cache, (TITLE, QUILL_REED))
+    findings = run(tmp_path, cache, monkeypatch, ENTRY, ENTRY.replace(TITLE, second))
+    [missing] = by_check(findings, "references.not-found")
+    assert missing.severity is Severity.WARNING
+    assert missing.message == f'Reference [2] "{second}" {NOT_FOUND_ANYWHERE}'
+
+
+def test_reference_that_dblp_lacks_while_the_online_lookups_are_off_gets_a_note_and_no_warning(tmp_path, cache,
+                                                                                                monkeypatch):
     second = "A second made-up title on the review of fixes"
     dblp(cache, (TITLE, QUILL_REED))
     findings = run(tmp_path, cache, monkeypatch, ENTRY, ENTRY.replace(TITLE, second), online=False)
-    [missing] = by_check(findings, "references.not-found")
-    assert missing.severity is Severity.WARNING
-    assert missing.message == f'Reference [2] "{second}" {NOT_FOUND_IN_DBLP}'
+    assert not by_check(findings, "references.not-found")
+    [note] = by_check(findings, "references.unconfirmed")
+    assert note.severity is Severity.INFO
+    assert note.message == "The local DBLP copy does not hold reference [2], and the online sources were not asked about it."
+    assert note.evidence == f"[2] {second}"
+
+
+def test_title_that_dblp_holds_under_other_authors_while_the_online_lookups_are_off_gets_a_note_and_no_warning(
+        tmp_path, cache, monkeypatch):
+    dblp(cache, (TITLE, OTHERS))
+    findings = run(tmp_path, cache, monkeypatch, ENTRY, online=False)
+    assert not by_check(findings, "references.author-mismatch")
+    [note] = by_check(findings, "references.unconfirmed")
+    assert note.severity is Severity.INFO
+    assert note.message == ("The local DBLP copy holds the title of reference [1] under other authors, and the online "
+                            "sources were not asked about it.")
+    assert note.evidence == f"[1] {TITLE} (DBLP: Petra Zeller, Hana Novak)"
+
+
+def test_offline_switch_turns_what_dblp_alone_does_not_confirm_into_notes(tmp_path, cache, monkeypatch, indexes):
+    monkeypatch.setenv(tools.OFFLINE, "1")
+    second = "A second made-up title on the review of fixes"
+    dblp(cache, (TITLE, OTHERS))
+    findings = run(tmp_path, cache, monkeypatch, ENTRY, ENTRY.replace(TITLE, second))
+    assert indexes.nothing_asked()
+    assert [(finding.check, finding.message.split(",")[0]) for finding in findings[:-1]] == [
+        ("references.unconfirmed", "The local DBLP copy does not hold reference [2]"),
+        ("references.unconfirmed", "The local DBLP copy holds the title of reference [1] under other authors")]
+
+
+def test_reference_without_an_identifier_gets_a_note_and_no_warning_while_the_title_lookups_are_off(
+        tmp_path, cache, monkeypatch, indexes):
+    findings = run(tmp_path, cache, monkeypatch, ENTRY, online_titles=False)
+    assert not by_check(findings, "references.not-found")
+    assert by_check(findings, "references.unconfirmed")[0].message.startswith(
+        "The local DBLP copy does not hold reference [1]")
+
+
+def test_summary_counts_the_references_that_dblp_alone_does_not_confirm(tmp_path, cache, monkeypatch):
+    second, third = "A second made-up title on the review of fixes", "A third made-up title on flaky builds"
+    dblp(cache, (TITLE, QUILL_REED), (third, OTHERS))
+    findings = run(tmp_path, cache, monkeypatch, ENTRY, ENTRY.replace(TITLE, second), ENTRY.replace(TITLE, third),
+                   WEB_PAGE, online=False)
+    assert summary(findings) == ("4 references checked offline: 1 found, 2 not confirmed by DBLP alone, 0 not found, "
+                                 "0 with other authors or identifiers, 1 not looked up")
+
+
+@pytest.mark.parametrize(("options", "note"), [
+    ({"online": False}, ("The online lookups of the reference check are off. The check therefore compares each "
+                         "reference with the local DBLP copy alone, leaves the DOIs, the arXiv IDs, and the works that "
+                         "DBLP does not index unchecked, and gives a note in place of a warning for each reference "
+                         "that this copy does not confirm.")),
+    ({"online_titles": False}, ("The online title lookups of the reference check are off. The check therefore asks "
+                                "the online sources only about DOIs and arXiv IDs and gives a note in place of a "
+                                "warning for each reference without them that the local DBLP copy does not confirm.")),
+    ({}, "")])
+def test_note_of_the_run_says_what_the_lookups_that_are_off_leave_unchecked(options, note):
+    assert references.offline_note(options) == note
+
+
+def test_batch_with_the_online_lookups_off_prints_the_note_of_the_run_once(tmp_path, cache, monkeypatch, capsys):
+    batch(tmp_path, cache, monkeypatch, (ENTRY,), (ENTRY,), online=False)
+    assert capsys.readouterr().err.splitlines().count(references.offline_note({"online": False})) == 1
 
 
 def test_real_title_with_false_authors_is_reported_as_an_author_mismatch(tmp_path, cache, monkeypatch):
     dblp(cache, (TITLE, OTHERS))
-    findings = run(tmp_path, cache, monkeypatch, ENTRY, online=False)
+    findings = run(tmp_path, cache, monkeypatch, ENTRY)
     [mismatch] = by_check(findings, "references.author-mismatch")
     assert mismatch.message == f'Reference [1] "{TITLE}" matches a title in DBLP whose authors differ: Petra Zeller, Hana Novak'
     assert mismatch.evidence == ENTRY
@@ -191,16 +262,16 @@ def test_real_title_with_false_authors_is_reported_as_an_author_mismatch(tmp_pat
 
 def test_evidence_holds_at_most_200_characters_of_the_reference_text(tmp_path, cache, monkeypatch):
     long = ENTRY.replace("A. Quill and B. Reed", ", ".join(f"A. Quill{number}" for number in range(30)) + ", and B. Reed")
-    [missing] = by_check(run(tmp_path, cache, monkeypatch, long, online=False), "references.not-found")
+    [missing] = by_check(run(tmp_path, cache, monkeypatch, long), "references.not-found")
     assert len(missing.evidence) <= 200 and missing.evidence.endswith("...")
 
 
 def test_summary_counts_the_references_of_the_run(tmp_path, cache, monkeypatch):
     dblp(cache, (TITLE, QUILL_REED))
-    findings = run(tmp_path, cache, monkeypatch, ENTRY, BOOK, WEB_PAGE, online=False)
+    findings = run(tmp_path, cache, monkeypatch, ENTRY, BOOK, WEB_PAGE)
     assert by_check(findings, "references.summary")[0].severity is Severity.INFO
-    assert summary(findings) == ("3 references checked offline: 1 found, 1 not found, 0 with other authors or "
-                                 "identifiers, 1 not looked up")
+    assert summary(findings) == ("3 references checked with online title lookups: 1 found, 1 not found, 0 with other "
+                                 "authors or identifiers, 1 not looked up")
 
 
 def test_dblp_record_whose_title_and_authors_stand_in_a_reference_confirms_it(tmp_path, cache, monkeypatch):
@@ -263,7 +334,7 @@ def test_dblp_record_with_the_cited_words_in_another_order_confirms_a_reference_
 
 def test_dblp_title_that_is_a_part_of_the_cited_title_does_not_confirm_a_reference(tmp_path, cache, monkeypatch):
     dblp(cache, ("Stable branches receive the fixes", ["Carla Marsh", "Dele Okafor"]))
-    findings = run(tmp_path, cache, monkeypatch, QUESTION, online=False)
+    findings = run(tmp_path, cache, monkeypatch, QUESTION)
     assert len(by_check(findings, "references.not-found")) == 1
 
 
@@ -295,8 +366,8 @@ def test_dblp_record_of_the_cited_authors_under_a_title_with_a_word_more_confirm
 def test_dblp_record_of_the_cited_authors_under_a_title_with_a_replaced_word_does_not_confirm_a_reference(
         tmp_path, cache, monkeypatch, record, title):
     dblp(cache, (record, QUILL_REED))
-    findings = run(tmp_path, cache, monkeypatch, ENTRY.replace(TITLE, title), online=False)
-    assert by_check(findings, "references.not-found")[0].message.endswith(NOT_FOUND_IN_DBLP)
+    findings = run(tmp_path, cache, monkeypatch, ENTRY.replace(TITLE, title))
+    assert by_check(findings, "references.not-found")[0].message.endswith(NOT_FOUND_ANYWHERE)
 
 
 @pytest.mark.parametrize(("identifier", "authors", "found"), [
@@ -307,14 +378,14 @@ def test_dblp_record_of_the_cited_doi_and_authors_under_an_earlier_title_confirm
     dblp(cache, ("A made-up survey of porting techniques for patches", authors, doi))
     entry = f"A. Quill and B. Reed, “A made-up survey of patch porting techniques,” 2021, {identifier}."
     findings = run(tmp_path, cache, monkeypatch, entry, online=False)
-    assert summary(findings).startswith(f"1 reference checked offline: {found} found, {1 - found} not found")
+    assert summary(findings).startswith(f"1 reference checked offline: {found} found")
 
 
 def test_dblp_record_of_other_authors_under_a_title_with_a_word_more_does_not_confirm_a_reference(tmp_path, cache,
                                                                                                  monkeypatch):
     dblp(cache, (f"{TITLE} in Rust", OTHERS))
-    findings = run(tmp_path, cache, monkeypatch, ENTRY, online=False)
-    assert by_check(findings, "references.not-found")[0].message.endswith(NOT_FOUND_IN_DBLP)
+    findings = run(tmp_path, cache, monkeypatch, ENTRY)
+    assert by_check(findings, "references.not-found")[0].message.endswith(NOT_FOUND_ANYWHERE)
 
 
 def test_year_that_the_splitter_leaves_after_an_lncs_title_is_no_part_of_the_title(tmp_path, cache, monkeypatch):
@@ -351,7 +422,7 @@ def test_entries_of_one_title_in_several_papers_cost_one_search_of_that_title(tm
 def test_dblp_lookups_show_one_progress_line_on_the_standard_error_stream(tmp_path, cache, monkeypatch, capsys):
     run(tmp_path, cache, monkeypatch, ENTRY, BOOK, online=False)
     lines = capsys.readouterr().err.splitlines()
-    assert lines == ["Reading reference lists: 1 of 1", "Looking up references in DBLP: 2 of 2"]
+    assert lines == [references.LOOKUPS_OFF, "Reading reference lists: 1 of 1", "Looking up references in DBLP: 2 of 2"]
 
 
 def test_missing_dblp_database_is_reported_as_an_error_for_each_paper(tmp_path, cache, monkeypatch):
@@ -596,6 +667,30 @@ def test_word_in_capitals_after_in_inside_a_title_is_no_short_name_of_a_venue():
     (f"A. Quill, “{TITLE},” Zenodo, 2021, doi: 10.5555/1.", TITLE)])
 def test_entry_of_a_book_a_web_page_a_standard_a_thesis_a_report_or_an_upload_names_no_article(entry, title):
     assert not references._is_article(cited(entry, title=title))
+
+
+@pytest.mark.parametrize("publisher", [
+    "Chichester: John Wiley & Sons, 2006. DOI: 10.1002/0470023554", "Wiley, 2006, doi: 10.5555/1",
+    "Springer, 2019, doi: 10.5555/1", "Springer-Verlag, Berlin, 2019, doi: 10.5555/1",
+    "MIT Press, 2006. https://doi.org/10.5555/1", "Cambridge University Press, 2009. DOI: 10.5555/1",
+    "Oxford University Press, 2021, doi: 10.5555/1", "O’Reilly Media, 2017, doi: 10.5555/1",
+    "Routledge, 1992. doi:10.5555/1"])
+def test_entry_that_names_a_publisher_of_books_beside_its_title_names_no_article(publisher):
+    assert not references._is_article(cited(f"P. Zeller. {BOOK_TITLE}. {publisher}.", title=BOOK_TITLE))
+
+
+@pytest.mark.parametrize("venue", [
+    "In: Proc. Int. Conf. Softw. Eng., Springer, 2021, pp. 101–112", "Made-up J. Softw., vol. 3, Wiley, 2021",
+    "Made-up Journal, Wiley, 2021, doi: 10.5555/1", "In ICSE, Springer, 2021", "LNCS 12076, Springer, 2021, 1–20"])
+def test_entry_with_a_publisher_of_books_and_a_venue_a_volume_or_pages_names_an_article(venue):
+    assert references._is_article(cited(f"A. Quill, “{TITLE},” {venue}.", title=TITLE))
+
+
+def test_book_whose_title_dblp_holds_under_other_authors_gets_no_author_mismatch_with_the_online_sources(
+        tmp_path, cache, monkeypatch):
+    dblp(cache, (BOOK_TITLE, ["Hana Novak"]))
+    findings = run(tmp_path, cache, monkeypatch, f"P. Zeller. {BOOK_TITLE}. MIT Press, 2006. doi: 10.5555/1.")
+    assert not by_check(findings, "references.author-mismatch")
 
 
 @pytest.mark.parametrize("mark", [
@@ -1341,14 +1436,14 @@ def test_dblp_record_of_other_authors_stays_a_mismatch_when_no_online_source_hol
 
 def test_book_whose_title_dblp_holds_under_other_authors_gets_the_note_and_no_warning(tmp_path, cache, monkeypatch):
     dblp(cache, (BOOK_TITLE, ["Hana Novak", "Carla Marsh"]))
-    findings = run(tmp_path, cache, monkeypatch, BOOK, online=False)
+    findings = run(tmp_path, cache, monkeypatch, BOOK)
     assert by_check(findings, "references.unconfirmed")[0].message.startswith("Reference [1] was not found, as is")
     assert not by_check(findings, "references.author-mismatch")
 
 
 def test_book_and_short_title_with_an_identifier_that_are_not_found_get_one_note_and_no_warning(tmp_path, cache,
                                                                                                monkeypatch):
-    findings = run(tmp_path, cache, monkeypatch, BOOK, SHORT, online=False)
+    findings = run(tmp_path, cache, monkeypatch, BOOK, SHORT)
     [note] = by_check(findings, "references.unconfirmed")
     assert note.severity is Severity.INFO
     assert note.message == ("References [1] and [2] were not found, as is common for a book, a report, a talk, a web "
@@ -1419,7 +1514,7 @@ def test_online_option_that_is_no_boolean_stops_the_check_before_anything_is_rea
                                                    "without them."))])
 def test_option_of_an_earlier_version_gets_a_note_and_the_check_runs(tmp_path, cache, monkeypatch, capsys, options,
                                                                     note):
-    findings = run(tmp_path, cache, monkeypatch, ENTRY, online=False, **options)
+    findings = run(tmp_path, cache, monkeypatch, ENTRY, **options)
     assert capsys.readouterr().err.splitlines()[0] == note
     assert len(by_check(findings, "references.not-found")) == 1
 
@@ -1506,32 +1601,34 @@ def test_only_a_retraction_or_a_concern_that_is_in_force_is_reported(tmp_path, c
 
 
 def test_note_names_three_references_with_a_comma_before_the_last(tmp_path, cache, monkeypatch):
-    findings = run(tmp_path, cache, monkeypatch, BOOK, BOOK, BOOK, online=False)
+    findings = run(tmp_path, cache, monkeypatch, BOOK, BOOK, BOOK)
     assert by_check(findings, "references.unconfirmed")[0].message.startswith(
         "References [1], [2], and [3] were not found, as is")
 
 
 def test_author_mismatch_names_the_first_four_authors_of_a_record(tmp_path, cache, monkeypatch):
     dblp(cache, (TITLE, ["Petra Zeller", "Hana Novak", "Carla Marsh", "Dele Okafor", "Erik Lindqvist"]))
-    findings = run(tmp_path, cache, monkeypatch, ENTRY, online=False)
+    findings = run(tmp_path, cache, monkeypatch, ENTRY)
     assert by_check(findings, "references.author-mismatch")[0].message.endswith(
         "whose authors differ: Petra Zeller, Hana Novak, Carla Marsh, Dele Okafor et al.")
 
 
 def test_finding_names_a_reference_by_at_most_90_characters_of_its_title(tmp_path, cache, monkeypatch):
-    findings = run(tmp_path, cache, monkeypatch, ENTRY.replace(TITLE, f"{TITLE} {TITLE} {TITLE}"), online=False)
+    findings = run(tmp_path, cache, monkeypatch, ENTRY.replace(TITLE, f"{TITLE} {TITLE} {TITLE}"))
     assert by_check(findings, "references.not-found")[0].message == (
-        f'Reference [1] "{TITLE} {TITLE} A m..." {NOT_FOUND_IN_DBLP}')
+        f'Reference [1] "{TITLE} {TITLE} A m..." {NOT_FOUND_ANYWHERE}')
 
 
-def test_pdf_without_references_is_reported_as_an_error(tmp_path, cache, monkeypatch):
-    [error] = run(tmp_path, cache, monkeypatch)
-    assert (error.check, error.message) == ("references.error", "No reference list was found in the PDF")
+def test_pdf_without_a_reference_list_gets_one_note_and_no_failed_check(tmp_path, cache, monkeypatch):
+    findings = run(tmp_path, cache, monkeypatch)
+    assert [(f.check, f.severity, f.message) for f in findings] == [
+        ("references.no-list", Severity.INFO, "No reference list was found in the PDF, therefore no reference was checked.")]
+    assert not failed_checks(findings)
 
 
 def test_missing_retraction_data_is_reported_beside_the_lookup_findings(tmp_path, cache, monkeypatch):
     (cache / "retraction_watch.csv").unlink()
-    findings = run(tmp_path, cache, monkeypatch, ENTRY, online=False)
+    findings = run(tmp_path, cache, monkeypatch, ENTRY)
     assert "Retraction Watch data is missing" in by_check(findings, "references.error")[0].message
     assert len(by_check(findings, "references.not-found")) == 1
 

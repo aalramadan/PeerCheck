@@ -49,6 +49,16 @@ OPENALEX_KEY_NOTE = ("OpenAlex did not answer every request. A free key in OPENA
                      "to 1,000 searches.")
 PASSED_OVER = ("not looked up. Such an entry hides a work for the review, names a web page, or bears no title of four "
                "words or more")
+NO_LIST = "No reference list was found in the PDF, therefore no reference was checked."
+NOT_IN_DBLP ="The local DBLP copy does not hold {references}, and the online sources were not asked about {them}."
+OTHER_AUTHORS_IN_DBLP = ("The local DBLP copy holds the {titles} of {references} under other authors, and the online "
+                         "sources were not asked about {them}.")
+LOOKUPS_OFF = ("The online lookups of the reference check are off. The check therefore compares each reference with the "
+               "local DBLP copy alone, leaves the DOIs, the arXiv IDs, and the works that DBLP does not index "
+               "unchecked, and gives a note in place of a warning for each reference that this copy does not confirm.")
+TITLE_LOOKUPS_OFF = ("The online title lookups of the reference check are off. The check therefore asks the online "
+                     "sources only about DOIs and arXiv IDs and gives a note in place of a warning for each reference "
+                     "without them that the local DBLP copy does not confirm.")
 DOI_IN_TEXT = re.compile(r"10\.\d{4,9}/[^\s\",]+")
 # A line end inside a DOI leaves a space in the entry, such as after the slash or before digits after a period.
 DOI_BREAK = re.compile(r"(10\.\d{4,9}/)\s+|(?<=\.)\s+(?=\d)")
@@ -107,6 +117,14 @@ UNLISTED = re.compile(
     r"\bch(?:ap(?:ter)?)?\.?\s*\d|\bstd\b|\bstandard\s+\d|(?-i:\bISO\b)|\brfc\s*\d|\bthesis\b|\bdissertation\b|"
     r"\btech(?:nical)?\.?\s+rep(?:ort|\.)|\bzenodo\b|\bfigshare\b|\bdryad\b|\bdataverse\b|\bsoftware\s+heritage\b|"
     r"\bpresented\s+at\b|\bkeynote\b|\binvited\s+talk\b|\btalk\s+at\b|\bblog\b", re.IGNORECASE)
+# A publisher of books after the title of an entry that names no venue, no volume, and no pages marks a book, whose
+# title DBLP may hold only as a review by another author.
+BOOK_PUBLISHER = re.compile(
+    r"\b(?:wiley|springer(?:-verlag)?|mit\s+press|\w+\s+university\s+press|o['’]reilly|routledge|addison[-\s]wesley|"
+    r"prentice[-\s]hall|morgan\s+kaufmann|crc\s+press|mcgraw[-\s]hill|academic\s+press)\b", re.IGNORECASE)
+VENUE_WORDS = re.compile(
+    r"\b(?:journal|j|transactions|trans|proceedings|proc|conference|conf|symposium|symp|workshop|letters|magazine|"
+    r"review|arxiv|corr|preprint|lncs|lecture\s+notes)\b|\bin:?\s+(?-i:[A-Z])", re.IGNORECASE)
 # An entry by Anonymous, or with its authors or its details left out, names a work that the authors hide for the
 # review. Anon before a capital letter is the given name of an author.
 HIDDEN = r"(?:omitted|anonymi[sz]ed|blinded|removed|hidden|redacted|withheld|suppressed)"
@@ -158,7 +176,8 @@ class Reference:
     up, and failed the core sources and the registries that did not answer for it. A mismatch names the source and
     the authors of a record under the title of the reference. confirmed_doi is the DOI of the record that confirmed
     the reference, where its source gives one. other_title is the title of another work under the DOI or the arXiv
-    ID of the reference. registered marks a DOI that exists without a record that PeerCheck reads."""
+    ID of the reference. registered marks a DOI that exists without a record that PeerCheck reads. dblp_only marks
+    an open reference that no online source was asked about."""
 
     number: int
     title: str
@@ -175,6 +194,7 @@ class Reference:
     arxiv_id: str = ""
     other_title: str = ""
     registered: bool = False
+    dblp_only: bool = False
 
 
 class Candidate(NamedTuple):
@@ -202,9 +222,9 @@ def check_batch(papers: list[Paper], profile: Profile, workdir: Path) -> dict[in
     except DatabaseError as exc:
         failure = Finding("references.error", Severity.WARNING, f"The reference check did not run: {exc}")
         return {paper.paper_id: [failure] for paper in papers}
-    note = reference_setup.age_note(settings.database, settings.retraction_csv)
-    if note:
-        print(note, file=sys.stderr)
+    for note in (reference_setup.age_note(settings.database, settings.retraction_csv), offline_note(options)):
+        if note:
+            print(note, file=sys.stderr)
     with _processes(len(papers)) as pool:
         listed, errors = _read_lists(papers, pool)
         _look_up_in_dblp(listed, settings.database, pool)
@@ -216,9 +236,11 @@ def check_batch(papers: list[Paper], profile: Profile, workdir: Path) -> dict[in
         answers = _online_lookups(settings, [listed[paper_id][index] for paper_id, index in places])
         for (paper_id, index), answer in zip(places, answers):
             listed[paper_id][index] = answer
+    for found in listed.values():
+        found[:] = [_left_to_dblp(ref, settings) for ref in found]
     return {paper.paper_id: [errors[paper.paper_id]] if paper.paper_id in errors
             else _findings(listed[paper.paper_id], settings) if listed[paper.paper_id]
-            else [Finding("references.error", Severity.WARNING, "No reference list was found in the PDF")]
+            else [Finding("references.no-list", Severity.INFO, NO_LIST)]
             for paper in papers}
 
 
@@ -234,6 +256,14 @@ def settings_from(options: dict) -> Settings:
         retraction_csv=Path(options.get("retraction_csv") or cache / "retraction_watch.csv").expanduser(),
         index_cache=cache / "index-lookups.sqlite",
     )
+
+
+def offline_note(options: dict) -> str:
+    """Return the note of a run whose online lookups are off on what they leave unchecked, or nothing."""
+    settings = settings_from(options)
+    if not settings.online:
+        return LOOKUPS_OFF
+    return "" if settings.online_titles else TITLE_LOOKUPS_OFF
 
 
 def result_basis(options: dict) -> tuple:
@@ -415,6 +445,12 @@ def _passed_over(ref: Reference) -> Reference:
     return ref
 
 
+def _left_to_dblp(ref: Reference, settings: Settings) -> Reference:
+    """Return an open reference that the online lookups did not get as one that only DBLP looked up."""
+    asked = settings.online_titles or (settings.online and _identifiers(ref))
+    return ref if asked or not _is_open(ref) else dataclasses.replace(ref, dblp_only=True)
+
+
 def _citation(ref: Reference) -> Citation:
     return Citation(ref.text, ref.title, ref.authors)
 
@@ -473,12 +509,17 @@ def _is_article(ref: Reference) -> bool:
     """Tell whether a reference names an article or a paper under a title that is long enough to look up.
 
     Its entry bears a mark of a venue, a volume, pages, or an identifier and, outside its title, no mark of a book, a
-    standard, a thesis, a report, an upload to a repository, a talk, or a blog post."""
+    standard, a thesis, a report, an upload to a repository, a talk, a blog post, or a book with its publisher."""
     if not _has_long_title(ref):
         return False
     before, after = _around_title(ref)
     scholarly = SCHOLARLY.search(ref.text) or SHORT_VENUE.match(after)
-    return bool(scholarly) and not UNLISTED.search(f"{before} {after}")
+    return bool(scholarly) and not UNLISTED.search(f"{before} {after}") and not _is_book(after)
+
+
+def _is_book(after: str) -> bool:
+    """Tell whether the entry after a title names a publisher of books and no venue, volume, or pages."""
+    return bool(BOOK_PUBLISHER.search(after)) and not (PUBLISHED.search(after) or VENUE_WORDS.search(after))
 
 
 def _has_long_title(ref: Reference) -> bool:
@@ -748,9 +789,9 @@ def _lookup_findings(ref: Reference) -> list[Finding]:
         findings.append(Finding("references.identifier-mismatch", Severity.WARNING,
                                 f"{_label(ref)} gives the DOI or arXiv ID of another work, {other}", evidence=evidence))
     if _has_other_authors(ref):
-        names = ", ".join(ref.record_authors[:NAMES_LIMIT]) + " et al." * (len(ref.record_authors) > NAMES_LIMIT)
         findings.append(Finding("references.author-mismatch", Severity.WARNING,
-                                f"{_label(ref)} matches a title in {ref.record_source} whose authors differ: {names}",
+                                f"{_label(ref)} matches a title in {ref.record_source} whose authors differ: "
+                                f"{_names(ref)}",
                                 evidence=evidence))
     return findings
 
@@ -760,7 +801,8 @@ def _label(ref: Reference) -> str:
 
 
 def _outcome(ref: Reference) -> str:
-    """Return the group of a reference in the summary: found, not found, conflict, or not looked up.
+    """Return the group of a reference in the summary: found, not found, conflict, not looked up, or not confirmed by
+    DBLP alone where no online source was asked about it.
 
     A lookup that failed leaves a reference as not looked up, unless its identifier belongs to another work, since
     no other source changes whose work an identifier names."""
@@ -770,7 +812,9 @@ def _outcome(ref: Reference) -> str:
         return "conflict"
     if ref.status == "verified":
         return "found"
-    return "not looked up" if ref.failed else "not found"
+    if ref.failed:
+        return "not looked up"
+    return "not confirmed by DBLP alone" if ref.dblp_only else "not found"
 
 
 def _has_other_work(ref: Reference) -> bool:
@@ -792,7 +836,7 @@ def _has_other_authors(ref: Reference) -> bool:
     """Tell whether a record under the title of an article or a paper names other authors, once each core source
     and the registry of its DOI answered, since a source that did not answer may hold the cited work under the
     same title. DBLP lists other works under the title of a book, such as its reviews."""
-    return ref.status == "mismatch" and not ref.failed and _is_article(ref)
+    return ref.status == "mismatch" and not ref.failed and not ref.dblp_only and _is_article(ref)
 
 
 def _is_warned(ref: Reference) -> bool:
@@ -817,16 +861,52 @@ def _notes(refs: list[Reference]) -> list[Finding]:
              *(("references.unchecked", listed, FAILED_LOOKUP.format(sources=", ".join(listed[0].failed)))
                for listed in failed.values()),
              ("references.unchecked", passed_over, PASSED_OVER))
-    return [Finding(check_id, Severity.INFO, f"{_numbers(listed)} {reason}",
-                    evidence=excerpt("; ".join(f"[{ref.number}] {ref.title}" for ref in listed), EVIDENCE_LIMIT))
-            for check_id, listed, reason in notes if listed]
+    found = [Finding(check_id, Severity.INFO, f"{_numbers(listed)} {reason}",
+                     evidence=excerpt("; ".join(f"[{ref.number}] {ref.title}" for ref in listed), EVIDENCE_LIMIT))
+             for check_id, listed, reason in notes if listed]
+    return found + _dblp_only_notes(refs)
+
+
+def _dblp_only_notes(refs: list[Reference]) -> list[Finding]:
+    """Return the notes on the references that DBLP alone does not confirm: one on those that it lacks, and one on
+    the articles and papers whose titles it holds under other authors."""
+    left = [ref for ref in refs if _outcome(ref) == "not confirmed by DBLP alone"]
+    others = [ref for ref in left if ref.status == "mismatch" and _is_article(ref)]
+    lacking = [ref for ref in left if ref not in others]
+    notes = []
+    if lacking:
+        notes.append(Finding(
+            "references.unconfirmed", Severity.INFO,
+            NOT_IN_DBLP.format(references=_listed(lacking), them=_them(lacking)),
+            evidence=excerpt("; ".join(f"[{ref.number}] {ref.title}" for ref in lacking), EVIDENCE_LIMIT)))
+    if others:
+        notes.append(Finding(
+            "references.unconfirmed", Severity.INFO,
+            OTHER_AUTHORS_IN_DBLP.format(titles="title" if len(others) == 1 else "titles",
+                                         references=_listed(others), them=_them(others)),
+            evidence=excerpt("; ".join(f"[{ref.number}] {ref.title} (DBLP: {_names(ref)})" for ref in others),
+                             EVIDENCE_LIMIT)))
+    return notes
 
 
 def _numbers(refs: list[Reference]) -> str:
+    return f"{_listed(refs).capitalize()} {'was' if len(refs) == 1 else 'were'}"
+
+
+def _listed(refs: list[Reference]) -> str:
     labels = [f"[{ref.number}]" for ref in refs]
     if len(labels) == 1:
-        return f"Reference {labels[0]} was"
-    return f"References {', '.join(labels[:-1])}{',' if len(labels) > 2 else ''} and {labels[-1]} were"
+        return f"reference {labels[0]}"
+    return f"references {', '.join(labels[:-1])}{',' if len(labels) > 2 else ''} and {labels[-1]}"
+
+
+def _them(refs: list[Reference]) -> str:
+    return "it" if len(refs) == 1 else "them"
+
+
+def _names(ref: Reference) -> str:
+    """Return the first four authors of the record of other authors, with et al. after more of them."""
+    return ", ".join(ref.record_authors[:NAMES_LIMIT]) + " et al." * (len(ref.record_authors) > NAMES_LIMIT)
 
 
 def _retraction_findings(refs: list[Reference], path: Path) -> list[Finding]:
@@ -857,9 +937,11 @@ def _summary(refs: list[Reference], settings: Settings) -> Finding:
     counts = collections.Counter(_outcome(ref) for ref in refs)
     mode = ("with online title lookups" if settings.online_titles
             else "with DOI and arXiv ID lookups" if settings.online else "offline")
+    left = counts["not confirmed by DBLP alone"]
+    dblp_only = f"{left} not confirmed by DBLP alone, " if left else ""
     return Finding(
         "references.summary", Severity.INFO,
-        f"{len(refs)} reference{'s' * (len(refs) != 1)} checked {mode}: {counts['found']} found, "
+        f"{len(refs)} reference{'s' * (len(refs) != 1)} checked {mode}: {counts['found']} found, {dblp_only}"
         f"{counts['not found']} not found, {counts['conflict']} with other authors or identifiers, "
         f"{counts['not looked up']} not looked up",
     )
