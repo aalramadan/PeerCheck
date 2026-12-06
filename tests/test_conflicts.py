@@ -1,14 +1,15 @@
-"""Tests of the conflict check on synthetic people and the tiny dblp dump."""
+"""Tests of the conflict check on synthetic people and the database of the tiny dblp dump."""
 
 from __future__ import annotations
 
-import gzip
 import shutil
+import sqlite3
+import tempfile
 from pathlib import Path
 
 import pytest
 
-from peercheck import cli, conflicts, dblp, tools
+from peercheck import cli, conflicts, dblp, dblp_database, tools
 from peercheck.models import Person
 
 DUMP = Path(__file__).parent / "fixtures" / "dblp" / "dblp.xml"
@@ -28,10 +29,18 @@ OPTIONS = {"reference_year": 2026}
 ADVISOR_OPTIONS = {**OPTIONS, "advisor_papers": 3}
 
 
+def index_of(dump: Path, people: list[Person]) -> dblp.DblpIndex:
+    """Return the index of the people from a DBLP database built from the dump."""
+    with tempfile.TemporaryDirectory() as folder:
+        dblp_database.build(dump, Path(folder) / "dblp.sqlite")
+        with dblp_database.Database(Path(folder) / "dblp.sqlite") as database:
+            return database.index(people)
+
+
 @pytest.fixture(scope="module")
 def index() -> dblp.DblpIndex:
     people = [person for group in AUTHORS.values() for person in group] + COMMITTEE + [Person("Lena", "Brandt")]
-    return dblp.build_index(DUMP, people)
+    return index_of(DUMP, people)
 
 
 @pytest.fixture(scope="module")
@@ -295,7 +304,7 @@ class TestFindConflicts:
     def test_two_names_that_match_one_dblp_person_by_name_alone_are_a_same_name_pair_and_no_coauthors(self):
         author = Person("Robin", "Okafor", "robin.okafor@gmail.com")
         member = Person("Robin X.", "Okafor", "r.okafor@riverside.example")
-        index = dblp.build_index(DUMP, [author, member])
+        index = index_of(DUMP, [author, member])
         found = conflicts.find_conflicts({1: [author]}, [member], index, options=OPTIONS)
         assert [(c.kinds, c.reasons) for c in found] == [(("same name",), (("same name", (
             "Robin X. Okafor and the author Robin Okafor match one dblp person, 44/4444, by name alone; confirm "
@@ -383,7 +392,7 @@ class TestHomonyms:
     def found(self, folder: Path, papers: list[tuple[int, list[str]]]) -> list[tuple[str, tuple[str, ...], str]]:
         """Return the member, the kinds, and the dblp matches of each conflict of the two authors."""
         committee = [self.PELL, self.MORROW]
-        index = dblp.build_index(papers_dump(folder, papers), [self.AUTHOR, self.COAUTHOR, *committee])
+        index = index_of(papers_dump(folder, papers), [self.AUTHOR, self.COAUTHOR, *committee])
         found = conflicts.find_conflicts({1: [self.AUTHOR, self.COAUTHOR]}, committee, index, options=OPTIONS)
         return [(c.member.name, c.kinds, c.matches) for c in found]
 
@@ -407,7 +416,7 @@ class TestHomonyms:
                   (2024, ["Dax Morrow 0001"]), (2024, ["Dax Morrow 0002"])]
         committee = [self.PELL, self.MORROW, Person("Nobody", "Here", dblp="12/34")]
         people = [self.AUTHOR, self.COAUTHOR, Person("Una", "Known"), *committee]
-        index = dblp.build_index(papers_dump(tmp_path, papers), people)
+        index = index_of(papers_dump(tmp_path, papers), people)
         notes = conflicts.dblp_notes({1: [self.AUTHOR, self.COAUTHOR], 2: [Person("Una", "Known")]}, committee, index)
         assert notes == [
             "DBLP matched 3 of 6 people: 2 by name, 1 by name and co-authors.",
@@ -430,7 +439,7 @@ class TestAdvisor:
         """Return the index of a senior with papers alone from a year on and a junior with four papers from 2010 on."""
         papers = [(start + number, [senior]) for number in range(alone)] + list(more)
         papers += [(2010, ["Tomas Lind", senior])] * joint + [(2011, ["Tomas Lind"])] * (4 - joint)
-        return dblp.build_index(papers_dump(folder, papers), [self.SENIOR, self.JUNIOR])
+        return index_of(papers_dump(folder, papers), [self.SENIOR, self.JUNIOR])
 
     def test_senior_coauthor_of_the_first_papers_is_a_possible_advisor(self, tmp_path):
         found = conflicts.find_conflicts(
@@ -466,7 +475,7 @@ class TestAdvisor:
     def career(self, folder, papers) -> list[conflicts.Conflict]:
         """Return the conflicts of the junior with the senior, who wrote a paper alone each year from 2000 to 2023."""
         papers = papers + [(2000 + number, ["Ines Varga"]) for number in range(24)]
-        index = dblp.build_index(papers_dump(folder, papers), [self.SENIOR, self.JUNIOR])
+        index = index_of(papers_dump(folder, papers), [self.SENIOR, self.JUNIOR])
         return conflicts.find_conflicts({1: [self.JUNIOR]}, [self.SENIOR], index, options=ADVISOR_OPTIONS)
 
     def test_joint_papers_after_the_first_ten_papers_make_no_advisor(self, tmp_path):
@@ -526,7 +535,7 @@ class TestCommand:
     def command(self, tmp_path, monkeypatch) -> list[str]:
         # An empty cache of its own keeps each run from the DBLP copy of the machine, and no run goes online.
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-        monkeypatch.setattr(cli.reference_setup, "_fetch", self._offline)
+        monkeypatch.setattr(cli.reference_setup, "dblp_database", self._offline, raising=False)
         (tmp_path / "authors.csv").write_text(
             "paper,first,last,email,affiliation\n1,Robin,Okafor,robin@riverside.example,Riverside Research Lab\n",
             encoding="utf-8")
@@ -550,83 +559,53 @@ class TestCommand:
         assert options[0]["coauthor_years"] == 0
 
     @staticmethod
-    def _setup_dblp(tmp_path) -> tuple[Path, Path]:
-        """Place the DBLP fixture where peercheck --setup keeps the dump and its DTD; return the dump and the index."""
-        dump, dtd, saved = dblp.files(tmp_path / "cache" / "peercheck")
-        dump.parent.mkdir(parents=True)
-        dump.write_bytes(gzip.compress(DUMP.read_bytes()))
-        shutil.copyfile(DUMP.with_name("dblp.dtd"), dtd)
-        return dump, saved
+    def _database(tmp_path, monkeypatch) -> list[Path]:
+        """Let the DBLP database of setup be one built from the fixture dump; return the caches it was asked for."""
+        database = tmp_path / "database" / "dblp.sqlite"
+        dblp_database.build(DUMP, database)
+        asked = []
+        monkeypatch.setattr(cli.reference_setup, "dblp_database", lambda cache: asked.append(cache) or database,
+                            raising=False)
+        return asked
 
     @staticmethod
     def _dblp_row(tmp_path) -> str:
         page = (tmp_path / "conflicts.html").read_text(encoding="utf-8")
         return "used" if "DBLP matched" in page else "not used" if "DBLP was not used" in page else "unknown"
 
-    def test_first_run_downloads_only_the_dblp_dump_and_its_dtd(self, command, tmp_path, monkeypatch, capsys):
-        fetched = []
-        monkeypatch.delenv(cli.tools.OFFLINE)
-
-        def fetch(url, target):
-            fetched.append(target.name)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            source = DUMP.read_bytes() if target.name.endswith(".gz") else DUMP.with_name("dblp.dtd").read_bytes()
-            target.write_bytes(gzip.compress(source) if target.name.endswith(".gz") else source)
-
-        monkeypatch.setattr(cli.reference_setup, "_fetch", fetch)
-        monkeypatch.setattr(cli.reference_setup, "install_tools", lambda *args: pytest.fail("the whole setup ran"))
-        assert cli.main(command) == 0
-        assert fetched == ["dblp.xml.gz", "dblp.dtd"]
-        assert "about 1.1 GB" in capsys.readouterr().err
-        assert self._dblp_row(tmp_path) == "used"
-
     @staticmethod
-    def _offline(url, target):
+    def _offline(cache):
         raise tools.ToolError("the download stopped")
 
-    def test_failed_download_leaves_coauthorship_out_of_the_run(self, command, tmp_path, monkeypatch, capsys):
+    def test_conflict_check_reads_the_dblp_database_of_the_cache(self, command, tmp_path, monkeypatch):
+        asked = self._database(tmp_path, monkeypatch)
+        assert cli.main(command) == 0
+        assert asked == [tools.cache_dir()]
+        assert self._dblp_row(tmp_path) == "used"
+
+    def test_conflict_check_saves_no_coauthor_index(self, command, tmp_path, monkeypatch):
+        self._database(tmp_path, monkeypatch)
+        assert cli.main(command) == 0
+        assert not dblp.files(tools.cache_dir())[2].exists()
+
+    def test_failed_setup_of_the_database_leaves_coauthorship_out_of_the_run(self, command, tmp_path, monkeypatch,
+                                                                              capsys):
         monkeypatch.delenv(cli.tools.OFFLINE)
         assert cli.main(command) == 0
-        assert "Co-authorship stays out of the check, since the download of DBLP failed" in capsys.readouterr().err
+        assert ("Co-authorship stays out of the check, since the DBLP database could not be set up (the download "
+                "stopped). The next run of --conflicts tries again.") in capsys.readouterr().err
         assert self._dblp_row(tmp_path) == "not used"
 
-    def test_offline_switch_keeps_the_conflict_check_from_its_download(self, command, tmp_path, monkeypatch, capsys):
-        monkeypatch.setattr(cli.reference_setup, "_fetch", lambda url, target: pytest.fail("a download started"))
+    def test_offline_switch_names_itself_where_the_database_is_missing(self, command, tmp_path, capsys):
         assert cli.main(command) == 0
         assert "PEERCHECK_OFFLINE keeps PeerCheck from downloads" in capsys.readouterr().err
         assert self._dblp_row(tmp_path) == "not used"
 
-    def test_cut_off_saved_index_is_built_again(self, command, tmp_path):
-        _dump, saved = self._setup_dblp(tmp_path)
-        saved.write_bytes(gzip.compress(b'{"version": 3, "source": "dblp.xml.gz", "publications": []}')[:30])
+    def test_database_of_another_version_leaves_coauthorship_out_and_names_the_fix(self, command, tmp_path,
+                                                                                    monkeypatch, capsys):
+        self._database(tmp_path, monkeypatch)
+        with sqlite3.connect(tmp_path / "database" / "dblp.sqlite") as connection:
+            connection.execute(f"pragma user_version={dblp_database.SCHEMA - 1}")
         assert cli.main(command) == 0
-        assert dblp.load_index(saved).identity(MULLER) is not None
-
-    def test_scan_of_the_dump_shows_its_progress(self, command, tmp_path, capsys):
-        self._setup_dblp(tmp_path)
-        assert cli.main(command) == 0
-        err = capsys.readouterr().err
-        assert "DBLP person records, MB of the dump: 1 of 1" in err
-        assert "DBLP publications, MB of the dump: 1 of 1" in err
-        assert "Comparing 1 author with 1 committee member, 1 pair." in err
-
-    def test_conflict_check_reads_the_dblp_copy_of_setup_and_saves_the_coauthor_index(self, command, tmp_path):
-        _dump, saved = self._setup_dblp(tmp_path)
-        assert cli.main(command) == 0
-        assert self._dblp_row(tmp_path) == "used"
-        assert dblp.load_index(saved).identity(MULLER) is not None
-
-    def test_saved_index_that_holds_every_listed_person_spares_the_scan(self, command, tmp_path, monkeypatch):
-        self._setup_dblp(tmp_path)
-        assert cli.main(command) == 0
-        monkeypatch.setattr(dblp, "build_index", lambda *args: pytest.fail("the saved index covers everyone"))
-        assert cli.main(command) == 0
-        assert self._dblp_row(tmp_path) == "used"
-
-    def test_saved_index_that_lacks_a_listed_person_is_built_again(self, command, tmp_path):
-        _dump, saved = self._setup_dblp(tmp_path)
-        dblp.build_index(DUMP, [MULLER]).save(saved)
-        okafor = Person("Robin", "Okafor", "robin@riverside.example", "Riverside Research Lab")
-        assert dblp.load_index(saved).identity(okafor) is None
-        assert cli.main(command) == 0
-        assert dblp.load_index(saved).identity(okafor) is not None
+        assert "Run peercheck --setup --refresh to build it again." in capsys.readouterr().err
+        assert self._dblp_row(tmp_path) == "not used"

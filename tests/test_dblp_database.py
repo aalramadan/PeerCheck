@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from lxml import etree
 
-from peercheck import dblp, dblp_database
+from peercheck import dblp_database
 from peercheck.dblp_database import Database, DatabaseError
 from peercheck.models import Person
 
@@ -53,13 +53,6 @@ def titled(database: Database, title: str) -> dblp_database.Record:
     """Return the record of a title, found by its words."""
     words = dblp_database.title_words(title).split()
     return next(record for record in database.sharing_rare_words(words, 6, 1_000_000, 50) if record.title == title)
-
-
-def assert_same_index(database: Database, dump: Path, people) -> None:
-    from_database, from_dump = database.index(people), dblp.build_index(dump, people)
-    assert from_database.identities == from_dump.identities
-    assert from_database.publications == from_dump.publications
-    assert from_database.names == from_dump.names
 
 
 class TestBuild:
@@ -130,6 +123,28 @@ class TestBuild:
         people = "".join(f'<www key="homepages/16/{n:04d}"><author>Ada Quell{n}</author></www>' for n in range(6))
         dblp_database.build(write_dump(tmp_path, people), tmp_path / "dblp.sqlite")
         assert max(held) <= 2 * 3
+
+    def test_entities_of_the_dtd_resolve_in_names(self, database):
+        assert [p.names for p in database.persons("Jurgen Muller")] == [("Jürgen Müller",)]
+
+    def test_external_entities_other_than_the_dtd_read_as_empty(self, tmp_path):
+        (tmp_path / "secret.txt").write_text("SECRET")
+        shutil.copy(FIXTURES / "dblp.dtd", tmp_path / "dblp.dtd")
+        (tmp_path / "dblp.xml").write_text(
+            '<?xml version="1.0" encoding="ISO-8859-1"?>\n'
+            '<!DOCTYPE dblp SYSTEM "dblp.dtd" [<!ENTITY leak SYSTEM "secret.txt">]>\n'
+            '<dblp><article key="journals/x/A20"><author>J&uuml;rgen M&uuml;ller</author>'
+            "<title>Leak &leak; here.</title><year>2020</year></article></dblp>\n"
+        )
+        with built(tmp_path, tmp_path / "dblp.xml") as opened:
+            assert [record.title for record in opened.publications(["Jürgen Müller"])] == ["Leak here"]
+
+    def test_orcid_links_of_a_person_record_are_kept_with_it(self, tmp_path):
+        dump = write_dump(tmp_path, '<www key="homepages/10/0001"><author>Wei Zhang 0001</author>'
+                                    "<url>https://orcid.org/0000-0002-1825-009X</url><url>https://orcid.org/</url>"
+                                    "<url>https://example.org/wei</url></www>")
+        with built(tmp_path, dump) as opened:
+            assert opened.person("10/0001").orcids == ("0000-0002-1825-009X",)
 
     def test_missing_dtd_names_the_file(self, tmp_path):
         (tmp_path / "dblp.xml").write_bytes(DUMP.read_bytes())
@@ -247,48 +262,17 @@ class TestPersons:
 
 
 class TestIndex:
-    @pytest.mark.parametrize("person", PEOPLE, ids=lambda person: f"{person.name}|{person.affiliation}|{person.dblp}")
-    def test_index_of_one_person_equals_the_index_read_from_the_dump(self, database, person):
-        assert_same_index(database, DUMP, [person])
+    def test_index_of_every_person_at_once_equals_the_index_of_each_alone(self, database):
+        together = database.index(PEOPLE)
+        for person in PEOPLE:
+            alone = database.index([person])
+            assert together.identity(person) == alone.identity(person)
+            assert together.publications_of(person) == alone.publications_of(person)
 
-    def test_index_of_every_person_equals_the_index_read_from_the_dump(self, database):
-        assert_same_index(database, DUMP, PEOPLE)
-
-    @pytest.mark.parametrize("records, people", [
-        (('<www key="homepages/10/0001"><author>Wei Zhang 0001</author>'
-         '<note type="affiliation">Delft University of Technology, The Netherlands</note></www>'
-         '<www key="homepages/10/0002"><author>Wei Zhang 0002</author></www>'),
-         [Person("Wei", "Zhang", affiliation="ETH"), Person("Wei", "Zhang", affiliation="Delft University")]),
-        (('<www key="homepages/12/0001"><author>Joerg Quellmar</author></www>'
-         '<www key="homepages/12/0002"><author>Jorg Quellmar</author></www>'),
-         [Person("Joerg", "Quellmar"), Person("Jorg", "Quellmar")]),
-        ('<www key="homepages/12/0001"><author>Tavi Quellmuller</author></www>',
-         [Person("Tavi", "Quellmueller"), Person("Lei", "Quellxue")]),
-        (('<www key="homepages/13/0001"><author>Mona Reza Farid</author></www>'
-         '<www key="homepages/13/0002"><author>Mona Amin Farid</author></www>'),
-         [Person("Mona Reza", "Farid"), Person("Mona R.", "Farid"), Person("Mona A. K.", "Farid"),
-          Person("Mona", "Farid")]),
-        (('<www key="homepages/14/0001"><author>Rui Quell Jr.</author></www>'
-         '<article key="journals/x/Q2"><author>Rui Quell Jr.</author><title>One.</title><year>2020</year></article>'),
-         [Person("Rui", "Quell"), Person("Rui", "Quell Jr.")]),
-        (('<www key="homepages/15/0002"><crossref>homepages/15/0001</crossref></www>'
-         '<www key="homepages/15/0001"><author>Ida Quell</author></www>'
-         '<article key="journals/x/Q3"><author>Ida Quell</author><title>Two.</title><year>2019</year></article>'),
-         [Person("Ida", "Quell", dblp="15/0002")]),
-        (('<www key="homepages/10/0001"><author>Wei Zhang 0001</author>'
-          "<url>https://orcid.org/0000-0002-1825-009X</url></www>"
-          '<www key="homepages/10/0002"><author>Wei Zhang 0002</author>'
-          "<url>https://orcid.org/0000-0002-1825-009X</url><url>https://orcid.org/</url></www>"
-          '<article key="journals/x/Q4"><author>Wei Zhang 0001</author><title>Three.</title><year>2024</year></article>'),
-         [Person("W.", "Zhang", dblp="https://orcid.org/0000-0002-1825-009X"), Person("Wei", "Zhang"),
-          Person("Wei", "Zhang", dblp="0000-0001-0000-0002")]),
-    ], ids=["affiliations", "umlaut-spellings", "umlaut-plain", "middle-names", "generation", "merged-later",
-            "orcid"])
-    def test_index_on_a_dump_of_homonyms_and_spellings_equals_the_index_read_from_the_dump(
-            self, tmp_path, records, people):
-        dump = write_dump(tmp_path, records)
-        with built(tmp_path, dump) as opened:
-            assert_same_index(opened, dump, people)
+    def test_index_holds_the_publications_under_the_names_of_the_people(self, database):
+        index = database.index([Person("Robin", "Okafor")])
+        assert list(index.publications) == ["conf/icse/MullerO24"]
+        assert index.publications["conf/icse/MullerO24"].authors == ("Jürgen Müller", "Robin X. Okafor")
 
     def test_index_names_its_database_as_the_source(self, database):
         assert database.index([PEOPLE[0]]).source == str(database.path)

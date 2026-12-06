@@ -9,7 +9,18 @@ import subprocess
 import sys
 from pathlib import Path
 
-from peercheck import __version__, canary, conflicts, dblp, gui, inputs, report, tools, venue_folder
+from peercheck import (
+    __version__,
+    canary,
+    conflicts,
+    dblp,
+    dblp_database,
+    gui,
+    inputs,
+    report,
+    tools,
+    venue_folder,
+)
 from peercheck import profile as profiles
 from peercheck.findings import failed_checks, needs_review
 from peercheck.models import Person
@@ -272,38 +283,18 @@ def run_conflicts(args: argparse.Namespace) -> int:
 
 
 def _coauthor_index(people: list[Person]) -> dblp.DblpIndex | None:
-    """Return the co-author index of the people from the DBLP dump, which the first run downloads, or None where the
-    download fails."""
-    dump, dtd, saved = dblp.files(tools.cache_dir())
-    lacking = [(url, path) for url, path in ((reference_setup.DBLP_URL, dump), (reference_setup.DBLP_DTD_URL, dtd))
-               if not path.is_file()]
-    if lacking and tools.offline():
-        print(f"Co-authorship stays out of the check, since DBLP is not downloaded and {tools.OFFLINE} keeps "
-              "PeerCheck from downloads.", file=sys.stderr)
+    """Return the co-author index of the people from the DBLP database, which the first run downloads and builds, or
+    None where it cannot."""
+    try:
+        with dblp_database.Database(reference_setup.dblp_database(tools.cache_dir())) as database:
+            return database.index(people)
+    except (OSError, tools.ToolError, dblp_database.DatabaseError) as exc:
+        if tools.offline():
+            reason = f"the DBLP database is not set up and {tools.OFFLINE} keeps PeerCheck from downloads ({exc})"
+        else:
+            reason = f"the DBLP database could not be set up ({exc}). The next run of --conflicts tries again"
+        print(f"Co-authorship stays out of the check, since {reason}.", file=sys.stderr)
         return None
-    if lacking:
-        print("The conflict check downloads the DBLP dump once, about 1.1 GB, to find who wrote papers with whom.",
-              file=sys.stderr)
-        try:
-            for url, path in lacking:
-                reference_setup._fetch(url, path)
-        except (OSError, tools.ToolError) as exc:
-            print(f"Co-authorship stays out of the check, since the download of DBLP failed ({exc}). The next run "
-                  "of --conflicts tries again.", file=sys.stderr)
-            return None
-    # An index saved from the same dump that holds every listed person spares the scan of the dump.
-    if saved.is_file() and saved.stat().st_mtime >= dump.stat().st_mtime:
-        try:
-            index = dblp.load_index(saved)
-        except (OSError, ValueError) as exc:
-            print(f"The saved co-author index cannot be read ({exc}), so PeerCheck builds it again.", file=sys.stderr)
-            index = None
-        if index is not None and not index.missing(people):
-            return index
-    print("Reading the co-authors of the listed people from DBLP.", file=sys.stderr)
-    index = dblp.build_index(dump, people, dtd, progress=True)
-    index.save(saved)
-    return index
 
 
 def run_canary(args: argparse.Namespace) -> int:

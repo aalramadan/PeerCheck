@@ -13,14 +13,14 @@ import os
 import sqlite3
 import struct
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Self
 
 from lxml import etree
 
 from peercheck import dblp
-from peercheck.dblp import DblpIndex, Publication
+from peercheck.dblp import DblpIndex, PersonRecord, PersonRecords, Publication
 from peercheck.models import Person
 from peercheck.papers import reference_match
 
@@ -84,29 +84,6 @@ class Record:
     doi: str
     authors: tuple[str, ...]
     editors: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class PersonRecord:
-    """One dblp person record: its person ID, its names, its affiliation notes, whether it is a page of homonyms, and
-    its ORCID iDs."""
-
-    pid: str
-    names: tuple[str, ...]
-    affiliations: tuple[str, ...]
-    disambiguation: bool
-    orcids: tuple[str, ...] = ()
-
-
-@dataclass
-class _Found:
-    """The person records that dblp.build_index would have read for some people, in the form that it resolves."""
-
-    records: dict[str, PersonRecord] = field(default_factory=dict)
-    by_name: dict[str, list[str]] = field(default_factory=dict)
-    by_loose: dict[str, list[str]] = field(default_factory=dict)
-    redirects: dict[str, str] = field(default_factory=dict)
-    by_orcid: dict[str, str] = field(default_factory=dict)
 
 
 def build(dump: Path, target: Path, dtd: Path | None = None,
@@ -174,8 +151,8 @@ class _Writer:
         """Keep one record of the dump, a publication or a person record."""
         self.newest = max(self.newest, element.get("mdate") or "")
         key = element.get("key", "")
-        if element.tag in dblp.PEOPLE and key.startswith(dblp._HOMEPAGES):
-            self._person(element, key[len(dblp._HOMEPAGES):])
+        if element.tag in dblp.PEOPLE and key.startswith(dblp.HOMEPAGES):
+            self._person(element, key[len(dblp.HOMEPAGES):])
         else:
             self._publication(element, key)
         if max(map(len, self.rows.values())) >= ROWS:
@@ -205,17 +182,17 @@ class _Writer:
             elif tag in ("journal", "booktitle") and not venue:
                 venue = " ".join((child.text or "").split())
         self.publications += 1
-        number, text = self.publications, dblp._title(title)
+        number, text = self.publications, dblp.record_title(title)
         self.rows["publications"].append((number, key, text, int(year) if year and year.isdigit() else None,
-                                          venue, dblp._doi(links), SEPARATOR.join(authors), SEPARATOR.join(editors)))
+                                          venue, dblp.record_doi(links), SEPARATOR.join(authors), SEPARATOR.join(editors)))
         self.rows["titles"].append((number, title_words(text)))
         self.rows["written"].extend((self._name(name), number) for name in authors)
 
     def _person(self, element, pid: str) -> None:
         self.persons += 1
         target = (element.findtext("crossref") or "").strip()
-        if target.startswith(dblp._HOMEPAGES):
-            self.rows["persons"].append((pid, target[len(dblp._HOMEPAGES):], 0, "", "", ""))
+        if target.startswith(dblp.HOMEPAGES):
+            self.rows["persons"].append((pid, target[len(dblp.HOMEPAGES):], 0, "", "", ""))
             return
         names = [(child.text or "").strip() for child in element if child.tag == "author"]
         notes = [(note.text or "").strip() for note in element
@@ -228,7 +205,7 @@ class _Writer:
         for name in names:
             self._name(name)
             self.rows["keyed"].append((dblp.fold(dblp.base_name(name)), 1, pid))
-            self.rows["keyed"].extend((key, 0, pid) for key in dblp._umlaut_keys(name))
+            self.rows["keyed"].extend((key, 0, pid) for key in dblp.umlaut_keys(name))
 
     def _name(self, name: str) -> int:
         return self.names.setdefault(name, len(self.names) + 1)
@@ -255,7 +232,7 @@ def _elements(dump: Path, dtd: Path, tell: Callable[[str], None]) -> Iterator:
         handle: BinaryIO = gzip.GzipFile(fileobj=raw) if dump.suffix == ".gz" else raw
         events = etree.iterparse(handle, events=("end",), tag=dblp.RECORDS, load_dtd=True, resolve_entities=True,
                                  no_network=True, huge_tree=True)
-        events.resolvers.add(dblp._DtdResolver(dtd))
+        events.resolvers.add(dblp.DtdResolver(dtd))
         for _, element in events:
             yield element
             # Clearing each record and its finished siblings keeps the memory flat over the dump.
@@ -332,20 +309,20 @@ class Database:
 
     def person(self, pid: str) -> PersonRecord | None:
         """Return the person record of a dblp person ID, also of a merged record, or None."""
-        found = _Found()
+        found = PersonRecords()
         self._follow(dblp.parse_pid(pid) or pid, found)
         return next(iter(found.records.values()), None)
 
     def persons(self, name: str) -> list[PersonRecord]:
         """Return each person record under a name, its spellings, or its first and last name, homonyms apart."""
-        found = _Found()
+        found = PersonRecords()
         self._named(name, found)
         return [found.records[pid] for pid in sorted(found.records)]
 
     def index(self, people: Iterable[Person]) -> DblpIndex:
-        """Return the index that dblp.build_index reads from the dump for the people, without reading the dump."""
+        """Return the dblp identity of each person and the publications under the dblp names of each."""
         people = list({dblp.person_key(p): p for p in people}.values())
-        found = _Found()
+        found = PersonRecords()
         for person in people:
             pid, orcid = dblp.parse_pid(person.dblp), dblp.parse_orcid(person.dblp)
             if pid:
@@ -354,7 +331,7 @@ class Database:
             if orcid:
                 self._listing(orcid, found)
             self._named(person.name, found)
-        identities = {dblp.person_key(p): dblp._resolve(p, found) for p in people}
+        identities = {dblp.person_key(p): dblp.resolve(p, found) for p in people}
         held = {name for identity in identities.values() for name in identity.names}
         names: dict[str, list[str]] = {}
         for p in people:
@@ -362,9 +339,9 @@ class Database:
         publications = {r.key: Publication(r.key, r.year, r.title, r.doi, r.authors) for r in self.publications(held)}
         return DblpIndex(publications=publications, identities=identities, names=names, source=str(self.path))
 
-    def _follow(self, pid: str, found: _Found) -> None:
+    def _follow(self, pid: str, found: PersonRecords) -> None:
         """Gather the record of a person ID, through the crossref of each merged record on the way."""
-        for _ in range(dblp.MAX_SCANS + 2):
+        for _ in range(dblp.MAX_REDIRECTS):
             row = self.connection.execute(f"select {_PERSON_COLUMNS} from persons where pid = ?", (pid,)).fetchone()
             if row is None:
                 return
@@ -373,19 +350,20 @@ class Database:
                 return
             found.redirects[pid] = pid = row[1]
 
-    def _named(self, name: str, found: _Found) -> None:
-        """Gather the records of a name as dblp.build_index reads them, by the whole name and by its loose keys."""
+    def _named(self, name: str, found: PersonRecords) -> None:
+        """Gather the records of a name, by the whole name and by its loose keys."""
         exact = dblp.fold(name)
         found.by_name[exact] = self._pids(exact, 1)
-        for key in dblp._umlaut_keys(name):
+        keys = dblp.umlaut_keys(name)
+        for key in keys:
             found.by_loose[key] = self._pids(key, 0)
-        wanted = {pid for pids in (*found.by_loose.values(), found.by_name[exact]) for pid in pids}
+        wanted = {pid for pids in (*(found.by_loose[key] for key in keys), found.by_name[exact]) for pid in pids}
         wanted -= found.records.keys()
         for row in self._many(f"select {_PERSON_COLUMNS} from persons where pid in ({{}})", sorted(wanted), whole=True):
             found.records[row[0]] = _person(row)
 
-    def _listing(self, orcid: str, found: _Found) -> None:
-        """Gather the first record of the dump that lists an ORCID iD, as dblp.build_index keeps it."""
+    def _listing(self, orcid: str, found: PersonRecords) -> None:
+        """Gather the first record of the dump that lists an ORCID iD."""
         row = self.connection.execute("select pid from person_orcids where orcid = ?", (orcid,)).fetchone()
         if row is not None:
             found.by_orcid[orcid] = row[0]
