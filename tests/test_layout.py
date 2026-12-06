@@ -521,3 +521,18 @@ def test_rule_that_the_template_sets_stays_an_error():
     measured = layout.Layout(total_pages=3, main_pages=3, paper_size=(792, 612), columns=2, words=3000)
     found = {f.check: f.severity for f in layout.evaluate(measured, venue.format, "Abstract")}
     assert (found["layout.paper-size"], found["layout.columns"]) == (Severity.ERROR, Severity.ERROR)
+
+
+def test_pages_of_images_or_drawings_after_the_references_count_as_main_text(tmp_path):
+    with pymupdf.open(PAPERS / "ieee-refs-start-p10.pdf") as document:
+        picture = document[1].get_pixmap(dpi=40)
+        for _ in range(2):
+            document.new_page(width=612, height=792).insert_image(pymupdf.Rect(36, 36, 576, 756), pixmap=picture)
+        document.new_page(width=612, height=792).draw_rect(pymupdf.Rect(72, 72, 540, 400), color=(0, 0, 0),
+                                                           fill=(0.2, 0.4, 0.8))
+        document.new_page(width=612, height=792)
+        document.save(tmp_path / "image-appendix.pdf")
+    result = layout.inspect(Paper(1, tmp_path / "image-appendix.pdf"), profile.load("icse-2027"))
+    assert (result.layout.total_pages, result.layout.main_pages, result.layout.blank_pages) == (16, 13, 1)
+    assert [f.message for f in result.findings if f.check in ("layout.main-pages", "layout.blank-pages")] == [
+        "13 pages of main text, limit 10", "1 blank page(s)"]
