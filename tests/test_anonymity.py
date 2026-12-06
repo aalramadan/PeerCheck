@@ -522,6 +522,45 @@ def test_glyphs_drawn_twice_for_bold_type_are_read_once():
         assert anonymity.page_text(page) == "Lena Brandt\n"
 
 
+def test_gap_as_wide_as_the_expected_space_joins_the_words():
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 100), "LENA", fontsize=10)
+        end = 72 + pymupdf.get_text_length("LENA", fontsize=10)
+        page.insert_text((end + 10 * anonymity.SPACE_WIDTH / 2 + 5e-4, 100), "BRANDT", fontsize=10)
+        assert anonymity.page_text(page) == "LENABRANDT\n"
+
+
+def two_words_with_widths(unicode_map: bytes) -> str:
+    """Return the page text of two words 1.5 points apart in a font with Widths and the given ToUnicode map."""
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 100), "LENA", fontsize=10)
+        end = 72 + pymupdf.get_text_length("LENA", fontsize=10)
+        page.insert_text((end + 1.5, 100), "BRANDT", fontsize=10)
+        font = page.get_fonts()[0][0]
+        helvetica = pymupdf.Font("helv")
+        widths = " ".join(str(round(helvetica.glyph_advance(code) * 1000)) for code in range(32, 91))
+        document.xref_set_key(font, "FirstChar", "32")
+        document.xref_set_key(font, "LastChar", "90")
+        document.xref_set_key(font, "Widths", f"[{widths}]")
+        if unicode_map:
+            stream = document.get_new_xref()
+            document.update_object(stream, "<<>>")
+            document.update_stream(stream, b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange "
+                                   + unicode_map + b" endcmap")
+            document.xref_set_key(font, "ToUnicode", f"{stream} 0 R")
+        return anonymity.page_text(page)
+
+
+def test_font_without_unicode_map_takes_the_width_of_code_32_as_space():
+    assert two_words_with_widths(b"") == "LENA BRANDT\n"
+
+
+def test_font_whose_unicode_map_has_no_space_takes_the_average_width_as_space():
+    assert two_words_with_widths(b"1 beginbfrange <21> <5A> <0021> endbfrange") == "LENABRANDT\n"
+
+
 @needs_jar
 @pytest.mark.parametrize("pdf", sorted(IDENTITY.glob("*.pdf")) + sorted(SAMPLES.glob("*.pdf"))
                          + [PAPERS / "acm-small-review.pdf", PAPERS / "ieee-refs-start-p10.pdf"],

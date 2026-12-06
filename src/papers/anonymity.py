@@ -56,7 +56,12 @@ SPACING_TOLERANCE, AVERAGE_CHAR_TOLERANCE, SAME_BASELINE = 0.5, 0.3, 0.1
 # The share of the font size that PDFBox takes as the width of a space and the height of a glyph in a font whose
 # dictionary gives neither, such as Times-Roman.
 SPACE_WIDTH, GLYPH_HEIGHT = 0.25, 0.56
-TEXT_FLAGS = pymupdf.TEXT_INHIBIT_SPACES | pymupdf.TEXT_PRESERVE_WHITESPACE
+SPACE_MAPPING = re.compile(rb"<([0-9A-Fa-f]{2,4})>\s*<0020>")
+DIFFERENCE_32 = re.compile(r"(?<![\d.])32\s*/")
+# PDFBox computes in 32-bit floats, where a gap as wide as the space it expects reads as equal, not wider.
+ROUNDING = 1e-3
+# PDFBox spells out a ligature, such as U+FB01, in the line it writes.
+PRESENTATION_FORMS = re.compile("[\ufb00-\ufdff\ufe70-\ufeff]")
 NUMBER = re.compile(r"-?\d+(?:\.\d*)?|-?\.\d+")
 # The combining forms that PDFBox gives a spacing accent that overlaps a letter, DIACRITICS in TextPosition.java.
 COMBINING = {"`": "\u0300", "\u02cb": "\u0300", "'": "\u0301", "\u02b9": "\u0301", "\u02ca": "\u0301",
@@ -498,7 +503,7 @@ def page_text(page: pymupdf.Page) -> str:
             if not _overlap(glyph.y, glyph.height, max_y, max_height):
                 lines.append("".join(line))
                 line, expected, max_y, max_height = [], None, None, None
-            if expected is not None and expected < glyph.x and not last.text.endswith(" "):
+            if expected is not None and expected < glyph.x - ROUNDING and not last.text.endswith(" "):
                 line.append(" ")
         max_y = glyph.y if max_y is None else max(max_y, glyph.y)
         end_x = glyph.x + glyph.width
@@ -507,7 +512,8 @@ def page_text(page: pymupdf.Page) -> str:
         last, word_spacing = glyph, space
     if last is not None:
         lines.append("".join(line))
-    return "".join(text + "\n" for text in lines)
+    text = "".join(row + "\n" for row in lines)
+    return PRESENTATION_FORMS.sub(lambda form: unicodedata.normalize("NFKC", form[0]), text)
 
 
 def _font_metrics(page: pymupdf.Page) -> dict[str, tuple[float, float]]:
@@ -517,7 +523,9 @@ def _font_metrics(page: pymupdf.Page) -> dict[str, tuple[float, float]]:
     for xref, _, _, name, _, _ in page.get_fonts():
         widths = _numbers(document, xref, "Widths")
         first = document.xref_get_key(xref, "FirstChar")[1]
-        space = widths[32 - int(first)] if first.isdigit() and 0 <= 32 - int(first) < len(widths) else 0.0
+        offset = int(first) if first.isdigit() else 0
+        code = _space_code(document, xref)
+        space = widths[code - offset] if code is not None and 0 <= code - offset < len(widths) else 0.0
         drawn = [width for width in widths if width > 0]
         if space <= 0:
             space = sum(drawn) / len(drawn) if drawn else SPACE_WIDTH * 1000
@@ -534,6 +542,19 @@ def _font_metrics(page: pymupdf.Page) -> dict[str, tuple[float, float]]:
             height = (ascent - descent) / 2
         metrics[name.partition("+")[2] or name] = (space / 1000, height / 1000)
     return metrics
+
+
+def _space_code(document: pymupdf.Document, xref: int) -> int | None:
+    """Return the code whose width PDFBox takes as the space of a font: the code that its ToUnicode map reads as a
+    space, else 32 when the font has no such map or its encoding names code 32."""
+    kind, value = document.xref_get_key(xref, "ToUnicode")
+    if kind != "xref":
+        return 32
+    mapped = SPACE_MAPPING.search(document.xref_stream(int(value.split()[0])) or b"")
+    if mapped:
+        return int(mapped[1], 16)
+    # PDFBox then reads the width of code 32 from the font program, which holds it only if the encoding names it.
+    return 32 if DIFFERENCE_32.search(document.xref_get_key(xref, "Encoding/Differences")[1]) else None
 
 
 def _numbers(document: pymupdf.Document, xref: int, key: str) -> list[float]:
@@ -558,31 +579,33 @@ def _glyphs(page: pymupdf.Page) -> list[Glyph]:
     metrics = _font_metrics(page)
     previous: Glyph | None = None
     previous_mark = False
-    for block in page.get_text("rawdict", flags=TEXT_FLAGS)["blocks"]:
-        for line in block.get("lines", ()):
-            for span in line["spans"]:
-                size, font = span["size"], span["font"]
-                space, height = metrics.get(font, (SPACE_WIDTH, GLYPH_HEIGHT))
-                for char in span["chars"]:
-                    text, (x, y), box = char["c"], char["origin"], char["bbox"]
-                    width = abs(box[2] - box[0])
-                    tolerance = width / 3
-                    # Only a glyph that does not run on from the one before can stand on an earlier one.
-                    flowing = previous is not None and y == previous.y and x >= previous.x + previous.width - tolerance
-                    if not flowing and _drawn_before(drawn, text, x, y, tolerance):
-                        continue
-                    drawn.setdefault((text, math.floor(y)), []).append((x, y))
-                    glyph = Glyph(text, x, y, width, size * height, size, font, space)
-                    mark = _is_diacritic(text)
-                    if previous is not None and mark and _contains(previous, glyph):
-                        previous.text += _combining(text)
-                        continue
-                    if previous is not None and previous_mark and _contains(glyph, previous):
-                        glyph.text += _combining(previous.text)
-                        glyphs[-1] = glyph
-                    else:
-                        glyphs.append(glyph)
-                    previous, previous_mark = glyph, mark
+    for span in page.get_texttrace():
+        size, font = span["size"], span["font"]
+        space, height = metrics.get(font, (SPACE_WIDTH, GLYPH_HEIGHT))
+        for code, glyph_id, (x, y), box in span["chars"]:
+            text = chr(code)
+            if glyph_id < 0 and previous is not None:
+                # A glyph with several characters, such as a ligature that ToUnicode spells as fi.
+                previous.text += text
+                continue
+            width = abs(box[2] - box[0])
+            tolerance = width / 3
+            # Only a glyph that does not run on from the one before can stand on an earlier one.
+            flowing = previous is not None and y == previous.y and x >= previous.x + previous.width - tolerance
+            if not flowing and _drawn_before(drawn, text, x, y, tolerance):
+                continue
+            drawn.setdefault((text, math.floor(y)), []).append((x, y))
+            glyph = Glyph(text, x, y, width, size * height, size, font, space)
+            mark = _is_diacritic(text)
+            if previous is not None and mark and _contains(previous, glyph):
+                previous.text += _combining(text)
+                continue
+            if previous is not None and previous_mark and _contains(glyph, previous):
+                glyph.text += _combining(previous.text)
+                glyphs[-1] = glyph
+            else:
+                glyphs.append(glyph)
+            previous, previous_mark = glyph, mark
     return glyphs
 
 
@@ -597,7 +620,7 @@ def _drawn_before(drawn: dict[tuple[str, int], list[tuple[float, float]]], text:
 
 
 def _is_diacritic(text: str) -> bool:
-    return len(text) == 1 and not text.isalnum() and unicodedata.category(text) in ("Mn", "Sk", "Lm")
+    return len(text) == 1 and not (text.isascii() and text.isalnum()) and unicodedata.category(text) in ("Mn", "Sk", "Lm")
 
 
 def _combining(text: str) -> str:
