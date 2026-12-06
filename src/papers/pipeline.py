@@ -215,11 +215,12 @@ def _keys(papers: list[Paper], profile: Profile, names: tuple[str, ...]) -> dict
     """Return the key of each paper for each kind of saved result, which changes with the PDF, with the settings
     that the result depends on, and with the version of the checks."""
     code, rules = saved_results.code_digest(), dataclasses.asdict(profile)
+    lookups = (profile.options("references"), references.result_basis(profile.options("references")))
     keys: dict[str, dict[int, str]] = {"paper": {}, "references": {}}
     for paper in papers:
         pdf = saved_results.file_digest(paper.pdf)
         keys["paper"][paper.paper_id] = saved_results.digest(code, pdf, paper.title, paper.authors, rules, names)
-        keys["references"][paper.paper_id] = saved_results.digest(code, pdf, profile.options("references"))
+        keys["references"][paper.paper_id] = saved_results.digest(code, pdf, lookups)
     return keys
 
 
@@ -258,7 +259,8 @@ def _batch_check(name: str, check, papers: list[Paper], profile: Profile, folder
     """Run a check that takes all papers in one run on the papers without a saved result.
 
     A failure inside the check never stops the batch: each paper then carries the reason as a check that did not
-    run. Such a result is not saved, therefore the next run tries again."""
+    run. Such a result is not saved, and neither is one with a lookup that a source left unanswered, therefore the
+    next run tries again."""
     results, pending = {}, []
     for paper in papers:
         record = kept.get(paper.paper_id, name, keys.get(paper.paper_id, ""))
@@ -277,7 +279,7 @@ def _batch_check(name: str, check, papers: list[Paper], profile: Profile, folder
         found = {paper.paper_id: [Finding(f"{name}.error", Severity.WARNING, reason)] for paper in pending}
     for paper in pending:
         results[paper.paper_id] = found.get(paper.paper_id, [])
-        if not failed_checks(results[paper.paper_id]):
+        if not failed_checks(results[paper.paper_id]) and not references.repeats_lookups(results[paper.paper_id]):
             kept.put(paper.paper_id, name, keys.get(paper.paper_id, ""),
                      [finding.as_record() for finding in results[paper.paper_id]])
     return results

@@ -43,7 +43,8 @@ RETIRED_OPTIONS = ("local_corpus", "timeout", "binary", "dblp_db", "acl_db", "ar
 EVIDENCE_LIMIT, TITLE_LIMIT, NAMES_LIMIT = 200, 90, 4
 UNCONFIRMED = ("not found, as is common for a book, a report, a talk, a web page, a dataset, a title of fewer than "
                "four words, or a work registered in another script or at another DOI agency")
-FAILED_LOOKUP = "not looked up, since the lookup failed at {sources}. A later run repeats the lookup"
+REPEATED = "A later run repeats the lookup"
+FAILED_LOOKUP = "not looked up, since the lookup failed at {sources}. " + REPEATED
 OPENALEX_KEY_NOTE = ("OpenAlex did not answer every request. A free key in OPENALEX_KEY raises its daily limit from 100 "
                      "to 1,000 searches.")
 PASSED_OVER = ("not looked up. Such an entry hides a work for the review, names a web page, or bears no title of four "
@@ -233,6 +234,26 @@ def settings_from(options: dict) -> Settings:
         retraction_csv=Path(options.get("retraction_csv") or cache / "retraction_watch.csv").expanduser(),
         index_cache=cache / "index-lookups.sqlite",
     )
+
+
+def result_basis(options: dict) -> tuple:
+    """Return what the findings of a paper rest on beside its PDF and the options: the lookups that run and the
+    state of the DBLP database and of the Retraction Watch data. A saved result counts only while these stay."""
+    settings = settings_from(options)
+    return (settings.online, settings.online_titles, _state(settings.database), _state(settings.retraction_csv))
+
+
+def _state(path: Path) -> tuple[int, int] | None:
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return (status.st_size, status.st_mtime_ns)
+
+
+def repeats_lookups(findings: list[Finding]) -> bool:
+    """Tell whether a later run would look up more of the references of a paper, since a source did not answer."""
+    return any(finding.check == "references.unchecked" and finding.message.endswith(REPEATED) for finding in findings)
 
 
 def _switch(options: dict, name: str) -> bool:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from peercheck.papers import saved_results
 from peercheck.papers.saved_results import SavedResults
 
@@ -38,6 +40,7 @@ def test_newest_result_of_a_paper_and_stage_replaces_the_older_one(tmp_path):
     saved = SavedResults(path)
     saved.put(1, "paper", "old", "first")
     saved.put(1, "paper", "new", "second")
+    del saved
     again = SavedResults(path)
     assert again.get(1, "paper", "old") is None
     assert again.get(1, "paper", "new") == "second"
@@ -95,3 +98,31 @@ def test_file_digest_follows_the_bytes_of_the_file(tmp_path):
 
 def test_code_digest_is_stable_between_two_calls():
     assert saved_results.code_digest() == saved_results.code_digest()
+
+
+def test_close_keeps_the_results_of_a_kind_that_the_run_left_out(tmp_path):
+    path = tmp_path / "report.jsonl"
+    with SavedResults(path) as first:
+        first.put(1, "paper", "k", "format")
+        first.put(1, "references", "k", "lookups of an hour")
+        first.put(0, "editlens 1f", "model", "verdict")
+        first.put(0, "cocodet 1f", "model", "verdict")
+        first.put(0, "cocodet 2a", "model", "verdict of a review that goes")
+    with SavedResults(path) as second:
+        assert second.get(1, "paper", "k") == "format"
+        assert second.get(0, "cocodet 1f", "model") == "verdict"
+    with SavedResults(path) as third:
+        assert third.get(1, "references", "k") == "lookups of an hour"
+        assert third.get(0, "editlens 1f", "model") == "verdict"
+        assert third.get(0, "cocodet 2a", "model") is None
+
+
+@pytest.mark.skipif(saved_results.fcntl is None, reason="needs the file locks of POSIX")
+def test_second_run_on_the_same_report_stops_while_the_first_one_goes_on(tmp_path):
+    path = tmp_path / "papers-report.resume.jsonl"
+    with SavedResults(path) as first:
+        with pytest.raises(OSError, match="another run of PeerCheck holds papers-report.resume.jsonl"):
+            SavedResults(path)
+        first.put(1, "paper", "k", "kept")
+    with SavedResults(path) as later:
+        assert later.get(1, "paper", "k") == "kept"

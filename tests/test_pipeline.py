@@ -339,6 +339,51 @@ def test_references_of_a_checked_pdf_are_not_looked_up_again(tmp_path, monkeypat
     assert [result.findings[-1].check for result in run.results] == ["references.summary"] * 3
 
 
+def _reference_batches(monkeypatch, findings=()):
+    """Stand in for the reference check and return the papers of each of its runs."""
+    batches = []
+
+    def check_batch(papers, venue, folder):
+        batches.append([paper.paper_id for paper in papers])
+        return {paper.paper_id: [*findings, Finding("references.summary", Severity.INFO, "looked up")]
+                for paper in papers}
+
+    monkeypatch.setattr(pipeline.references, "check_batch", check_batch)
+    return batches
+
+
+def test_references_are_looked_up_again_once_the_lookups_go_online(tmp_path, monkeypatch):
+    batches = _reference_batches(monkeypatch)
+    pdfs, saved = _hidden_text_papers(tmp_path, "h01-white.pdf"), tmp_path / "saved.jsonl"
+    pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references"], saved=saved)
+    monkeypatch.delenv(tools.OFFLINE)
+    for _ in range(2):
+        pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references"], saved=saved)
+    assert batches == [[1], [1]]
+
+
+def test_references_are_looked_up_again_after_new_data_of_the_reference_check(tmp_path, monkeypatch):
+    batches = _reference_batches(monkeypatch)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    pdfs, saved = _hidden_text_papers(tmp_path, "h01-white.pdf"), tmp_path / "saved.jsonl"
+    pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references"], saved=saved)
+    database = pipeline.references.settings_from({}).database
+    database.parent.mkdir(parents=True)
+    database.write_bytes(b"a newer copy of DBLP")
+    for _ in range(2):
+        pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references"], saved=saved)
+    assert batches == [[1], [1]]
+
+
+def test_references_whose_lookup_failed_are_looked_up_again_by_the_next_run(tmp_path, monkeypatch):
+    failed = Finding("references.unchecked", Severity.INFO, "Reference [3] was " + pipeline.references.FAILED_LOOKUP)
+    batches = _reference_batches(monkeypatch, [failed])
+    pdfs, saved = _hidden_text_papers(tmp_path, "h01-white.pdf"), tmp_path / "saved.jsonl"
+    for _ in range(2):
+        pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references"], saved=saved)
+    assert batches == [[1], [1]]
+
+
 def _template(tmp_path, rules):
     path = tmp_path / "venue.yaml"
     path.write_text(yaml.safe_dump({"format": rules, "checks": {"layout": None}}))

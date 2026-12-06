@@ -5,9 +5,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Self
+
+try:
+    import fcntl
+except ImportError:
+    # Windows has no such locks, therefore two runs on one report are not told apart there.
+    fcntl = None
 
 CHUNK_BYTES = 1 << 20
 _PACKAGE = Path(__file__).resolve().parent.parent
@@ -17,23 +24,24 @@ class SavedResults:
     """The results of the stages of each paper, kept in a file of JSON lines that grows as the run goes on.
 
     A result counts only under the key that it was saved with, which names the PDF, the settings, and the version of
-    the checks behind it. The file needs no orderly end, since a line that a stopped run cut short is passed over."""
+    the checks behind it. The file needs no orderly end, since a line that a stopped run cut short is passed over.
+    A stage names the kind of its result in its first word, such as references or the detector of a verdict. One run
+    at a time holds the file, and a second run on the same report stops with an OSError."""
 
     def __init__(self, path: Path):
         self.path = path
         self._records: dict[tuple[int, str], tuple[str, object]] = {}
         self._used: set[tuple[int, str]] = set()
         self._lock = threading.Lock()
-        if path.is_file():
-            with path.open(encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    try:
-                        record = json.loads(line)
-                        self._records[(int(record["paper"]), str(record["stage"]))] = (record["key"], record["result"])
-                    except (ValueError, KeyError, TypeError):
-                        continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._handle = path.open("a", encoding="utf-8")
+        self._handle = _opened_by_one_run(path)
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                    self._records[(int(record["paper"]), str(record["stage"]))] = (record["key"], record["result"])
+                except (ValueError, KeyError, TypeError):
+                    continue
 
     def get(self, paper_id: int, stage: str, key: str) -> object | None:
         """Return the saved result of one stage of a paper, or None when none was saved under this key."""
@@ -52,11 +60,20 @@ class SavedResults:
             self._handle.flush()
 
     def close(self) -> None:
-        """Rewrite the file with the results that this run read or saved, which drops those of removed PDFs."""
-        self._handle.close()
+        """Rewrite the file without the results of removed PDFs and reviews.
+
+        Of each kind of result that this run read or saved, only the results that it used stay. A kind that the run
+        left out stays whole, such as the references of a run without the reference check."""
+        kinds = {_kind(stage) for _paper, stage in self._used}
+        kept = sorted(place for place in self._records if place in self._used or _kind(place[1]) not in kinds)
         partial = self.path.with_name(self.path.name + ".partial")
-        partial.write_text("".join(self._line(*place) + "\n" for place in sorted(self._used)), encoding="utf-8")
+        partial.write_text("".join(self._line(*place) + "\n" for place in kept), encoding="utf-8")
+        if fcntl is None:
+            # Windows replaces no file that is open.
+            self._handle.close()
+        # The lock ends after the new file stands, so that no other run opens the file that goes.
         partial.replace(self.path)
+        self._handle.close()
 
     def __enter__(self) -> Self:
         return self
@@ -71,6 +88,28 @@ class SavedResults:
     def _line(self, paper_id: int, stage: str) -> str:
         key, result = self._records[(paper_id, stage)]
         return json.dumps({"paper": paper_id, "stage": stage, "key": key, "result": result}, ensure_ascii=False)
+
+
+def _kind(stage: str) -> str:
+    return stage.partition(" ")[0]
+
+
+def _opened_by_one_run(path: Path):
+    """Open the file for appending and take its lock, which ends with the process."""
+    while True:
+        handle = path.open("a", encoding="utf-8")
+        if fcntl is None:
+            return handle
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            raise OSError(f"another run of PeerCheck holds {path.name}; wait for its end, or give this run another "
+                          "report with --out") from None
+        # A run that ended in between replaced the file, and its lock sat on the file that went.
+        if os.fstat(handle.fileno()).st_ino == path.stat().st_ino:
+            return handle
+        handle.close()
 
 
 class NoResults:
