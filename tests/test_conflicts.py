@@ -674,6 +674,14 @@ class TestRows:
             "testville"),
         ]
 
+    def test_line_breaks_of_an_input_cell_fold_to_spaces_in_the_rows(self):
+        author = Person("Ada", "One", affiliation="Department of Computer Science\nNorthgate University")
+        member = Person("Bo", "Two\nThree", affiliation="School of Computing\r\nNorthgate University")
+        row = conflicts.rows(conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS))[0]
+        assert (row["PC member"], row["Reasons"]) == ("Bo Two Three", (
+            "affiliation: Bo Two Three (School of Computing Northgate University) and Ada One (Department of Computer "
+            "Science Northgate University) share the words northgate"))
+
     def test_conflicts_come_strongest_first_and_then_by_paper(self, index):
         ordered = conflicts.find_conflicts(AUTHORS, COMMITTEE, index, options=OPTIONS)
         assert [(c.rank, c.paper_id, c.member.name) for c in ordered] == [

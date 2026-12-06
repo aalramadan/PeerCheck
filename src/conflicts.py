@@ -292,11 +292,15 @@ def find_conflicts(
 
 
 def rows(conflicts: list[Conflict]) -> list[dict[str, str]]:
-    """Return the conflicts as rows for a report, keyed by the names of COLUMNS, each reason after its kind."""
+    """Return the conflicts as rows for a report, keyed by the names of COLUMNS, each reason on a line after its kind.
+
+    Line breaks of the input, such as those of a cell of two lines, become spaces, so that each reason stays one line.
+    """
     return [
         dict(zip(COLUMNS, (
-            str(c.rank), str(c.paper_id), c.member.name, c.member.email, "; ".join(p.name for p in c.others),
-            "; ".join(c.kinds), c.matches, "\n".join(f"{kind}: {reason}" for kind, reason in c.reasons),
+            str(c.rank), str(c.paper_id), _one_line(c.member.name), _one_line(c.member.email),
+            "; ".join(_one_line(p.name) for p in c.others), "; ".join(c.kinds), _one_line(c.matches),
+            "\n".join(f"{kind}: {_one_line(reason)}" for kind, reason in c.reasons),
         )))
         for c in conflicts
     ]
@@ -617,6 +621,10 @@ def _match(profile: _Profile) -> str:
     if profile.method == "pid not found":
         return f"dblp {profile.pid} not found"
     return "not in dblp"
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _counted(count: int, noun: str, plural: str = "") -> str:

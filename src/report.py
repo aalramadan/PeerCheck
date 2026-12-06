@@ -257,18 +257,17 @@ def write_rows_html(out: Path, title: str, rows: list[dict], findings: dict[str,
     _write_html(out, title, columns, records, list(notes or []))
 
 
-def write_conflicts_html(out: Path, rows: list[dict], notes: list[str]) -> None:
+def write_conflicts_html(out: Path, rows: list[dict], reasons: list[tuple[tuple[str, str], ...]],
+                         notes: list[str]) -> None:
     """Write a self-contained HTML page of the conflicts, one row per conflict with its reasons as findings.
 
-    Each line of Reasons starts with its kind, such as co-author:, which gives the code and the severity of its
-    finding. The notes stand above the table."""
+    reasons holds the kind and the text of each reason of each row, in the order of the rows. The kind, such as
+    co-author, gives the code and the severity of its finding. The notes stand above the table."""
     records = []
-    for row in rows:
-        findings = []
-        for line in str(row.get("Reasons") or "").splitlines():
-            kind, _, reason = line.partition(": ")
-            severity = Severity.ERROR if kind in CONFLICT_ERRORS else Severity.WARNING
-            findings.append(Finding(f"conflict.{kind.replace(' ', '-')}", severity, reason))
+    for row, found in zip(rows, reasons, strict=True):
+        findings = [Finding(f"conflict.{kind.replace(' ', '-')}",
+                            Severity.ERROR if kind in CONFLICT_ERRORS else Severity.WARNING, reason)
+                    for kind, reason in found]
         records.append(([row.get(name) for name in CONFLICT_COLUMNS], findings))
     _write_html(out, "PeerCheck, Conflicts of interest", CONFLICT_COLUMNS, records, [], notes)
 

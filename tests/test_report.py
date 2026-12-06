@@ -227,7 +227,9 @@ def test_html_page_of_conflicts_flags_each_conflict_with_its_reasons(tmp_path):
              "With": "Jun Takeda", "Kinds": "email domain; affiliation", "DBLP": "",
              "Reasons": "email domain: Ana Ruiz and Jun Takeda share the email domain riverside.example\n"
                         "affiliation: Ana Ruiz and Jun Takeda share the words riverside"}]
-    report.write_conflicts_html(out, rows, ["1 possible conflict: 1 email domain.", "DBLP was not used."])
+    reasons = [(("email domain", "Ana Ruiz and Jun Takeda share the email domain riverside.example"),
+                ("affiliation", "Ana Ruiz and Jun Takeda share the words riverside"))]
+    report.write_conflicts_html(out, rows, reasons, ["1 possible conflict: 1 email domain.", "DBLP was not used."])
     page = out.read_text()
     assert "PeerCheck, Conflicts of interest" in page and "1 rows, 1 need review" in page and "2 finding(s)" in page
     assert "share the email domain riverside.example" in page and "share the words riverside" in page
@@ -240,7 +242,8 @@ def test_html_page_of_conflicts_marks_authors_and_coauthors_as_errors_under_the_
     rows = [{"Rank": "2", "Paper": "1", "PC member": "Ana Ruiz", "With": "Jun Takeda", "Kinds": "co-author; same name",
              "DBLP": "Ana Ruiz: dblp 12/1 by name", "Reasons": "co-author: Ana Ruiz and Jun Takeda wrote 1 dblp paper "
              "together since 2023: A Study (2024, dblp conf/x/1)\nsame name: Ana Ruiz has the same name as an author"}]
-    report.write_conflicts_html(out, rows, [])
+    reasons = [tuple(tuple(line.split(": ", 1)) for line in rows[0]["Reasons"].splitlines())]
+    report.write_conflicts_html(out, rows, reasons, [])
     page = out.read_text()
     assert 'data-sev="error warning" data-codes="conflict.co-author conflict.same-name"' in page
     assert "<td>Ana Ruiz: dblp 12/1 by name</td>" in page and "<button type=\"button\">Rank</button>" in page
@@ -253,10 +256,22 @@ def test_html_page_of_conflicts_marks_a_possible_coauthor_as_a_warning_under_its
              "DBLP": "Ana Ruiz: 3 dblp records of this name", "Reasons": "possible co-author: Ana Ruiz bears a name "
              "that 3 dblp person records hold, and one of them, dblp 12/1 (Ana Ruiz 0001), wrote 1 dblp paper with "
              "Jun Takeda since 2023: A Study (2024, dblp conf/x/1); confirm whether Ana Ruiz is that person"}]
-    report.write_conflicts_html(out, rows, [])
+    reasons = [(("possible co-author", rows[0]["Reasons"].removeprefix("possible co-author: ")),)]
+    report.write_conflicts_html(out, rows, reasons, [])
     page = out.read_text()
     assert 'data-sev="warning" data-codes="conflict.possible-co-author"' in page
     assert "one of them, dblp 12/1 (Ana Ruiz 0001), wrote 1 dblp paper" in page
+
+
+def test_html_page_of_conflicts_takes_each_kind_from_its_reason_and_never_from_the_text(tmp_path):
+    out = tmp_path / "conflicts.html"
+    reason = "Ana Ruiz (School of Computing\nNorthgate: University) and Jun Takeda share the words northgate"
+    rows = [{"Rank": "6", "Paper": "1", "PC member": "Ana Ruiz", "With": "Jun Takeda", "Kinds": "affiliation",
+             "DBLP": "", "Reasons": f"affiliation: {reason}"}]
+    report.write_conflicts_html(out, rows, [(("affiliation", reason),)], [])
+    page = out.read_text()
+    assert 'data-codes="conflict.affiliation"' in page and "1 finding(s)" in page
+    assert 'data-code="conflict.affiliation"' in page and "conflict.Northgate" not in page
 
 
 def test_html_page_offers_a_dark_theme_and_shows_no_file_names(tmp_path):
