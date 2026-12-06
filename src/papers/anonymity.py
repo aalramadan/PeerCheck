@@ -20,6 +20,7 @@ import pymupdf
 
 from peercheck.findings import Finding, Severity
 from peercheck.models import Paper, Person
+from peercheck.papers.layout import is_references_heading
 from peercheck.profile import Profile
 
 CHECK = "anonymity"
@@ -99,8 +100,6 @@ MISSING_VALUES = frozenset({"n/a", "na", "none", "unknown", "-"})
 PLACEHOLDER = re.compile(r"anon|anonymous|anonymi[sz]ed|doe|blind|blinded|nn|nobody|none|email|firstname|lastname|xyz"
                          r"|x{3,}|authors?|example|domain|address|review")
 ACM_PERMISSIONS = re.compile(r"(?<![\w.])permissions@acm\.org(?!\w)", re.IGNORECASE | re.ASCII)
-REFERENCES_HEADING = re.compile(rf"^{JAVA_SPACE}*(?:REFERENCES|R E F E R E N C E S|PUBLICATIONS){JAVA_SPACE}*$",
-                                re.MULTILINE | re.IGNORECASE | re.ASCII)
 # A local part and a domain label take at most 64 and 63 characters, as in RFC 5321, and a group at most 30 local
 # parts, which keeps the search linear on a long token.
 EMAIL_NAME = r"\w[\w.\-]{0,63}"
@@ -994,12 +993,22 @@ def _acknowledgments(reader: PaperReader) -> list[tuple[str, str, int | None]]:
             for text in [reader.folded(number)] for m in ACKNOWLEDGMENT_HEADING.finditer(text.folded)]
 
 
+def _reference_headings(text: str) -> list[int]:
+    """Return the place of each line of a text that is the heading of a reference list."""
+    places, place = [], 0
+    for line in text.split("\n"):
+        if is_references_heading(line):
+            places.append(place)
+        place += len(line) + 1
+    return places
+
+
 def _references_start(reader: PaperReader) -> tuple[int, int]:
-    """Return the last page with a REFERENCES heading and the place of the heading there, or 0 and -1."""
+    """Return the last page with a heading of the reference list and the place of the heading there, or 0 and -1."""
     for number in range(reader.page_count, 0, -1):
-        heading = REFERENCES_HEADING.search(reader.text(number))
-        if heading:
-            return number, heading.start()
+        places = _reference_headings(reader.text(number))
+        if places:
+            return number, places[0]
     return 0, -1
 
 

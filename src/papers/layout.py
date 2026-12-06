@@ -23,7 +23,9 @@ from peercheck.papers import page_measures, style_rules
 from peercheck.papers.page_measures import READ_ERRORS
 from peercheck.profile import FormatRules, Profile
 
-REFERENCES = re.compile(r"^(references|bibliography|r e f e r e n c e s)$")
+# The heading of a reference list, with an optional section number, as 9. References, Bibliography, or R E F E R E N C E S.
+REFERENCES_HEADING = re.compile(
+    r"(?:(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z])[.)]?\s+)?(?:references|bibliography|r e f e r e n c e s)", re.IGNORECASE)
 NUMBERING = re.compile(r"^\s*(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z])[.)]?\s+", re.IGNORECASE)
 ABSTRACT = re.compile(r"\babstract\b", re.IGNORECASE)
 # What follows the abstract on a first page: the first section or the top matter of acmart, whose one-column formats
@@ -116,7 +118,7 @@ def measure(report: dict, exempt: tuple[str, ...] = ()) -> Layout:
     for number, page in enumerate(pages, start=1):
         names = [_normalize(h) for h in page.get("headings", [])]
         layout.headings.extend(names)
-        if layout.references_start is None and any(REFERENCES.match(name) for name in names):
+        if layout.references_start is None and any(map(is_references_heading, page.get("headings", []))):
             layout.references_start = number
     if layout.references_start is None:
         layout.references_start = next((n for n, p in enumerate(pages, 1) if p.get("type") == "bib"), None)
@@ -250,6 +252,11 @@ def inspect(paper: Paper, profile: Profile) -> LayoutResult:
     if layout.headings and not all(_holds(heading, layout.headings) for heading in rules.required_headings):
         layout.headings += _section_lines(paper.pdf)
     return LayoutResult(layout, evaluate(layout, rules, _first_page_text(paper.pdf)))
+
+
+def is_references_heading(line: str) -> bool:
+    """Tell whether a line is the heading of a reference list, with or without a section number."""
+    return bool(REFERENCES_HEADING.fullmatch(" ".join(line.split())))
 
 
 def _drawn_pages(pdf: Path, numbers: list[int]) -> list[int]:

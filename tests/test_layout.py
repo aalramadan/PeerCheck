@@ -105,6 +105,33 @@ def test_ieee_paper_with_a_blank_page_after_the_references_keeps_its_page_count(
     assert "layout.main-pages" not in _checks(result)
 
 
+def test_pages_of_images_or_drawings_after_the_references_count_as_main_text(tmp_path):
+    with pymupdf.open(PAPERS / "ieee-refs-start-p10.pdf") as document:
+        picture = document[1].get_pixmap(dpi=40)
+        for _ in range(2):
+            document.new_page(width=612, height=792).insert_image(pymupdf.Rect(36, 36, 576, 756), pixmap=picture)
+        document.new_page(width=612, height=792).draw_rect(pymupdf.Rect(72, 72, 540, 400), color=(0, 0, 0),
+                                                           fill=(0.2, 0.4, 0.8))
+        document.new_page(width=612, height=792)
+        document.save(tmp_path / "image-appendix.pdf")
+    result = layout.inspect(Paper(1, tmp_path / "image-appendix.pdf"), profile.load("icse-2027"))
+    assert (result.layout.total_pages, result.layout.main_pages, result.layout.blank_pages) == (16, 13, 1)
+    assert [f.message for f in result.findings if f.check in ("layout.main-pages", "layout.blank-pages")] == [
+        "13 pages of main text, limit 10", "1 blank page(s)"]
+
+
+@pytest.mark.parametrize("heading", ["REFERENCES", "9. References", "IX. REFERENCES", "Bibliography",
+                                     "R E F E R E N C E S", "A. References"])
+def test_each_form_of_the_reference_heading_starts_the_references(heading):
+    pages = [{}, {}, {"headings": [heading]}, {"type": "bib"}]
+    assert layout.measure({"pages": pages, "w": 4000}).references_start == 3
+
+
+@pytest.mark.parametrize("line", ["References and notes", "The references", "9. Related work"])
+def test_other_lines_are_no_reference_heading(line):
+    assert not layout.is_references_heading(line)
+
+
 @pytest.mark.parametrize(("reported", "points"), [(10.3, 10.0), (9.3, 9.0), (8.3, 8.0), (8.7, 8.3), (11.3, 11.0)])
 def test_measure_turns_the_font_sizes_of_banal_into_points(reported, points):
     measured = layout.measure({"pages": [{"reffontsize": reported}], "bodyfontsize": reported, "w": 900})
@@ -521,18 +548,3 @@ def test_rule_that_the_template_sets_stays_an_error():
     measured = layout.Layout(total_pages=3, main_pages=3, paper_size=(792, 612), columns=2, words=3000)
     found = {f.check: f.severity for f in layout.evaluate(measured, venue.format, "Abstract")}
     assert (found["layout.paper-size"], found["layout.columns"]) == (Severity.ERROR, Severity.ERROR)
-
-
-def test_pages_of_images_or_drawings_after_the_references_count_as_main_text(tmp_path):
-    with pymupdf.open(PAPERS / "ieee-refs-start-p10.pdf") as document:
-        picture = document[1].get_pixmap(dpi=40)
-        for _ in range(2):
-            document.new_page(width=612, height=792).insert_image(pymupdf.Rect(36, 36, 576, 756), pixmap=picture)
-        document.new_page(width=612, height=792).draw_rect(pymupdf.Rect(72, 72, 540, 400), color=(0, 0, 0),
-                                                           fill=(0.2, 0.4, 0.8))
-        document.new_page(width=612, height=792)
-        document.save(tmp_path / "image-appendix.pdf")
-    result = layout.inspect(Paper(1, tmp_path / "image-appendix.pdf"), profile.load("icse-2027"))
-    assert (result.layout.total_pages, result.layout.main_pages, result.layout.blank_pages) == (16, 13, 1)
-    assert [f.message for f in result.findings if f.check in ("layout.main-pages", "layout.blank-pages")] == [
-        "13 pages of main text, limit 10", "1 blank page(s)"]

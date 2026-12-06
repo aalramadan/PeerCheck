@@ -610,3 +610,14 @@ def test_link_search_takes_linear_time_on_a_long_token(token):
     links = anonymity.links_in_text(f"{token} github.com/lena-brandt/tool")
     assert time.perf_counter() - start < 1
     assert links == ["github.com/lena-brandt/tool"]
+
+
+@pytest.mark.parametrize("heading", ["REFERENCES", "9. References", "8 REFERENCES", "IX. REFERENCES", "Bibliography",
+                                     "R E F E R E N C E S"])
+def test_author_names_under_each_form_of_the_reference_heading_are_notes(tmp_path, heading):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["A Study", "Anonymous Author(s)"],
+                    [heading, "[1] L. Brandt and O. Haddad. Earlier tool. Proc. of the Venue, 2020."])
+    found = [(f.check, f.severity, f.evidence) for f in run(pdf, LENA, Person("Omar", "Haddad"))
+             if "identity" in f.check]
+    assert found == [("anonymity.identity-data-in-references", INFO, "L. Brandt"),
+                     ("anonymity.identity-data-in-references", INFO, "O. Haddad")]
