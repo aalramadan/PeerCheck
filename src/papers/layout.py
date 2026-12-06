@@ -3,7 +3,7 @@
 The page measures report what banal reports: the paper size, the margins, the columns, the fonts, the headings, and
 a type for each page (body, bib, appendix, figure, or blank). This module turns that report into page counts and
 checks them against the format rules of the template. Pages of the type bib from the start of the
-references on count as reference-only pages, and every other page but a blank one after them counts toward the
+references on count as reference-only pages, and every other page but an empty one after them counts toward the
 main text, as in the ICSE 2027 rule of 10 pages plus up to 2 pages that contain only references.
 """
 
@@ -23,7 +23,9 @@ from peercheck.papers import page_measures, style_rules
 from peercheck.papers.page_measures import READ_ERRORS
 from peercheck.profile import FormatRules, Profile
 
-REFERENCES = re.compile(r"^(references|bibliography|r e f e r e n c e s)$")
+# The heading of a reference list with an optional number, as 9. References, Bibliography, or R E F E R E N C E S.
+REFERENCES_HEADING = re.compile(
+    r"(?:(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z])[.)]?\s+)?(?:references|bibliography|r e f e r e n c e s)", re.IGNORECASE)
 NUMBERING = re.compile(r"^\s*(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z])[.)]?\s+", re.IGNORECASE)
 ABSTRACT = re.compile(r"\babstract\b", re.IGNORECASE)
 # What follows the abstract on a first page: the first section or the top matter of acmart, whose one-column formats
@@ -45,6 +47,10 @@ SECTION_LINE = re.compile(r"[IVXL]+\.\s+[^a-z]+")
 # The characters that banal reads as a page number, such as 2, - 2 -, or 2/4, where the first number counts.
 PAGE_NUMBER = re.compile(r"[- ,.:/]*(\d+)[- ,.:/\d]*")
 SAME_LINE = 2.0
+# A page that banal types as blank shows content where this share of its pixels, rendered at INK_DPI, is not white.
+INK_SHARE = 0.01
+INK_DPI = 24
+NEAR_WHITE = 250
 # Fewer words per page than this marks slides, scans, or a draft; banal counts about 900 on an IEEE page.
 MIN_WORDS_PER_PAGE = 150
 # A paper this long with no references section is likely missing its bibliography.
@@ -112,7 +118,7 @@ def measure(report: dict, exempt: tuple[str, ...] = ()) -> Layout:
     for number, page in enumerate(pages, start=1):
         names = [_normalize(h) for h in page.get("headings", [])]
         layout.headings.extend(names)
-        if layout.references_start is None and any(REFERENCES.match(name) for name in names):
+        if layout.references_start is None and any(map(is_references_heading, page.get("headings", []))):
             layout.references_start = number
     if layout.references_start is None:
         layout.references_start = next((n for n, p in enumerate(pages, 1) if p.get("type") == "bib"), None)
@@ -229,10 +235,14 @@ def inspect(paper: Paper, profile: Profile) -> LayoutResult:
     """Measure the layout of a paper and check it against the profile."""
     rules = profile.format
     try:
-        layout = measure(page_measures.report(paper.pdf), rules.exempt_sections)
+        report = page_measures.report(paper.pdf)
     except page_measures.UnreadablePdf as exc:
         return LayoutResult(None, [Finding("layout.error", Severity.WARNING,
                                            f"The format check could not read the PDF: {exc}")])
+    pages = report.get("pages") or []
+    for number in _drawn_pages(paper.pdf, [n for n, page in enumerate(pages, 1) if page.get("type") == "blank"]):
+        pages[number - 1]["type"] = "figure"
+    layout = measure(report, rules.exempt_sections)
     top = rules.margins[0] if rules.margins else 0
     if layout.exempt_start and opens_page(paper.pdf, layout.exempt_start, rules.exempt_sections, top):
         layout.exempt_pages += 1
@@ -242,6 +252,34 @@ def inspect(paper: Paper, profile: Profile) -> LayoutResult:
     if layout.headings and not all(_holds(heading, layout.headings) for heading in rules.required_headings):
         layout.headings += _section_lines(paper.pdf)
     return LayoutResult(layout, evaluate(layout, rules, _first_page_text(paper.pdf)))
+
+
+def is_references_heading(line: str) -> bool:
+    """Tell whether a line is the heading of a reference list, with or without a section number."""
+    return bool(REFERENCES_HEADING.fullmatch(" ".join(line.split())))
+
+
+def _drawn_pages(pdf: Path, numbers: list[int]) -> list[int]:
+    """Return the pages among the numbers that hold text or show an image or a drawing over a real part of the page.
+
+    banal types a page without text of the body size as blank, also a page of images such as a scanned appendix.
+    """
+    if not numbers:
+        return []
+    try:
+        with pymupdf.open(pdf) as document:
+            return [number for number in numbers if _shows_content(document[number - 1])]
+    except READ_ERRORS:
+        return []
+
+
+def _shows_content(page: pymupdf.Page) -> bool:
+    """Tell whether a page holds text or renders more than INK_SHARE of its area in a color other than white."""
+    if page.get_text().strip():
+        return True
+    pixmap = page.get_pixmap(dpi=INK_DPI, colorspace=pymupdf.csGRAY)
+    inked = sum(value < NEAR_WHITE for value in pixmap.samples)
+    return inked >= INK_SHARE * pixmap.width * pixmap.height
 
 
 def opens_page(pdf: Path, number: int, sections: tuple[str, ...], top: float) -> bool:

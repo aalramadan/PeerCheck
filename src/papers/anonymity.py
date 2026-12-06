@@ -20,6 +20,7 @@ import pymupdf
 
 from peercheck.findings import Finding, Severity
 from peercheck.models import Paper, Person
+from peercheck.papers.layout import is_references_heading
 from peercheck.profile import Profile
 
 CHECK = "anonymity"
@@ -99,11 +100,20 @@ MISSING_VALUES = frozenset({"n/a", "na", "none", "unknown", "-"})
 PLACEHOLDER = re.compile(r"anon|anonymous|anonymi[sz]ed|doe|blind|blinded|nn|nobody|none|email|firstname|lastname|xyz"
                          r"|x{3,}|authors?|example|domain|address|review")
 ACM_PERMISSIONS = re.compile(r"(?<![\w.])permissions@acm\.org(?!\w)", re.IGNORECASE | re.ASCII)
-REFERENCES_HEADING = re.compile(rf"^{JAVA_SPACE}*(?:REFERENCES|R E F E R E N C E S|PUBLICATIONS){JAVA_SPACE}*$",
-                                re.MULTILINE | re.IGNORECASE | re.ASCII)
-EMAIL_NAME = r"\w+[\w.\-]*"
-PAGE_EMAIL = re.compile(rf"(\{{)?{EMAIL_NAME}(,\s*{EMAIL_NAME})*(\}})?\s*@\s*\w+(\.[a-zA-Z]\w*)+",
+# A local part and a domain label take at most 64 and 63 characters, as in RFC 5321, and a group at most 30 local
+# parts, which keeps the search linear on a long token.
+EMAIL_NAME = r"\w[\w.\-]{0,63}"
+PAGE_EMAIL = re.compile(rf"(\{{)?{EMAIL_NAME}(,\s*{EMAIL_NAME}){{0,29}}(\}})?\s*@\s*\w{{1,63}}(\.[a-zA-Z]\w{{0,62}})+",
                         re.MULTILINE | re.IGNORECASE | re.ASCII)
+# The local parts of addresses of a service or a role, which name no person.
+ROLE_ADDRESS = re.compile(r"support|info|contact|admin|help|helpdesk|no-?reply|team|office|editors?|permissions"
+                          r"|webmaster")
+# The text before the abstract on the first page, the block of the title and the authors.
+TITLE_BLOCK_END = re.compile(r"\babstract\b|^(?:(?:[0-9]+|i)\.?\s)?introduction$", re.MULTILINE)
+# The characters around an author name or email within which an affiliation of one word counts.
+NEAR_AUTHOR = 300
+# The letters at the start of a name that a local part of an email may keep, as aggar138 for Aggarwal.
+NAME_START = 4
 ACM_SIGNS = (re.compile("acmart", re.IGNORECASE), re.compile(r"permissions@acm\.org", re.IGNORECASE),
              re.compile("ACM Reference format:", re.IGNORECASE))
 # A page with more numbered lines at its start than this one has the line numbers of the acmart review mode.
@@ -135,7 +145,9 @@ PREVIOUS_WORK_FORMS = _previous_work_pattern()
 
 CODE_HOST_ACCOUNT, PERSONAL_PAGE, CLOUD_SHARE = "code host account", "personal page", "cloud drive share"
 URL_CHARS = r"[^ \t\n\x0b\f\r<>\"'{}|\\^`\[\]]"
-URL = re.compile(rf"(?:\bhttps?://|\bwww\.){URL_CHARS}+|\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{{2,}}/{URL_CHARS}*",
+# A host takes at most 126 labels of 63 characters, as DNS allows, which keeps the search linear on a long token.
+URL = re.compile(rf"(?:\bhttps?://|\bwww\.){URL_CHARS}+"
+                 rf"|\b(?:[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\.){{1,126}}[a-z]{{2,63}}/{URL_CHARS}*",
                  re.IGNORECASE | re.ASCII)
 SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:(?://)?", re.IGNORECASE | re.ASCII)
 LINK_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://")
@@ -167,7 +179,7 @@ SHORT_NAME = 3
 # A detail with its place or kind in parentheses, such as Lena Brandt (XMP dc:creator).
 LABELED = re.compile(r"(.*?) \(((?:[^()]|\([^()]*\))*)\)", re.DOTALL)
 # The signs between the names of one metadata string, such as Lena Brandt; Omar Haddad.
-NAME_SEPARATOR = re.compile(r"\s*(?:[;,&]|\band\b)\s*")
+NAME_SEPARATOR = re.compile(r"(?<!\s)\s*(?:[;,&]|\band\b)\s*")
 LINK_START = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:www\.)?")
 
 DUBLIN_CORE = "{http://purl.org/dc/elements/1.1/}"
@@ -357,20 +369,39 @@ def affiliation_pattern(affiliation: str) -> str:
     return WORD_BEFORE + _words(folded) + WORD_AFTER
 
 
-def author_patterns(authors: tuple[Person, ...]) -> list[re.Pattern[str]]:
-    """Return the patterns of the name, the email, and the affiliation of each author."""
+def people_patterns(authors: tuple[Person, ...]) -> list[re.Pattern[str]]:
+    """Return the patterns of the name and the email of each author."""
     regexes = [regex for person in authors for regex in (
-        name_pattern(person.first.strip(), person.last.strip()), email_pattern(person.email.strip()),
-        affiliation_pattern(person.affiliation.strip())) if regex]
+        name_pattern(person.first.strip(), person.last.strip()), email_pattern(person.email.strip())) if regex]
     return [re.compile(regex) for regex in regexes]
+
+
+def author_patterns(authors: tuple[Person, ...]) -> list[re.Pattern[str]]:
+    """Return the patterns of the name and the email of each author and of each affiliation of several words."""
+    phrases = [affiliation_pattern(person.affiliation.strip()) for person in authors
+               if len(fold(person.affiliation or "").split()) > 1]
+    return people_patterns(authors) + [re.compile(regex) for regex in phrases if regex]
+
+
+def word_affiliations(authors: tuple[Person, ...]) -> list[tuple[str, re.Pattern[str]]]:
+    """Return each affiliation of one word, such as Meta, as the authors wrote it, with its pattern on folded text."""
+    found = {}
+    for person in authors:
+        regex = affiliation_pattern(person.affiliation.strip())
+        if regex and len(fold(person.affiliation).split()) == 1:
+            found[unicodedata.normalize("NFC", person.affiliation.strip())] = re.compile(regex)
+    return list(found.items())
 
 
 def find(patterns: list[re.Pattern[str]], text: FoldedText) -> list[tuple[int, int]]:
     """Return the spans of every author match in a folded text, in text order, none inside another."""
-    spans = sorted(((m.start(), m.end()) for pattern in patterns for m in pattern.finditer(text.folded)),
-                   key=lambda span: (span[0], -span[1]))
+    return _outer([(m.start(), m.end()) for pattern in patterns for m in pattern.finditer(text.folded)])
+
+
+def _outer(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Return the spans in text order, without a span that starts inside an earlier one."""
     outer: list[tuple[int, int]] = []
-    for span in spans:
+    for span in sorted(spans, key=lambda span: (span[0], -span[1])):
         if not outer or span[0] >= outer[-1][1]:
             outer.append(span)
     return outer
@@ -912,7 +943,8 @@ def _issues(reader: PaperReader, paper: Paper, profile: Profile, failures: list[
         parts.append(("template", lambda: _template(reader, rules.style)))
     if rules.main_pages is not None:
         parts.append(("page count", lambda: _very_short(reader, rules.main_pages)))
-    parts += [("emails", lambda: _page_email(reader)), ("metadata authors", lambda: _metadata_authors(reader)),
+    parts += [("emails", lambda: _page_email(reader, paper.authors, allowed)),
+              ("metadata authors", lambda: _metadata_authors(reader)),
               ("previous work", lambda: _previous_work(reader)),
               ("author list", lambda: _author_data(reader, paper.authors)),
               ("links", lambda: _identity_links(reader, allowed))]
@@ -959,13 +991,54 @@ def _very_short(reader: PaperReader, main_pages: int) -> list[tuple[str, str, in
     return []
 
 
-def _page_email(reader: PaperReader) -> list[tuple[str, str, int | None]]:
-    """Return the first email on the first page that is no placeholder."""
-    for match in PAGE_EMAIL.finditer(reader.text(1)):
-        found = match[0].strip()
-        if not is_placeholder(found):
-            return [(EMAIL, found, 1)]
-    return []
+def _page_email(reader: PaperReader, authors: tuple[Person, ...],
+                allowed: list[str]) -> list[tuple[str, str, int | None]]:
+    """Return the first email on the first page that can belong to a person, an address of an author before others.
+
+    A placeholder, an address under an allowed host, and an address of a role, such as support@, are left out."""
+    found = [match[0].strip() for match in PAGE_EMAIL.finditer(reader.text(1))]
+    personal = [address for address in found if not is_placeholder(address) and not _is_service(address, allowed)]
+    owned = [address for address in personal if _belongs_to_author(address, authors)]
+    return [(EMAIL, (owned or personal)[0], 1)] if personal else []
+
+
+def _address_parts(address: str) -> tuple[list[str], str]:
+    """Return the local parts of an address, one or a group such as {anna, bob}, and its domain, in lower case."""
+    local, _, domain = address.rpartition("@")
+    names = [name.strip().lower() for name in local.strip().strip("{}").split(",")]
+    return [name for name in names if name], domain.strip().lower()
+
+
+def _is_service(address: str, allowed: list[str]) -> bool:
+    """Tell whether an address is under an allowed host or names only roles, such as support@ or noreply@."""
+    names, domain = _address_parts(address)
+    return _is_under(domain, allowed) or all(ROLE_ADDRESS.fullmatch(name) for name in names)
+
+
+def _belongs_to_author(address: str, authors: tuple[Person, ...]) -> bool:
+    """Tell whether an address holds the email, a name, or the email domain of an author, a subdomain included."""
+    names, domain = _address_parts(address)
+    for person in authors:
+        own_name, _, own_domain = person.email.strip().lower().rpartition("@")
+        if own_domain and (own_name in names or _is_under(domain, [own_domain]) or _is_under(own_domain, [domain])):
+            return True
+    return any(_holds_author_name(fold(name), authors) or _names_person(fold(name), authors) for name in names)
+
+
+def _names_person(local: str, authors: tuple[Person, ...]) -> bool:
+    """Tell whether a word of a folded local part is a name of an author, a name with the initial of the other, as
+    in ygao or gaoy, or starts with the first NAME_START letters of a name, as aggar138 for Aggarwal."""
+    words = [word for word in re.split("[^a-z]+", local) if word]
+    for person in authors:
+        given = re.sub("[^a-z]", "", next(iter(_fold_name(person.first).split()), ""))
+        family = re.sub("[^a-z]", "", _fold_name(person.last))
+        forms = {name for name in (given, family) if len(name) >= SHORT_NAME}
+        if given and family:
+            forms |= {given[0] + family, family + given[0], given + family, family + given}
+        starts = [name[:NAME_START] for name in (given, family) if len(name) >= NAME_START]
+        if any(word in forms or word.startswith(tuple(starts)) for word in words):
+            return True
+    return False
 
 
 def _metadata_authors(reader: PaperReader) -> list[tuple[str, str, int | None]]:
@@ -990,12 +1063,22 @@ def _acknowledgments(reader: PaperReader) -> list[tuple[str, str, int | None]]:
             for text in [reader.folded(number)] for m in ACKNOWLEDGMENT_HEADING.finditer(text.folded)]
 
 
+def _reference_headings(text: str) -> list[int]:
+    """Return the place of each line of a text that is the heading of a reference list."""
+    places, place = [], 0
+    for line in text.split("\n"):
+        if is_references_heading(line):
+            places.append(place)
+        place += len(line) + 1
+    return places
+
+
 def _references_start(reader: PaperReader) -> tuple[int, int]:
-    """Return the last page with a REFERENCES heading and the place of the heading there, or 0 and -1."""
+    """Return the last page with a heading of the reference list and the place of the heading there, or 0 and -1."""
     for number in range(reader.page_count, 0, -1):
-        heading = REFERENCES_HEADING.search(reader.text(number))
-        if heading:
-            return number, heading.start()
+        places = _reference_headings(reader.text(number))
+        if places:
+            return number, places[0]
     return 0, -1
 
 
@@ -1003,12 +1086,12 @@ def _author_data(reader: PaperReader, authors: tuple[Person, ...]) -> list[tuple
     """Return each author name, email, and affiliation on the pages and in the texts outside them, once per place."""
     if not authors:
         return []
-    patterns = author_patterns(authors)
+    patterns = (author_patterns(authors), people_patterns(authors), word_affiliations(authors))
     references, offset = _references_start(reader)
     issues: dict[tuple[str, str, int | None], None] = {}
     for number in range(1, reader.page_count + 1):
         text = reader.folded(number)
-        for start, end in find(patterns, text):
+        for start, end in _identity_spans(text, *patterns, number == 1):
             cited = references and (number > references or number == references and text.start(start) >= offset)
             issues[(IDENTITY_IN_REFERENCES if cited else IDENTITY_DATA, text.evidence(start, end), number)] = None
     for source in reader.embedded_sources():
@@ -1017,10 +1100,38 @@ def _author_data(reader: PaperReader, authors: tuple[Person, ...]) -> list[tuple
             # A path such as /home/anna_lindqvist/plot.pdf separates the names by other characters.
             readings.append(FILE_NAME_SEPARATORS.sub(" ", source.text))
         for reading in map(FoldedText, readings):
-            for start, end in find(patterns, reading):
+            for start, end in _identity_spans(reading, *patterns, False):
                 excerpt = clean(source.text[reading.start(start):reading.end(end)])
                 issues[(IDENTITY_DATA, f"{excerpt} ({source.label})", source.page)] = None
     return list(issues)
+
+
+def _identity_spans(text: FoldedText, patterns: list[re.Pattern[str]], people: list[re.Pattern[str]],
+                    words: list[tuple[str, re.Pattern[str]]], first_page: bool) -> list[tuple[int, int]]:
+    """Return the spans of the author names, emails, and affiliations in a folded text.
+
+    An affiliation of one word, such as Meta, counts only as the authors wrote it, outside a hyphenated word, and near
+    the people of the paper: in the block of the title and the authors, in the acknowledgments, or close to an author
+    name or email. Elsewhere such a word is too often a common word or a product."""
+    spans = find(patterns, text)
+    if not words:
+        return spans
+    places = [(start - NEAR_AUTHOR, end + NEAR_AUTHOR) for start, end in find(people, text)]
+    title_end = TITLE_BLOCK_END.search(text.folded) if first_page else None
+    if title_end:
+        places.append((0, title_end.start()))
+    for heading in ACKNOWLEDGMENT_HEADING.finditer(text.folded):
+        ends = [place for place in _reference_headings(text.folded) if place > heading.start()]
+        places.append((heading.start(), ends[0] if ends else len(text.folded)))
+    folded = text.folded
+    for written, pattern in words:
+        for match in pattern.finditer(folded):
+            start, end = match.span()
+            hyphenated = folded[start - 1:start] == "-" or folded[end:end + 1] == "-"
+            if (not hyphenated and text.evidence(start, end) == written
+                    and any(low < end and start < high for low, high in places)):
+                spans.append((start, end))
+    return _outer(spans)
 
 
 def _identity_links(reader: PaperReader, allowed: list[str]) -> list[tuple[str, str, int | None]]:
@@ -1080,17 +1191,20 @@ def _findings(issues: list[tuple[str, str, int | None]], authors: tuple[Person, 
     for issue in merged.values():
         code = issue["code"]
         detail = _joined(code, issue["texts"], issue["label"]) if "texts" in issue else issue["detail"]
-        severity = SEVERITY[code]
+        severity, message = SEVERITY[code], MESSAGES[code]
+        if code == EMAIL and authors and not _belongs_to_author(detail, authors):
+            severity, message = Severity.WARNING, "email of no author of this paper"
         if code == IDENTITY_LINK and issue["label"] == CODE_HOST_ACCOUNT and authors and all(
-                _link_key(link) in cited_links and not _names_an_author(link, authors) for link in issue["texts"]):
+                _link_key(link) in cited_links and not _holds_author_name(_account(link), authors)
+                for link in issue["texts"]):
             severity = Severity.INFO
-        found.append(Finding(f"{CHECK}.{code}", severity, MESSAGES[code], page=issue["page"], evidence=detail))
+        found.append(Finding(f"{CHECK}.{code}", severity, message, page=issue["page"], evidence=detail))
     return found
 
 
-def _names_an_author(link: str, authors: tuple[Person, ...]) -> bool:
-    """Tell whether the account of a link to a code host holds a name of an author or a part of an email."""
-    account = _account(link)
+def _holds_author_name(account: str, authors: tuple[Person, ...]) -> bool:
+    """Tell whether a folded account on a code host or local part of an email, such as brandt-lab, holds a name of an
+    author or a part of an email."""
     words = set(ACCOUNT_PARTS.split(account))
     for person in authors:
         local = person.email.partition("@")[0] if "@" in person.email else ""

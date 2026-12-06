@@ -29,9 +29,10 @@ SIZE_RANGE = 0.5
 # MuPDF keeps 31 characters of a font name with its subset tag of seven, and a text span names the rest.
 NAME_LENGTH = 24
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
-# Fonts of code listings, which Type 1 fonts such as NimbusMonL and Inconsolata do not flag as monospaced.
-MONOSPACED_NAME = re.compile(r"mono|nimbusmon|courier|consol|typewriter|code|menlo|^(?:cm|ec|lm|sf|tx)tt",
-                             re.IGNORECASE)
+# Fonts of code listings, which Type 1 fonts such as NimbusMonL and Inconsolata do not flag as monospaced. Code counts
+# only as a word of the family, as in FiraCode, and never inside Unicode.
+MONOSPACED_NAME = re.compile(r"mono|nimbusmon|courier|consol|typewriter|(?-i:Code)|(?<![a-z])code|menlo"
+                             r"|^(?:cm|ec|lm|sf|tx)tt", re.IGNORECASE)
 MONOSPACED_FLAG = 8
 FAMILY_END = re.compile(r"[-,]")
 

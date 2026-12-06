@@ -32,6 +32,7 @@ from pdfguard.classify import (
     _dehyphenate,
     _squash,
     classify,
+    is_hidden_prose,
     is_short_fragment,
     looks_like_directive,
     looks_like_instruction,
@@ -40,7 +41,7 @@ from pdfguard.ink import DIFF_THRESHOLD, LOW_CONTRAST_MAX_DIFF, MIN_INK_PIXELS, 
 from pdfguard.split import DocumentParts, TextSpan, _text_spans, open_pdf, split_pdf
 
 from peercheck.canary import INSTRUCTION as CANARY_INSTRUCTION
-from peercheck.findings import Finding, Severity, excerpt
+from peercheck.findings import EVIDENCE_LIMIT, Finding, Severity, excerpt
 from peercheck.models import Paper
 from peercheck.papers.paper_processes import end_with_starter
 from peercheck.profile import Profile, strings
@@ -64,6 +65,8 @@ SINGLE = struct.Struct("4f")
 PIXEL_MARGIN = SINGLE.unpack(SINGLE.pack(0.001, 0, 0, 0))[0]
 LARGEST_COORDINATE = 1e30
 UNCLIPPED = pymupdf.TEXTFLAGS_TEXT & ~pymupdf.TEXT_CLIP
+# The characters of a page with their boxes, without the images that rawdict otherwise decodes and the scan never uses.
+CHARACTERS = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
 # The text as its glyphs draw it, without replacement text (/ActualText).
 GLYPHS = UNCLIPPED | pymupdf.TEXT_IGNORE_ACTUALTEXT
 # A run of variation selectors encodes one byte each: U+FE00 to U+FE0F as 0 to 15, U+E0100 to U+E01EF as 16 to 255.
@@ -593,9 +596,9 @@ def _clipped_runs(page: pymupdf.Page, number: int) -> list[tuple[int, str, pymup
     only the extraction without the flag returns are the clipped ones. Characters outside the page are left to the
     off-page rule of pdfguardrail.
     """
-    shown = {_char_key(c) for line in _lines(page, pymupdf.TEXTFLAGS_RAWDICT) for c in line}
+    shown = {_char_key(c) for line in _lines(page, CHARACTERS) for c in line}
     pieces = []
-    for line in _lines(page, pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_CLIP):
+    for line in _lines(page, CHARACTERS & ~pymupdf.TEXT_CLIP):
         for chars in _hidden_runs(line, shown, page.rect):
             text = "".join(c["c"] for c in chars).strip()
             if text:
@@ -814,17 +817,26 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
 
 
 def _hidden_passages(rule: str, method: str, page: int | None, items: list[GuardFinding]) -> Finding:
-    """Return one warning for hidden passages without an instruction, with their number and the first excerpt."""
+    """Return one warning for hidden passages without an instruction, with their number and the text of each passage
+    that fits the evidence, sentences first, and the number of the passages that the evidence leaves out."""
+    texts = [item.decoded or item.text for item in items]
     # pdfguardrail gives the findings on the whole document in a varying order, therefore their text orders them.
-    first = items[0] if page else min(items, key=lambda item: item.decoded or item.text)
-    text = _excerpt(first.decoded or first.text)
+    if not page:
+        texts.sort()
+    texts.sort(key=lambda text: not is_hidden_prose(text))
+    shown: list[str] = []
+    for text in map(_excerpt, texts):
+        if not shown or len(" | ".join([*shown, text])) <= EVIDENCE_LIMIT:
+            shown.append(text)
+    evidence = " | ".join(shown)
     numbers = all(item.label == "data" for item in items)
     if len(items) == 1:
-        message = f'Hidden {"numbers" if numbers else "passage"} ({method}): "{text}"'
+        message = f'Hidden {"numbers" if numbers else "passage"} ({method}): "{evidence}"'
     else:
         kind = "passages of numbers" if numbers else "passages"
-        message = f'{len(items)} hidden {kind} ({method}), the first of which reads: "{text}"'
-    return Finding(f"{CHECK}.{rule}", Severity.WARNING, message, page, text)
+        left_out = f" and {len(items) - len(shown)} more" if len(shown) < len(items) else ""
+        message = f'{len(items)} hidden {kind} ({method}): "{evidence}"{left_out}'
+    return Finding(f"{CHECK}.{rule}", Severity.WARNING, message, page, evidence)
 
 
 def _is_instruction(found: GuardFinding, phrases: tuple[str, ...], statement: re.Pattern = MODEL_STATEMENT) -> bool:
