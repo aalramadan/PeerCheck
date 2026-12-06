@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import io
+import os
 from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
 
+from peercheck import tools
 from peercheck.papers.saved_results import SavedResults
 from peercheck.reviews import labeling
 
@@ -166,6 +168,32 @@ def test_a_download_that_breaks_off_gives_a_note_and_the_other_detector_runs(det
     assert list(verdicts) == ["editlens"] and labeled(calls) == ["First review."]
     assert notes == [("CoCoDet did not run, since its model could not be downloaded or loaded "
                       "(LostConnection: connection reset by peer).")]
+
+
+def test_offline_detectors_check_their_access_with_the_hub_kept_to_its_cache(detectors, monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    switch = []
+    detectors["cocodet"] = stand_in([])
+    detectors["cocodet"].prepare = lambda: switch.append(os.environ.get("HF_HUB_OFFLINE"))
+    labeling.label_reviews(["First review."], ("cocodet",), _none())
+    assert switch == ["1"]
+
+
+def test_detectors_may_download_when_peercheck_is_online(detectors, monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv(tools.OFFLINE)
+    detectors["cocodet"] = stand_in([])
+    labeling.label_reviews(["First review."], ("cocodet",), _none())
+    assert "HF_HUB_OFFLINE" not in os.environ
+
+
+def test_an_offline_detector_without_its_model_in_the_cache_says_it_is_not_downloaded(detectors):
+    missing = OSError("We couldn't connect to the Hub and couldn't find the files in the cached files.")
+    missing.__cause__ = FileNotFoundError("Cannot find the requested files in the local cache.")
+    detectors["cocodet"] = stand_in([], access_error=missing)
+    _, notes = labeling.label_reviews(["First review."], ("cocodet",), _none())
+    assert notes == [("CoCoDet did not run, since its model is not downloaded and PEERCHECK_OFFLINE keeps PeerCheck "
+                      "from downloads.")]
 
 
 def test_a_detector_whose_module_fails_to_load_gives_a_note(monkeypatch):

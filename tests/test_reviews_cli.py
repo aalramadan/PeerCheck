@@ -2,9 +2,14 @@
 need no model, the saved verdicts, and the canary column."""
 
 import csv
+import os
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from peercheck import canary, dblp_database, tools
 from peercheck import profile as profiles
@@ -112,6 +117,24 @@ def test_a_download_that_breaks_off_leaves_one_note_and_the_report_is_written(tm
     page = out.with_suffix(".html").read_text(encoding="utf-8")
     assert page.count("EditLens did not run") == 1 and "(ReadError: connection reset by peer)." in page
     assert [_checks(row) for row in _rows(out)] == [[], ["short_reviews.few-sentences"]]
+
+
+def test_the_review_process_offline_loads_no_model_that_the_cache_lacks(tmp_path):
+    pytest.importorskip("transformers")
+    out = tmp_path / "reviews.csv"
+    empty = tmp_path / "huggingface"
+    empty.mkdir()
+    # An endpoint that refuses every connection, so that a request fails at once instead of reaching the network.
+    environment = {key: value for key, value in os.environ.items() if key not in ("HF_HUB_OFFLINE", "HF_HOME")}
+    environment |= {tools.OFFLINE: "1", "HF_HOME": str(empty), "HF_ENDPOINT": "http://127.0.0.1:9",
+                    "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    venue = _venue(tmp_path, cocodet_on=True, canary_on=False)
+    done = subprocess.run([sys.executable, "-m", "peercheck.reviews", "--template", venue, "--out", str(out), "--",
+                           str(REVIEWS)], env=environment, capture_output=True, text=True, timeout=600, check=False)
+    assert done.returncode == 0, done.stderr
+    assert ("CoCoDet did not run, since its model is not downloaded and PEERCHECK_OFFLINE keeps PeerCheck from "
+            "downloads.") in out.with_suffix(".html").read_text(encoding="utf-8")
+    assert list(empty.iterdir()) == []
 
 
 def test_a_detector_that_runs_fills_its_columns(tmp_path, monkeypatch):
