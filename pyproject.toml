@@ -12,14 +12,13 @@ dependencies = [
     "pyyaml>=6",
     "lxml>=5",
     "rapidfuzz>=3",
-    "datasketch>=1.6",
     # The hidden-text check calls internal functions of this release.
     "pdfguardrail==0.3.0",
     # The clipped-text rule was tested on 1.28.2. PyMuPDF 2 pulls onnxruntime and layout models.
     "pymupdf>=1.28.2,<2",
-    # The integrity check reads the structure of a PDF with qpdf.
+    # The scans of active content and of the accessibility tags read the objects of a PDF with qpdf.
     "pikepdf>=8",
-    # The hidden-text check compares the renders of a page with numpy, which pdfguardrail needs as well.
+    # The hidden-text check compares page renders and the copied-text check hashes reviews with numpy.
     "numpy",
     # The AI detectors CoCoDet and EditLens.
     "torch>=2.6",
