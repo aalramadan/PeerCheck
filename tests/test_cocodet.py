@@ -147,11 +147,11 @@ def test_access_check_downloads_the_weights_the_configuration_and_the_tokenizer(
     assert calls == ["weights", "config", "tokenizer"]
 
 
-def test_batches_give_each_text_one_row_per_window_up_to_the_windows_asked_for(small_detector):
-    texts = ["the paper " * 20, "the paper", "clear " * 50]
-    rows = [(index, cut) for indexes, _, cuts in cocodet.batches(small_detector.tokenizer, texts, 16, 4, windows=3)
+def test_batches_give_each_text_one_row_and_mark_a_text_that_the_cut_shortened(small_detector):
+    texts = ["the paper " * 8, "the paper", "clear " * 50]
+    rows = [(index, cut) for indexes, _, cuts in cocodet.batches(small_detector.tokenizer, texts, 16, 4)
             for index, cut in zip(indexes, cuts)]
-    assert sorted(rows) == [(0, False), (0, False), (0, False), (1, False), (2, True), (2, True), (2, True)]
+    assert sorted(rows) == [(0, False), (1, False), (2, True)]
 
 
 def test_verdicts_follow_the_order_of_the_input_whatever_the_lengths(small_detector):

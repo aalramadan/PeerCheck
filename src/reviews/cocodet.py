@@ -138,10 +138,10 @@ class Detector:
         return verdicts
 
 
-def batches(tokenizer, texts: list[str], max_tokens: int, size: int, windows: int = 1):
+def batches(tokenizer, texts: list[str], max_tokens: int, size: int):
     """Yield the indexes of the nonempty texts in batches of size rows with similar token counts, each with its
-    padded encoding and whether each text runs on past its windows. A text gives one row for each of its first
-    windows of max_tokens, therefore an index repeats for a text of several windows. Each text is tokenized once."""
+    padded encoding of the first max_tokens of each text and whether the cut left out the rest of a text. Each text
+    is tokenized once."""
     kept = [i for i, text in enumerate(texts) if text]
     if not kept:
         return
@@ -151,14 +151,13 @@ def batches(tokenizer, texts: list[str], max_tokens: int, size: int, windows: in
     rows: dict[int, list[int]] = {}
     for row, sample in enumerate(encoded["overflow_to_sample_mapping"]):
         rows.setdefault(sample, []).append(row)
-    order = sorted(((sample, row) for sample, owned in rows.items() for row in owned[:windows]),
-                   key=lambda place: len(encoded["input_ids"][place[1]]))
+    order = sorted(rows, key=lambda sample: len(encoded["input_ids"][rows[sample][0]]))
     names = [name for name in tokenizer.model_input_names if name in encoded]
     for start in range(0, len(order), size):
         batch = order[start:start + size]
-        padded = tokenizer.pad({name: [encoded[name][row] for _, row in batch] for name in names},
+        padded = tokenizer.pad({name: [encoded[name][rows[sample][0]] for sample in batch] for name in names},
                                return_tensors="pt")
-        yield [kept[sample] for sample, _ in batch], padded, [len(rows[sample]) > windows for sample, _ in batch]
+        yield [kept[sample] for sample in batch], padded, [len(rows[sample]) > 1 for sample in batch]
 
 
 def normalize(text: str) -> str:
