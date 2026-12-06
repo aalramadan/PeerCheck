@@ -26,7 +26,8 @@ year. A citation in a bulleted comment also matches a title that the comment spe
 reviewer with matches gives citations.self-citation-request with the matched dblp records: a WARNING
 with, for the author of the review, the number of that reviewer's reviews with such requests, when a
 DOI or a title matches, and an INFO when only the first author and the year match, which a common
-surname often does.
+surname often does, or when the name of the reviewer matches several dblp people, whose works may be
+those of a namesake.
 
 Options (profile key "citations"):
 
@@ -148,7 +149,7 @@ def check_reviews(reviews: list[Review], options: dict) -> dict[str, list[Findin
                 hits.append((review, reviewer, matches))
     written = Counter(_key(review.reviewer) for review in reviews if review.reviewer is not None)
     asking = Counter(_key(review.reviewer) for review, reviewer, matches in hits
-                     if _is_author(review, reviewer) and not _surname_only(matches))
+                     if _is_author(review, reviewer) and _certain(reviewer, matches, index))
     for review, reviewer, matches in hits:
         finding = _self_request(review, reviewer, matches, index)
         if _is_author(review, reviewer) and finding.severity is Severity.WARNING:
@@ -288,18 +289,27 @@ def _self_request(review: Review, reviewer: Person, matches, index: DblpIndex) -
     note = ""
     if identity is not None and identity.ambiguous:
         note = f" The name {reviewer.name} matches {identity.records} dblp person records; confirm the person."
-    weak = _surname_only(matches)
-    asks = (f"may ask for {_works(len(works))} by {who}, since the first author and the year match" if weak
-            else f"asks for {_works(len(works))} by {who}")
+    if _surname_only(matches):
+        asks = f"may ask for {_works(len(works))} by {who}, since the first author and the year match"
+    elif note:
+        asks = f"may ask for {_works(len(works))} by {who}"
+    else:
+        asks = f"asks for {_works(len(works))} by {who}"
     return Finding(
         check="citations.self-citation-request",
-        severity=Severity.INFO if weak else Severity.WARNING,
+        severity=Severity.WARNING if _certain(reviewer, matches, index) else Severity.INFO,
         message=f"The review {asks}.{note}",
         evidence="; ".join(
             f"{item.doi or item.text} matches dblp {publication.key} ({publication.year}, {publication.title}) by {how}"
             for item, publication, how in matches
         ),
     )
+
+
+def _certain(reviewer: Person, matches, index: DblpIndex) -> bool:
+    """Tell whether a DOI or a title matches a work of the one dblp person that the reviewer is."""
+    identity = index.identity(reviewer)
+    return not _surname_only(matches) and not (identity is not None and identity.ambiguous)
 
 
 def _surname_only(matches) -> bool:
