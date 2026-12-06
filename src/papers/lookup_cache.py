@@ -19,6 +19,8 @@ DAY = 86400.0
 KEPT_DAYS = 30
 # A run waits this many seconds for another run that writes to the file.
 BUSY_SECONDS = 30.0
+# A run that meets the lock of another run that sets up the file tries again after this many seconds.
+RETRY_SECONDS = 0.05
 SCHEMA = ("create table if not exists answers (source text not null, title text not null, author text not null, "
           "year text not null, asked real not null, works text not null, primary key (source, title, author, year))")
 # A file of an earlier version keeps an answer by its title alone, also one that Crossref ranked for a first author.
@@ -35,7 +37,7 @@ class LookupCache:
         self.path = path.with_suffix(".sqlite")
         self.turn = threading.Lock()
         try:
-            self.records = self._opened(str(self.path))
+            self.records = self._opened_file()
         except sqlite3.Error:
             self.records = self._opened(":memory:")
 
@@ -69,6 +71,17 @@ class LookupCache:
 
     def save(self) -> None:
         """Do nothing, since each answer is in the file once it comes. The caller of an older version calls it."""
+
+    def _opened_file(self) -> sqlite3.Connection:
+        """Open the file, again while another run sets it up, since the switch to the log mode waits for no lock."""
+        deadline = time.monotonic() + BUSY_SECONDS
+        while True:
+            try:
+                return self._opened(str(self.path))
+            except sqlite3.OperationalError as error:
+                if "locked" not in str(error) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(RETRY_SECONDS)
 
     def _opened(self, name: str) -> sqlite3.Connection:
         records = sqlite3.connect(name, timeout=BUSY_SECONDS, isolation_level=None, check_same_thread=False)

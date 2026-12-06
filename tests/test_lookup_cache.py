@@ -30,7 +30,8 @@ class Index:
         return self.works
 
 
-def _keep_many(path: str, source: str) -> None:
+def _keep_many(path: str, source: str, together) -> None:
+    together.wait(30)
     kept = LookupCache(Path(path))
     for number in range(40):
         kept.keep(source, f"A made-up title number {number}", WORKS)
@@ -170,15 +171,31 @@ def test_four_threads_keep_every_answer(tmp_path):
     assert all(kept.known("OpenAlex", title) == WORKS for title in titles)
 
 
-def test_two_runs_at_once_keep_the_answers_of_both(tmp_path):
-    path = str(tmp_path / "kept.json")
-    runs = [multiprocessing.get_context("spawn").Process(target=_keep_many, args=(path, source))
-            for source in ("OpenAlex", "CrossRef")]
+def test_runs_that_open_a_new_file_at_the_same_moment_keep_the_answers_of_all(tmp_path):
+    path, context = str(tmp_path / "kept.json"), multiprocessing.get_context("spawn")
+    sources = ("CrossRef", "DataCite", "OpenAlex", "OpenReview")
+    together = context.Barrier(len(sources))
+    runs = [context.Process(target=_keep_many, args=(path, source, together)) for source in sources]
     for run in runs:
         run.start()
     for run in runs:
         run.join(60)
-    assert [run.exitcode for run in runs] == [0, 0]
+    assert [run.exitcode for run in runs] == [0] * len(sources)
     with sqlite3.connect(tmp_path / "kept.sqlite") as records:
         assert records.execute("select source, count(*) from answers group by source order by source").fetchall() \
-            == [("CrossRef", 40), ("OpenAlex", 40)]
+            == [(source, 40) for source in sources]
+
+
+def test_file_that_another_run_sets_up_is_opened_once_its_lock_ends(tmp_path, monkeypatch):
+    opened, names = LookupCache._opened, []
+
+    def locked_at_first(self, name):
+        names.append(name)
+        if len(names) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return opened(self, name)
+
+    monkeypatch.setattr(LookupCache, "_opened", locked_at_first)
+    LookupCache(tmp_path / "kept.json").keep("OpenAlex", TITLE, WORKS)
+    monkeypatch.undo()
+    assert LookupCache(tmp_path / "kept.json").known("OpenAlex", TITLE) == WORKS
