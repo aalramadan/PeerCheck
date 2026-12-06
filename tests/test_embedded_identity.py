@@ -485,6 +485,18 @@ def test_pdf_without_a_page_gives_no_finding(tmp_path):
     assert run(pdf) == []
 
 
+@pytest.mark.parametrize("text", ["support@uni-nowhere.edu", "{contact, noreply}@uni-nowhere.edu",
+                                  "lena.brandt@my-venue.org", "omar.haddad@cs-dept.my-venue.org"])
+def test_role_address_and_address_under_an_allowed_host_at_a_domain_with_a_hyphen_are_no_finding(tmp_path, text):
+    allowing = dataclasses.replace(PROFILE, checks={**PROFILE.checks, "anonymity": {"allowed_hosts": ["my-venue.org"]}})
+    assert run(write_pdf(tmp_path / "email.pdf", shown(text)), profile=allowing) == []
+
+
+def test_role_address_beside_a_personal_one_at_a_domain_with_a_hyphen_is_left_out_of_the_finding(tmp_path):
+    found = run(write_pdf(tmp_path / "emails.pdf", shown("support@uni-nowhere.edu lena.brandt@uni-nowhere.edu")))
+    assert summary(found) == {("identity.email", ERROR, "lena.brandt@uni-nowhere.edu")}
+
+
 def test_group_of_emails_at_a_domain_with_a_hyphen_is_an_error(tmp_path):
     found = run(write_pdf(tmp_path / "emails.pdf", shown("{lena.brandt, omar.haddad}@uni-nowhere.edu")))
     assert summary(found) == {("identity.email", ERROR, "{lena.brandt, omar.haddad}@uni-nowhere.edu")}

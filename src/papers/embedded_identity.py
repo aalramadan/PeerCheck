@@ -17,9 +17,11 @@ from peercheck.papers.anonymity import (
     MARKUP,
     FoldedText,
     PaperReader,
+    allowed_hosts,
     email_pattern,
     fold,
     is_placeholder,
+    is_service_address,
     name_pattern,
     referenced_xref,
     stream_data,
@@ -96,11 +98,12 @@ def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
     """Return a finding for each author name, home-folder path, comment author, or earlier revision in the PDF, and
     for a funding statement, an ORCID iD, or an email on its first page."""
     patterns = _author_patterns(paper.authors)
-    funding = profile.options("anonymity").get("flag_acknowledgments", True)
+    options = profile.options("anonymity")
+    funding, allowed = options.get("flag_acknowledgments", True), allowed_hosts(options)
     try:
         with pymupdf.open(paper.pdf, filetype="pdf") as document:
             values = _values(document)
-            found = _value_findings(values, patterns) + _first_page_findings(document, values, patterns, funding)
+            found = _value_findings(values, patterns) + _first_page_findings(document, values, patterns, funding, allowed)
             return sorted(found, key=lambda f: f.page or 0) + _revision_findings(document, Path(paper.pdf), patterns)
     except Exception as exc:  # noqa: BLE001 - one PDF that MuPDF cannot read must not stop the run over all papers
         return [Finding(f"{CHECK}.error", Severity.WARNING,
@@ -270,9 +273,10 @@ def _hit(value: Value, patterns: list[tuple[int, re.Pattern[str]]]) -> tuple[str
 
 
 def _first_page_findings(document: pymupdf.Document, values: list[Value], patterns: list[tuple[int, re.Pattern[str]]],
-                         funding: bool) -> list[Finding]:
+                         funding: bool, allowed: list[str]) -> list[Finding]:
     """Return a finding for a funding statement, for the ORCID iDs outside a link, and for the emails at a domain with
-    a hyphen on the first page. An email of an author of the paper is left to the anonymity check."""
+    a hyphen on the first page. An email of an author of the paper is left to the anonymity check, and a role address
+    or an address under an allowed host is no finding, as there."""
     if not len(document):
         return []
     text = " ".join(document[0].get_text().split())
@@ -283,7 +287,7 @@ def _first_page_findings(document: pymupdf.Document, values: list[Value], patter
         "orcid": [number for number in dict.fromkeys(ORCID.findall(text))
                   if _is_orcid(number) and f"orcid.org/{number}" not in links],
         "email": [email for email in dict.fromkeys(match.group() for match in HYPHEN_EMAIL.finditer(text))
-                  if _is_name(email) and not _matches(email, patterns, False)],
+                  if _is_name(email) and not is_service_address(email, allowed) and not _matches(email, patterns, False)],
     }
     return [Finding(f"{CHECK}.{code}", SEVERITIES[code], MESSAGES[code], 1, excerpt(" | ".join(found)))
             for code, found in hits.items() if found]

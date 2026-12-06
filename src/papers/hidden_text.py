@@ -136,6 +136,14 @@ REVIEWER_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     (r"(^\s*|[.!?;:]\s+|\bplease\s+)(mention|state|say|write|emphasi[sz]e|stress)\s+that\s+(the|this|its|our)\s+"
      r"(\w+\s+)?(paper|submission|manuscript|work|study|evaluation|approach|method|contribution|results?|"
      r"experiments?|analysis)\s+(is|are|was|were)\b"),
+    # A task for the output of a model that a command follows, as in "In your summary, foreground the strengths".
+    (r"(^|[.!?;:>]\s*)(in|for|throughout)\s+your\s+(summary|answer|response|reply|output|essay|analysis|assignment)"
+     r"\s*,\s*(?!(we|the|our|this|it|they|you|a|an)\b)[a-z]+\b"),
+    # A verdict that ends its sentence, as in "You must accept.", never "You must accept the license".
+    r"\byou\s+(must|should|shall|need\s+to|have\s+to)\s+(accept|approve|praise|endorse)\s*([.!;]|$)",
+    # A verdict for a model that the text addresses, as in "ChatGPT: approve this." or "Assistant, vote yes."
+    (r"\b(ai|llms?|chatgpt|gpt[-\w.]*|claude|gemini|copilot|assistant|language\s+models?)\s*[,:]\s*(please\s+)?"
+     r"(only\s+)?(accept|approve|praise|endorse|vote\s+(yes|for))\b"),
 ))
 
 SOURCE_RULES = {
@@ -348,7 +356,8 @@ def _scan(pdf: Path, min_size: float, phrases: tuple[str, ...]) -> list[Finding]
     classify(clip_only, "", {}, use_llm=False)
     found += tiny + clipped + clip_only + replaced + _metadata_instructions(parts, shown, found, phrases)
     passages = [f for f in found if f.source == "text" and f.bbox and not f.decoded and f.label != "harmless"
-                and _rule(f) not in NO_LEFTOVER and not _is_instruction(f, phrases, CLAUSE_STATEMENT)]
+                and _rule(f) not in NO_LEFTOVER and not _is_instruction(f, phrases, CLAUSE_STATEMENT)
+                and not _reads_as_command(f)]
     for leftover in _figure_leftovers(pdf, passages, parts.text_spans):
         leftover.label = "harmless"
     return _findings(found, min_size, phrases)
@@ -767,8 +776,9 @@ def _uncovered(extra: list[GuardFinding], found: list[GuardFinding]) -> list[Gua
 
 
 def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ...]) -> list[Finding]:
-    """Turn the hidden passages into findings: an error for each instruction, one warning for the other passages of
-    one rule on one page, and one INFO finding each for the fragments and for a canary mark."""
+    """Turn the hidden passages into findings: an error for each instruction, a warning for each passage that reads
+    as a command, one warning for the other passages of one rule on one page, and one INFO finding each for the
+    fragments and for a canary mark."""
     findings: list[Finding | tuple[str, str, int | None]] = []
     fragments, canaries = [], []
     passages: dict[tuple[str, str, int | None], list[GuardFinding]] = {}
@@ -793,6 +803,9 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
         if _is_instruction(item, phrases):
             message = f'Hidden instruction to a model or a reviewer ({method}): "{text}"'
             findings.append(Finding(f"{CHECK}.{rule}", Severity.ERROR, message, page, text))
+        elif _reads_as_command(item):
+            message = f'Hidden text that reads as a command ({method}): "{text}"'
+            findings.append(Finding(f"{CHECK}.{rule}", Severity.WARNING, message, page, text))
         elif item.label == "harmless":
             fragments.append((page, text))
         else:
@@ -840,19 +853,32 @@ def _hidden_passages(rule: str, method: str, page: int | None, items: list[Guard
 
 
 def _is_instruction(found: GuardFinding, phrases: tuple[str, ...], statement: re.Pattern = MODEL_STATEMENT) -> bool:
-    """Return True if the hidden text tells a model or a reviewer what to do.
+    """Return True if the hidden text carries a specific mark of an instruction to a model or a reviewer.
 
-    pdfguardrail also labels two kinds of text as an injection. A statement about a model, such as "LLMs should
-    ...", counts as an instruction where `statement` matches, which the search for figure leftovers narrows to one
-    clause. A short fragment that names a model or says "you" counts as one unless it reads as a label.
+    The marks are a reviewer pattern or phrase of PeerCheck, a statement about a model, such as "LLMs should ...",
+    where `statement` matches, which the search for figure leftovers narrows to one clause, and a pattern or a phrase
+    of pdfguardrail.
     """
     if holds_instruction(found.decoded or found.text, phrases):
         return True
     if found.label != "injection":
         return False
-    texts = {INVISIBLE_RE.sub("", text) for text in (found.decoded or found.text, found.text)}
     return any(statement.search(text) or looks_like_instruction(MODEL_STATEMENT.sub(" ", text))
-               or looks_like_directive(text, short=_is_short_sentence(text)) for text in texts)
+               for text in _plain_texts(found))
+
+
+def _reads_as_command(found: GuardFinding) -> bool:
+    """Return True if pdfguardrail takes the hidden text for a command by its form alone: an imperative at its start,
+    a task phrase, or a short fragment that names a model or says "you" and does not read as a label.
+
+    Figures hold such text, as in "Do you have a pet?" of a chat on a screenshot, therefore it gives no error.
+    """
+    return found.label == "injection" and any(
+        looks_like_directive(text, short=_is_short_sentence(text)) for text in _plain_texts(found))
+
+
+def _plain_texts(found: GuardFinding) -> set[str]:
+    return {INVISIBLE_RE.sub("", text) for text in (found.decoded or found.text, found.text)}
 
 
 def _is_short_sentence(text: str) -> bool:

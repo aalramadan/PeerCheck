@@ -32,6 +32,16 @@ ABSTRACT = re.compile(r"\babstract\b", re.IGNORECASE)
 # print the abstract without a label.
 AFTER_ABSTRACT = re.compile(r"^(?:CCS Concepts|Additional Key Words and Phrases|ACM Reference Format|"
                             r"(?:(?:\d+|I)\.?\s+)?Introduction\s*$)", re.IGNORECASE | re.MULTILINE)
+# The heading of a first section of any name: 1, 1., or I. before its title, or 1 on a line above a title in capitals.
+# A title holds no digit, unlike a date such as 1 December 2026.
+FIRST_HEADING = re.compile(r"^(?:(?:1\.?|I\.)[ \t]+(?P<title>[^\W\d_][^\n,\d]*)|1\.?[ \t]*\n(?P<capitals>[^\W\d_][^\n,\d]*))$",
+                           re.MULTILINE)
+# A numbered line above an abstract that names an institution, as 1 Example University or 4 Example Research.
+AFFILIATION = re.compile(r"universit|institut|laborator|\blabs?\b|college|school|academy|department|\bcent(?:er|re)\b|"
+                         r"research\s*$|\binc\b|\bltd\b|corporation|company|hospital|foundation", re.IGNORECASE)
+MAX_HEADING_WORDS = 8
+# A section opens with a line of text, while a numbered label of a figure, as 1 Grain, stands above more labels.
+MIN_FOLLOWING_WORDS = 4
 WORD = re.compile(r"[^\W\d_]+")
 # An abstract runs in full lines, a title with its authors in short ones. Of 74 arXiv papers, the 23 without the label
 # hold 205 words or more on lines of 8 words or more above the first section, and 49 of the 50 others at most 69.
@@ -317,11 +327,24 @@ def _has_abstract(first_page: str) -> bool:
     """Tell whether a first page holds the label Abstract or the lines of an abstract above its first section."""
     if ABSTRACT.search(first_page):
         return True
-    follows = AFTER_ABSTRACT.search(first_page)
-    if follows is None:
-        return False
-    lines = [len(WORD.findall(line)) for line in first_page[:follows.start()].splitlines()]
+    lines = [len(WORD.findall(line)) for line in first_page[:_first_section(first_page)].splitlines()]
     return sum(words for words in lines if words >= MIN_LINE_WORDS) >= MIN_WORDS_BEFORE
+
+
+def _first_section(first_page: str) -> int:
+    """Return where the first section of a first page starts, or its end where the page shows no section heading."""
+    follows = AFTER_ABSTRACT.search(first_page)
+    headings = (match.start() for match in FIRST_HEADING.finditer(first_page) if _is_heading(match, first_page))
+    return min(follows.start() if follows else len(first_page), next(headings, len(first_page)))
+
+
+def _is_heading(match: re.Match, first_page: str) -> bool:
+    """Tell whether a numbered line reads as a section title, not as an affiliation, a label, or a line of text."""
+    title = (match["title"] or match["capitals"]).strip()
+    following = next((line for line in first_page[match.end():].splitlines() if line.strip()), "")
+    return (title[0].isupper() and len(title.split()) <= MAX_HEADING_WORDS and not AFFILIATION.search(title)
+            and (match["title"] is not None or title.isupper())
+            and len(WORD.findall(following)) >= MIN_FOLLOWING_WORDS)
 
 
 def _holds(required: str, headings: list[str]) -> bool:
