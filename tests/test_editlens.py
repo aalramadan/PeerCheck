@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+hub_errors = pytest.importorskip("huggingface_hub.errors")
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 tokenizers = pytest.importorskip("tokenizers")
@@ -76,13 +77,21 @@ def test_text_is_lowercased_with_its_white_space_collapsed():
 
 def test_weights_come_from_the_pinned_revision(monkeypatch, tmp_path):
     calls = []
-    monkeypatch.setattr(editlens, "snapshot_download",
-                        lambda repo, revision: calls.append((repo, revision)) or tmp_path)
-    assert editlens.files() == tmp_path and calls == [(editlens.MODEL_REPO, editlens.MODEL_REVISION)]
+
+    def download(repo, revision, local_files_only=False):
+        calls.append((repo, revision))
+        if local_files_only:
+            raise hub_errors.LocalEntryNotFoundError("not in the cache")
+        return tmp_path
+
+    monkeypatch.setattr(editlens, "snapshot_download", download)
+    assert editlens.files() == tmp_path and calls == [(editlens.MODEL_REPO, editlens.MODEL_REVISION)] * 2
 
 
 def test_gated_weights_give_the_steps_to_get_access(monkeypatch):
-    def gated(*args, **kwargs):
+    def gated(*args, local_files_only=False, **kwargs):
+        if local_files_only:
+            raise hub_errors.LocalEntryNotFoundError("not in the cache")
         raise editlens.GatedRepoError.__new__(editlens.GatedRepoError)
 
     monkeypatch.setattr(editlens, "snapshot_download", gated)
@@ -121,8 +130,29 @@ def test_a_review_is_read_in_its_first_512_tokens_only():
 
 def test_access_check_without_a_token_says_how_to_get_access(monkeypatch):
     monkeypatch.setattr(editlens, "has_token", lambda: False)
+    monkeypatch.setattr(editlens, "cached_files", lambda: None)
     with pytest.raises(editlens.ModelError, match="No Hugging Face token is set"):
         editlens.prepare()
+
+
+def test_model_in_the_cache_loads_without_a_token_and_without_a_download(monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(editlens, "has_token", lambda: False)
+    monkeypatch.setattr(editlens, "snapshot_download",
+                        lambda repo, **options: asked.append(options) or str(tmp_path))
+    editlens.prepare()
+    assert editlens.files() == tmp_path
+    assert asked and all(options.get("local_files_only") for options in asked)
+
+
+def test_model_outside_the_cache_is_downloaded(monkeypatch, tmp_path):
+    def download(repo, **options):
+        if options.get("local_files_only"):
+            raise hub_errors.LocalEntryNotFoundError("not in the cache")
+        return str(tmp_path)
+
+    monkeypatch.setattr(editlens, "snapshot_download", download)
+    assert editlens.cached_files() is None and editlens.files() == tmp_path
 
 
 def test_access_check_with_a_token_downloads_the_model(monkeypatch, tmp_path):

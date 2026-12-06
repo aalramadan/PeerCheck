@@ -29,7 +29,7 @@ from pathlib import Path
 
 import torch
 from huggingface_hub import get_token, snapshot_download
-from huggingface_hub.errors import GatedRepoError
+from huggingface_hub.errors import GatedRepoError, LocalEntryNotFoundError
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 from peercheck.papers.saved_results import digest
@@ -79,13 +79,24 @@ def has_token() -> bool:
 
 def prepare() -> None:
     """Download the model, so that a missing token or access shows before any review is labeled."""
-    if not has_token():
+    if cached_files() is None and not has_token():
         raise ModelError(NO_TOKEN)
     files()
 
 
+def cached_files() -> Path | None:
+    """Return the folder of the model at the pinned revision in the cache, which needs no token, or None."""
+    try:
+        return Path(snapshot_download(MODEL_REPO, revision=MODEL_REVISION, local_files_only=True))
+    except LocalEntryNotFoundError:
+        return None
+
+
 def files() -> Path:
-    """Download the model at the pinned revision and return its folder."""
+    """Return the folder of the model at the pinned revision, from the cache or else from a download."""
+    folder = cached_files()
+    if folder is not None:
+        return folder
     try:
         return Path(snapshot_download(MODEL_REPO, revision=MODEL_REVISION))
     except GatedRepoError as exc:
