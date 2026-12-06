@@ -27,7 +27,7 @@ port keeps the original untouched beside it and lists its changes in a `PORT.md`
 | PyMuPDF | Artifex | text and layout of PDFs | AGPL-3.0 or commercial | Python dependency |
 | rapidfuzz, PyYAML, lxml, pikepdf, NumPy | their authors | fuzzy matching, templates, the DBLP dump, PDF structure, the comparison of page renders and the search for copied text | MIT, MIT, BSD-3-Clause, MPL-2.0, BSD-3-Clause | Python dependencies |
 | ICLR 2017 official reviews | the anonymous reviewers of ICLR 2017 | the human and polished reviews of the demo | CC BY 4.0, per the Terms of Use of OpenReview | four reviews of `examples/reviews.csv`, from the ICLR 2017 part of PeerRead (`allenai/PeerRead`), which copies them from openreview.net. Rows 109A and 110A keep their text, and in rows 109C and 110C a model polished the text |
-| DBLP data | Schloss Dagstuhl, University of Trier | conflict check and reference check | CC0 1.0 | downloaded from `dblp.org/xml/` |
+| DBLP data | Schloss Dagstuhl, University of Trier | conflict check and reference check | CC0 1.0 | downloaded from `dblp.org/xml/`; `external/dblp/common-institution-words.txt` holds words counted in its affiliation notes |
 | Retraction Watch data | Crossref, Retraction Watch | retracted references | no license stated in its README | downloaded from `gitlab.com/crossref/retraction-watch-data` |
 | CoCoNUTS test reviews | Chen et al. (icip-cas) | texts of the sample reviews | MIT | rows 101A to 108A of `examples/reviews.csv` |
 | CrackedPDFs sample | Thienpreecha and Subramanian | test fixtures of the hidden-text check | MIT | `tests/fixtures/hidden/crackedpdfs/` |
