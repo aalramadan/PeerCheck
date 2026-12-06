@@ -41,7 +41,7 @@ def test_title_that_replaces_a_word_of_the_cited_title_does_not_resemble_it(read
 @pytest.mark.parametrize(("read", "record"), [
     ("Ecient porting of stable patches with graphs", "Efficient porting of stable patches with graphs"),
     ("A made-up title on the por- ting of patches", f"Portkit: {TITLE}"),
-    ("A made-up title on the modelling of patches", "Kit: A made-up title on the modeling of patches"),
+    ("A made-up title on the modeling of pacthes", "Kit: A made-up title on the modeling of patches"),
     ("A made up title on the porting of patches", f"{TITLE} in Rust")])
 def test_title_that_differs_only_inside_words_or_at_its_ends_resembles_the_cited_title(read, record):
     assert cited(title=read).resembles(record)

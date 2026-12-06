@@ -30,7 +30,7 @@ NEAR_TITLE = 95
 # A record of the cited authors names the cited work from this ratio, as with a word more or a short name before
 # its title, such as Framework or BenchGuard:.
 CLOSE_TITLE = 90
-# The text of a PDF may change a word of five letters or more by up to two letters, as in modelling or analyse, and
+# The text of a PDF may change a word of five letters or more by up to two letters, as a spelling variant does, and
 # leave out up to three letters of a ligature, as in ecient for efficient.
 CHANGED_WORD, CHANGED_LETTERS, LIGATURE_LETTERS = 5, 2, 3
 # A line end takes a hyphen out of a word or puts one in.
