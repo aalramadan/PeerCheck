@@ -199,6 +199,27 @@ def test_paper_that_ends_its_process_goes_without_its_checks_while_the_other_pap
     assert "hidden-text.white-text" in codes[0] and "hidden-text.white-text" in codes[2]
 
 
+@pytest.mark.parametrize(("options", "notes"), [({"online": False}, [pipeline.references.LOOKUPS_OFF]),
+                                                ({"online_titles": False}, [pipeline.references.TITLE_LOOKUPS_OFF]),
+                                                ({}, [])])
+def test_run_with_online_lookups_off_says_in_a_note_what_the_reference_check_leaves_unchecked(tmp_path, monkeypatch,
+                                                                                              options, notes):
+    monkeypatch.delenv("PEERCHECK_OFFLINE", raising=False)
+    monkeypatch.setattr(pipeline.references, "check_batch", lambda papers, venue, folder: {})
+    venue = profile.load("icse-2027")
+    venue = dataclasses.replace(venue, checks={**venue.checks, "references": options})
+    run = pipeline.run_papers(_hidden_text_papers(tmp_path, "h01-white.pdf"), venue, checks=["references"])
+    assert run.notes == notes
+
+
+def test_offline_switch_gives_the_note_on_the_reference_check_as_well(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEERCHECK_OFFLINE", "1")
+    monkeypatch.setattr(pipeline.references, "check_batch", lambda papers, venue, folder: {})
+    run = pipeline.run_papers(_hidden_text_papers(tmp_path, "h01-white.pdf"), profile.load("icse-2027"),
+                              checks=["references"])
+    assert run.notes == [pipeline.references.LOOKUPS_OFF]
+
+
 def test_check_of_all_papers_that_fails_is_reported_for_each_paper_and_in_a_note_of_the_run(tmp_path, monkeypatch):
     def failing(papers, venue, folder):
         raise tools.ToolError("the database of DBLP is missing")

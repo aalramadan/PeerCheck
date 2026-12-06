@@ -50,7 +50,7 @@ OPENALEX_KEY_NOTE = ("OpenAlex did not answer every request. A free key in OPENA
 PASSED_OVER = ("not looked up. Such an entry hides a work for the review, names a web page, or bears no title of four "
                "words or more")
 NO_LIST = "No reference list was found in the PDF, therefore no reference was checked."
-NOT_IN_DBLP ="The local DBLP copy does not hold {references}, and the online sources were not asked about {them}."
+NOT_IN_DBLP = "The local DBLP copy does not hold {references}, and the online sources were not asked about {them}."
 OTHER_AUTHORS_IN_DBLP = ("The local DBLP copy holds the {titles} of {references} under other authors, and the online "
                          "sources were not asked about {them}.")
 LOOKUPS_OFF = ("The online lookups of the reference check are off. The check therefore compares each reference with the "
@@ -222,9 +222,9 @@ def check_batch(papers: list[Paper], profile: Profile, workdir: Path) -> dict[in
     except DatabaseError as exc:
         failure = Finding("references.error", Severity.WARNING, f"The reference check did not run: {exc}")
         return {paper.paper_id: [failure] for paper in papers}
-    for note in (reference_setup.age_note(settings.database, settings.retraction_csv), offline_note(options)):
-        if note:
-            print(note, file=sys.stderr)
+    age = reference_setup.age_note(settings.database, settings.retraction_csv)
+    if age:
+        print(age, file=sys.stderr)
     with _processes(len(papers)) as pool:
         listed, errors = _read_lists(papers, pool)
         _look_up_in_dblp(listed, settings.database, pool)

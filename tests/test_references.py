@@ -246,11 +246,6 @@ def test_note_of_the_run_says_what_the_lookups_that_are_off_leave_unchecked(opti
     assert references.offline_note(options) == note
 
 
-def test_batch_with_the_online_lookups_off_prints_the_note_of_the_run_once(tmp_path, cache, monkeypatch, capsys):
-    batch(tmp_path, cache, monkeypatch, (ENTRY,), (ENTRY,), online=False)
-    assert capsys.readouterr().err.splitlines().count(references.offline_note({"online": False})) == 1
-
-
 def test_real_title_with_false_authors_is_reported_as_an_author_mismatch(tmp_path, cache, monkeypatch):
     dblp(cache, (TITLE, OTHERS))
     findings = run(tmp_path, cache, monkeypatch, ENTRY)
@@ -422,7 +417,7 @@ def test_entries_of_one_title_in_several_papers_cost_one_search_of_that_title(tm
 def test_dblp_lookups_show_one_progress_line_on_the_standard_error_stream(tmp_path, cache, monkeypatch, capsys):
     run(tmp_path, cache, monkeypatch, ENTRY, BOOK, online=False)
     lines = capsys.readouterr().err.splitlines()
-    assert lines == [references.LOOKUPS_OFF, "Reading reference lists: 1 of 1", "Looking up references in DBLP: 2 of 2"]
+    assert lines == ["Reading reference lists: 1 of 1", "Looking up references in DBLP: 2 of 2"]
 
 
 def test_missing_dblp_database_is_reported_as_an_error_for_each_paper(tmp_path, cache, monkeypatch):
