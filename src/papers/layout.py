@@ -23,7 +23,7 @@ from peercheck.papers import page_measures, style_rules
 from peercheck.papers.page_measures import READ_ERRORS
 from peercheck.profile import FormatRules, Profile
 
-# The heading of a reference list, with an optional section number, as 9. References, Bibliography, or R E F E R E N C E S.
+# The heading of a reference list with an optional number, as 9. References, Bibliography, or R E F E R E N C E S.
 REFERENCES_HEADING = re.compile(
     r"(?:(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z])[.)]?\s+)?(?:references|bibliography|r e f e r e n c e s)", re.IGNORECASE)
 NUMBERING = re.compile(r"^\s*(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z])[.)]?\s+", re.IGNORECASE)

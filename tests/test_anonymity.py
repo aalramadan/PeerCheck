@@ -380,6 +380,15 @@ def test_first_page_address_with_the_name_email_or_domain_of_an_author_is_an_err
         (ERROR, email)]
 
 
+@pytest.mark.parametrize("email", ["ygao@mailhost.org", "gaoy@mailhost.org", "yangao@mailhost.org",
+                                   "brand07@mailhost.org", "{c2301, yan0018}@mailhost.org"])
+def test_first_page_address_with_an_initial_or_the_start_of_an_author_name_is_an_error(tmp_path, email):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", email])
+    found = run(pdf, LENA, Person("Yan", "Gao"))
+    assert [(f.severity, f.evidence) for f in found if f.check == "anonymity.author-revealing-email"] == [
+        (ERROR, email)]
+
+
 def test_first_page_address_that_matches_no_author_is_a_warning(tmp_path):
     pdf = write_pdf(tmp_path / "paper.pdf", ["Title", "kenneth.berg@elsewhere.org"])
     assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [

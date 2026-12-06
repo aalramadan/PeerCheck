@@ -112,6 +112,8 @@ ROLE_ADDRESS = re.compile(r"support|info|contact|admin|help|helpdesk|no-?reply|t
 TITLE_BLOCK_END = re.compile(r"\babstract\b|^(?:(?:[0-9]+|i)\.?\s)?introduction$", re.MULTILINE)
 # The characters around an author name or email within which an affiliation of one word counts.
 NEAR_AUTHOR = 300
+# The letters at the start of a name that a local part of an email may keep, as aggar138 for Aggarwal.
+NAME_START = 4
 ACM_SIGNS = (re.compile("acmart", re.IGNORECASE), re.compile(r"permissions@acm\.org", re.IGNORECASE),
              re.compile("ACM Reference format:", re.IGNORECASE))
 # A page with more numbered lines at its start than this one has the line numbers of the acmart review mode.
@@ -382,7 +384,7 @@ def author_patterns(authors: tuple[Person, ...]) -> list[re.Pattern[str]]:
 
 
 def word_affiliations(authors: tuple[Person, ...]) -> list[tuple[str, re.Pattern[str]]]:
-    """Return each affiliation of one word, such as Meta, as the authors wrote it and with its pattern on folded text."""
+    """Return each affiliation of one word, such as Meta, as the authors wrote it, with its pattern on folded text."""
     found = {}
     for person in authors:
         regex = affiliation_pattern(person.affiliation.strip())
@@ -989,7 +991,8 @@ def _very_short(reader: PaperReader, main_pages: int) -> list[tuple[str, str, in
     return []
 
 
-def _page_email(reader: PaperReader, authors: tuple[Person, ...], allowed: list[str]) -> list[tuple[str, str, int | None]]:
+def _page_email(reader: PaperReader, authors: tuple[Person, ...],
+                allowed: list[str]) -> list[tuple[str, str, int | None]]:
     """Return the first email on the first page that can belong to a person, an address of an author before others.
 
     A placeholder, an address under an allowed host, and an address of a role, such as support@, are left out."""
@@ -1019,7 +1022,23 @@ def _belongs_to_author(address: str, authors: tuple[Person, ...]) -> bool:
         own_name, _, own_domain = person.email.strip().lower().rpartition("@")
         if own_domain and (own_name in names or _is_under(domain, [own_domain]) or _is_under(own_domain, [domain])):
             return True
-    return any(_holds_author_name(fold(name), authors) for name in names)
+    return any(_holds_author_name(fold(name), authors) or _names_person(fold(name), authors) for name in names)
+
+
+def _names_person(local: str, authors: tuple[Person, ...]) -> bool:
+    """Tell whether a word of a folded local part is a name of an author, a name with the initial of the other, as
+    in ygao or gaoy, or starts with the first NAME_START letters of a name, as aggar138 for Aggarwal."""
+    words = [word for word in re.split("[^a-z]+", local) if word]
+    for person in authors:
+        given = re.sub("[^a-z]", "", next(iter(_fold_name(person.first).split()), ""))
+        family = re.sub("[^a-z]", "", _fold_name(person.last))
+        forms = {name for name in (given, family) if len(name) >= SHORT_NAME}
+        if given and family:
+            forms |= {given[0] + family, family + given[0], given + family, family + given}
+        starts = [name[:NAME_START] for name in (given, family) if len(name) >= NAME_START]
+        if any(word in forms or word.startswith(tuple(starts)) for word in words):
+            return True
+    return False
 
 
 def _metadata_authors(reader: PaperReader) -> list[tuple[str, str, int | None]]:
@@ -1176,7 +1195,8 @@ def _findings(issues: list[tuple[str, str, int | None]], authors: tuple[Person, 
         if code == EMAIL and authors and not _belongs_to_author(detail, authors):
             severity, message = Severity.WARNING, "email of no author of this paper"
         if code == IDENTITY_LINK and issue["label"] == CODE_HOST_ACCOUNT and authors and all(
-                _link_key(link) in cited_links and not _holds_author_name(_account(link), authors) for link in issue["texts"]):
+                _link_key(link) in cited_links and not _holds_author_name(_account(link), authors)
+                for link in issue["texts"]):
             severity = Severity.INFO
         found.append(Finding(f"{CHECK}.{code}", severity, message, page=issue["page"], evidence=detail))
     return found
