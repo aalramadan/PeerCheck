@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import multiprocessing
 import sqlite3
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 
 from peercheck.papers import lookup_cache
 from peercheck.papers.lookup_cache import LookupCache
-from peercheck.papers.open_indexes import Work
+from peercheck.papers.open_indexes import Work, title_key
 
 TITLE = "A made-up title on the porting of patches"
 WORKS = [Work(TITLE, ("Ada Quill", "Ben Reed")), Work("Proceedings of a made-up meeting", (), container=True)]
@@ -47,6 +48,26 @@ def test_each_source_keeps_its_own_records_of_a_title(tmp_path):
     kept.works("OpenAlex", TITLE, Index(WORKS))
     assert kept.works("DataCite", TITLE, index) == []
     assert index.asked == [TITLE]
+
+
+def test_answer_for_a_first_author_and_a_year_is_kept_apart_from_other_authors(tmp_path):
+    kept = LookupCache(tmp_path / "kept.json")
+    kept.keep("CrossRef", TITLE, WORKS, "quill", "2019")
+    assert kept.known("CrossRef", TITLE, "quill", "2019") == WORKS
+    assert kept.known("CrossRef", TITLE, "zeller", "2022") is None
+    assert kept.known("CrossRef", TITLE) is None
+
+
+def test_file_of_an_older_version_keeps_its_answers_except_those_asked_with_an_author(tmp_path):
+    with contextlib.closing(sqlite3.connect(tmp_path / "kept.sqlite")) as records, records:
+        records.execute("create table answers (source text not null, title text not null, asked real not null, "
+                        "works text not null, primary key (source, title))")
+        records.executemany("insert into answers values (?, ?, ?, ?)", [
+            (source, title_key(TITLE), lookup_cache.time.time(), '[["A title", [], false]]')
+            for source in ("OpenAlex", "CrossRef")])
+    kept = LookupCache(tmp_path / "kept.json")
+    assert kept.known("OpenAlex", TITLE) == [Work("A title", ())]
+    assert kept.known("CrossRef", TITLE) is None
 
 
 def test_answer_reaches_a_later_run_without_a_save(tmp_path):

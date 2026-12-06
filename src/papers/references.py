@@ -683,7 +683,8 @@ def _works(lookups: IndexLookups, source: str, questions: list[Question], label:
     """Return the records of an index for each question, with a progress line on the titles that it gets."""
     if not questions:
         return []
-    progress = Progress(label, len({open_indexes.title_key(question.title) for question in questions}))
+    progress = Progress(label, len({open_indexes.question_key(open_indexes.as_asked(source, question))
+                                    for question in questions}))
     shown = 0
 
     def advance(done: int, _total: int) -> None:

@@ -19,13 +19,16 @@ DAY = 86400.0
 KEPT_DAYS = 30
 # A run waits this many seconds for another run that writes to the file.
 BUSY_SECONDS = 30.0
-SCHEMA = ("create table if not exists answers (source text not null, title text not null, asked real not null, "
-          "works text not null, primary key (source, title))")
+SCHEMA = ("create table if not exists answers (source text not null, title text not null, author text not null, "
+          "year text not null, asked real not null, works text not null, primary key (source, title, author, year))")
+# A file of an earlier version keeps an answer by its title alone, also one that Crossref ranked for a first author.
+EARLIER_ANSWERS = ("insert into answers select source, title, '', '', asked, works from earlier_answers "
+                   "where source != 'CrossRef'")
 
 
 class LookupCache:
-    """The answers of the open indexes by source and folded title, in a SQLite file beside a path with the suffix
-    .sqlite. A JSON file of an older version at the path stays untouched, and a file that cannot be opened leaves
+    """The answers of the open indexes by source, folded title, and the first author and the year where a source
+    takes them, in a SQLite file beside a path with the suffix .sqlite. A JSON file of an older version at the path stays untouched, and a file that cannot be opened leaves
     the answers of the run in memory."""
 
     def __init__(self, path: Path):
@@ -45,21 +48,24 @@ class LookupCache:
             self.keep(source, title, known)
         return known
 
-    def known(self, source: str, title: str) -> list[Work] | None:
-        """Return the records that a source gave for a title within the last 30 days, or None if it gave none."""
+    def known(self, source: str, title: str, author: str = "", year: str = "") -> list[Work] | None:
+        """Return the records that a source gave for a title, with a first author and a year where it took them,
+        within the last 30 days, or None if it gave none."""
         with self.turn, contextlib.suppress(sqlite3.Error):
-            row = self.records.execute("select works from answers where source = ? and title = ? and asked > ?",
-                                       (source, title_key(title), time.time() - KEPT_DAYS * DAY)).fetchone()
+            row = self.records.execute(
+                "select works from answers where source = ? and title = ? and author = ? and year = ? and asked > ?",
+                (source, title_key(title), author, year, time.time() - KEPT_DAYS * DAY)).fetchone()
             if row:
                 return [Work(name, tuple(authors), container) for name, authors, container in json.loads(row[0])]
         return None
 
-    def keep(self, source: str, title: str, works: list[Work]) -> None:
-        """Write the records that a source gave for a title. A file that another run holds too long keeps nothing."""
+    def keep(self, source: str, title: str, works: list[Work], author: str = "", year: str = "") -> None:
+        """Write the records that a source gave for a title, with a first author and a year where it took them. A
+        file that another run holds too long keeps nothing."""
         rows = json.dumps([[work.title, list(work.authors), work.container] for work in works])
         with self.turn, contextlib.suppress(sqlite3.Error):
-            self.records.execute("insert or replace into answers values (?, ?, ?, ?)",
-                                 (source, title_key(title), time.time(), rows))
+            self.records.execute("insert or replace into answers values (?, ?, ?, ?, ?, ?)",
+                                 (source, title_key(title), author, year, time.time(), rows))
 
     def save(self) -> None:
         """Do nothing, since each answer is in the file once it comes. The caller of an older version calls it."""
@@ -69,8 +75,16 @@ class LookupCache:
         try:
             # The log mode of a write-ahead file lets one run read while another writes.
             records.execute("pragma journal_mode=wal")
+            records.execute("begin immediate")
+            columns = {row[1] for row in records.execute("pragma table_info(answers)")}
+            if columns and "author" not in columns:
+                records.execute("alter table answers rename to earlier_answers")
+                records.execute(SCHEMA)
+                records.execute(EARLIER_ANSWERS)
+                records.execute("drop table earlier_answers")
             records.execute(SCHEMA)
             records.execute("delete from answers where asked <= ?", (time.time() - KEPT_DAYS * DAY,))
+            records.execute("commit")
         except sqlite3.Error:
             records.close()
             raise

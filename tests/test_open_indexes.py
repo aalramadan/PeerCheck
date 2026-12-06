@@ -690,6 +690,31 @@ def test_index_lookups_ask_once_for_a_title_that_comes_twice_in_another_form(loo
     assert found[0] == found[1] and len(index.asked) == 1
 
 
+def test_crossref_lookups_ask_for_a_title_once_for_each_first_author_and_year(lookups):
+    run, index = lookups
+    title = "A made-up survey of patch porting"
+    run.works("CrossRef", [Question(title, "quill", "2019"), Question(title, "zeller", "2022"),
+                           Question(title, "quill", "2019")])
+    assert sorted(index.asked) == [(title, "quill", "2019"), (title, "zeller", "2022")]
+
+
+def test_title_lookups_that_take_no_author_ask_once_for_a_title_of_several_authors(lookups, monkeypatch):
+    run, _index = lookups
+    datacite = Index()
+    monkeypatch.setattr(open_indexes, "datacite_works", datacite)
+    title = "A made-up survey of patch porting"
+    run.works("DataCite", [Question(title, "quill", "2019"), Question(title, "zeller", "2022")])
+    assert datacite.asked == [(title, "", "")]
+
+
+def test_crossref_answer_for_one_first_author_is_not_kept_for_another(lookups):
+    run, index = lookups
+    title = "A made-up survey of patch porting"
+    run.works("CrossRef", [Question(title, "quill", "2019")])
+    run.works("CrossRef", [Question(title, "zeller", "2022")])
+    assert index.asked == [(title, "quill", "2019"), (title, "zeller", "2022")]
+
+
 def test_index_lookups_take_a_kept_answer_without_a_request(lookups):
     run, index = lookups
     kept = [Work("A made-up title on ports", ("Ben Reed",))]

@@ -212,14 +212,17 @@ class IndexLookups:
     def works(self, source: str, questions: list[Question], progress=None) -> list[list[Work] | None]:
         """Return the records of an index for each question, or None where the index gave no answer.
 
-        A title that the cache holds goes out to no index, and a title that comes twice goes out once. A title that a
-        failed request left open goes out once more after the others. After each title, progress, when given, gets
+        A title that the cache holds goes out to no index, and a title that comes twice goes out once, to Crossref
+        once for each first author and year. A title that a failed request left open goes out once more after the
+        others. After each title, progress, when given, gets
         the number of titles done and the number of all titles."""
         breaker = self.breakers.setdefault(source, Breaker(source, source == "OpenAlex", self.notice))
-        firsts: dict[str, Question] = {}
+        questions = [as_asked(source, question) for question in questions]
+        firsts: dict[tuple[str, str, str], Question] = {}
         for question in questions:
-            firsts.setdefault(title_key(question.title), question)
-        answers = {key: self.kept.known(source, question.title) for key, question in firsts.items()}
+            firsts.setdefault(question_key(question), question)
+        answers = {key: self.kept.known(source, question.title, question.author, question.year)
+                   for key, question in firsts.items()}
         asked = [key for key, answer in answers.items() if answer is None]
         done = len(answers) - len(asked)
         with concurrent.futures.ThreadPoolExecutor(max_workers=REQUESTS_AT_ONCE) as pool:
@@ -232,7 +235,7 @@ class IndexLookups:
                         if progress:
                             progress(done, len(answers))
                 asked = [key for key in asked if answers[key] is None]
-        found = [answers[title_key(question.title)] for question in questions]
+        found = [answers[question_key(question)] for question in questions]
         breaker.left_open += sum(answer is None for answer in found)
         return found
 
@@ -259,7 +262,7 @@ class IndexLookups:
                 return None
             raise
         breaker.record(None)
-        self.kept.keep(source, question.title, works)
+        self.kept.keep(source, question.title, works, question.author, question.year)
         return works
 
 
@@ -353,6 +356,16 @@ def title_key(title: str) -> str:
     return " ".join(TITLE_WORD.findall(folded(title)))
 
 
+def as_asked(source: str, question: Question) -> Question:
+    """Return a question as the search of an index takes it, with the first author and the year only for Crossref."""
+    return question if source in AUTHOR_SEARCHES else Question(question.title)
+
+
+def question_key(question: Question) -> tuple[str, str, str]:
+    """Return the folded title of a question with its first author and its year, under which a run asks it once."""
+    return title_key(question.title), question.author, question.year
+
+
 # The title search of each index by its name in a report.
 TITLE_SEARCHES = {
     "CrossRef": lambda question: crossref_works(question.title, question.author, question.year),
@@ -360,6 +373,8 @@ TITLE_SEARCHES = {
     "OpenAlex": lambda question: openalex_works(question.title),
     "OpenReview": lambda question: openreview_works(question.title),
 }
+# The indexes whose search takes the first author and the year beside the title, which rank its records.
+AUTHOR_SEARCHES = frozenset({"CrossRef"})
 
 
 def _crossref_answer(query: dict) -> dict:
