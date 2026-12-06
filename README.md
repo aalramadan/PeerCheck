@@ -217,7 +217,7 @@ python -m pytest          # run every test
 - Only the reference check sends data to online databases. Every other check runs locally, including the two AI
   detectors.
 - The reference check first looks up each cited work in a local copy of DBLP and of the Retraction Watch data.
-- The conflict check uses the same local copy of DBLP and sends no data.
+- The conflict check uses the same local copy of DBLP and no online database.
 - `PEERCHECK_OFFLINE=1` in the environment keeps PeerCheck from every download and every online lookup.
 - Without the online lookups, a reference that DBLP does not confirm receives an info note in place of a
   warning.
