@@ -25,10 +25,19 @@ def found():
     return short_reviews.check_reviews(read_reviews(FIXTURE), {})
 
 
-def test_a_review_of_one_or_two_sentences_gets_a_note_with_its_sentences(found):
+def test_a_review_of_short_phrases_gets_a_note_that_it_has_no_full_sentence(found):
     assert [(f.check, f.severity, f.message) for f in found["21A"]] == [
-        ("short_reviews.few-sentences", Severity.INFO, "The review has 2 sentences for the authors"),
+        ("short_reviews.few-sentences", Severity.INFO, "The review has no full sentence for the authors"),
     ]
+
+
+def test_form_fields_of_one_or_two_words_count_as_no_sentence():
+    found = short_reviews.check_reviews([review("Good.\n\nNone.\n\nN/A\n\nNo.")], {})
+    assert [f.message for f in found["X"]] == ["The review has no full sentence for the authors"]
+
+
+def test_a_sentence_counts_from_three_words():
+    assert short_reviews.sentences("Accept. Good paper. The idea works.") == 1
 
 
 def test_a_review_without_text_for_the_authors_says_so(found):
@@ -54,17 +63,17 @@ def test_a_period_inside_a_number_ends_no_sentence():
 
 
 def test_a_full_stop_before_a_closing_quote_or_bracket_ends_a_sentence():
-    assert short_reviews.sentences('The authors write "we beat all baselines." This claim is false. Reject.') == 3
-    assert short_reviews.sentences("The idea is new (and simple.) The evaluation is thin (one project.) Reject.") == 3
+    assert short_reviews.sentences('The authors write "we beat all baselines." This claim is false. Reject it now.') == 3
+    assert short_reviews.sentences("The idea is new (and simple.) The evaluation is thin (one project.) Reject it now.") == 3
 
 
 def test_sentences_in_devanagari_are_counted_at_their_dandas():
-    text = "यह अस्थिर परीक्षणों का अध्ययन है। प्रयोग पर्याप्त हैं। लेखन स्पष्ट है। स्वीकार करें।"
+    text = "यह अस्थिर परीक्षणों का अध्ययन है। प्रयोग पर्याप्त हैं। लेखन स्पष्ट है। इसे स्वीकार करें।"
     assert short_reviews.sentences(text) == 4
 
 
 def test_min_sentences_option_sets_the_shortest_review_without_a_note():
-    reviews = [review("Good paper. Accept.")]
+    reviews = [review("The paper is good. Please accept it.")]
     assert short_reviews.check_reviews(reviews, {"min_sentences": 2}) == {"X": []}
     assert len(short_reviews.check_reviews(reviews, {"min_sentences": 5})["X"]) == 1
 
