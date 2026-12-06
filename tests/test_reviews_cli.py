@@ -108,6 +108,15 @@ def test_a_detector_that_cannot_run_leaves_its_columns_empty_and_the_report_is_w
     assert [(row["EditLens Label"], row["EditLens Score"]) for row in _rows(out)] == [("", ""), ("", "")]
 
 
+def test_summary_of_one_review_takes_the_singular(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in([]))
+    one = tmp_path / "one.csv"
+    one.write_text("paper,review,Comments for authors\n3,A,A made-up review of another paper.\n", encoding="utf-8")
+    venue = _venue(tmp_path, canary_on=False)
+    assert cli.main([str(one), "--template", venue, "--out", str(tmp_path / "reviews.csv")]) == 0
+    assert capsys.readouterr().out.startswith("1 review checked, 0 need review. Report: ")
+
+
 def test_a_download_that_breaks_off_leaves_one_note_and_the_report_is_written(tmp_path, monkeypatch):
     monkeypatch.setattr(labeling, "load", lambda name: stand_in([], broken=True))
     out = tmp_path / "reviews.csv"

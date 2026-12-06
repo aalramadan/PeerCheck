@@ -220,7 +220,7 @@ def test_run_names_the_papers_whose_references_wait_for_a_source_in_a_note(tmp_p
     monkeypatch.setattr(pipeline.references, "check_batch", lambda papers, venue, folder: {1: [waiting]})
     run = pipeline.run_papers(_hidden_text_papers(tmp_path, "h01-white.pdf", "h01-white.pdf"),
                               profile.load("icse-2027"), checks=["references"])
-    assert run.notes == [("1 of the 2 papers cite works that got no answer from OpenAlex and have no verdict yet. A "
+    assert run.notes == [("1 of the 2 papers cites works that got no answer from OpenAlex and have no verdict yet. A "
                           "later run repeats only these lookups.")]
 
 

@@ -45,7 +45,7 @@ if code == 2:
 print("Checking papers: 3 of 3", file=sys.stderr)
 out.with_suffix(".html").write_text("<p>Made-up report</p>")
 out.write_text("Paper\\n1\\n")
-print(f"3 papers checked, 1 need review. Report: {out.with_suffix('.html')} and {out}")
+print(f"3 papers checked, 1 needs review. Report: {out.with_suffix('.html')} and {out}")
 for note in filter(None, os.environ.get("STAND_IN_NOTES", "").split("|")):
     print(note, file=sys.stderr)
 sys.exit(code)
@@ -336,7 +336,7 @@ def test_start_returns_at_once_and_the_state_shows_the_newest_progress_line(stan
     assert "seconds" in running and "Checking papers: 1 of 3" in running["log"]
     release.touch()
     ended = wait_for(stand_in, lambda current: not current["running"])
-    assert ended["status"] == "done" and ended["summary"] == "3 papers checked, 1 need review."
+    assert ended["status"] == "done" and ended["summary"] == "3 papers checked, 1 needs review."
     assert ended["progress"] == "Checking papers: 3 of 3"
     assert ended["id"] == running["id"] == data["run"]["id"]
     assert call(stand_in, "GET", ended["report"])[0] == 200 and call(stand_in, "GET", ended["table"])[0] == 200
@@ -357,7 +357,7 @@ def test_run_that_ends_with_status_1_shows_its_report_with_its_notes(stand_in, m
     monkeypatch.setenv("STAND_IN_NOTES", note)
     ended = finished_run(stand_in, [], {"kind": "papers", "profile": "icse-2027"})
     assert ended["status"] == "notes" and ended["notes"] == [note]
-    assert ended["summary"] == "3 papers checked, 1 need review."
+    assert ended["summary"] == "3 papers checked, 1 needs review."
     assert call(stand_in, "GET", ended["report"])[0] == 200
 
 

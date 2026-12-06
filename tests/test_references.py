@@ -251,8 +251,8 @@ def test_note_of_the_run_counts_the_papers_whose_references_wait_for_a_source(mo
 def test_note_on_waiting_references_leaves_out_the_key_where_one_is_set_or_openalex_answered(monkeypatch):
     monkeypatch.setenv("OPENALEX_KEY", "made-up")
     assert references.waiting_note({1: [_waiting("OpenAlex")]}) == (
-        "1 of the 1 papers cite works that got no answer from OpenAlex and have no verdict yet. A later run repeats "
-        "only these lookups.")
+        "The paper cites works that got no answer from OpenAlex and have no verdict yet. A later run repeats only "
+        "these lookups.")
     monkeypatch.delenv("OPENALEX_KEY")
     assert references.waiting_note({1: [_waiting("DataCite")]}).endswith("A later run repeats only these lookups.")
 

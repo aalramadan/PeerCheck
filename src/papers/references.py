@@ -296,8 +296,9 @@ def waiting_note(found: dict[int, list[Finding]]) -> str:
         sources.update(name for names in listed for name in names.split(", "))
     if not papers:
         return ""
-    note = (f"{papers} of the {len(found)} papers cite works that got no answer from {' and '.join(sorted(sources))} "
-            "and have no verdict yet. A later run repeats only these lookups.")
+    citing = "The paper cites" if len(found) == 1 else f"{papers} of the {len(found)} papers cite{'s' * (papers == 1)}"
+    note = (f"{citing} works that got no answer from {' and '.join(sorted(sources))} and have no verdict yet. A later "
+            "run repeats only these lookups.")
     with_key = "OpenAlex" not in sources or os.environ.get("OPENALEX_KEY")
     return note if with_key else f"{note} {OPENALEX_KEY_NOTE}"
 
