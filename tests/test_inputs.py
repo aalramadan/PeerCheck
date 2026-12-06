@@ -440,3 +440,28 @@ def test_author_list_of_hotcrp_with_given_and_family_names_is_read(tmp_path):
                     "4,Flaky Tests,Ana,Ruiz,ana@riverside.example,Riverside State University\n", encoding="utf-8")
     person = inputs.read_people(path, with_paper=True)[4][0]
     assert (person.first, person.last, person.email) == ("Ana", "Ruiz", "ana@riverside.example")
+
+
+def _touch(folder: Path, *names: str) -> None:
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).touch()
+
+
+def test_folder_without_pdfs_of_its_own_takes_the_subfolder_of_a_usual_name(tmp_path):
+    _touch(tmp_path, "submissions/paper_12.pdf", "marked/paper_12.pdf", "marked/paper_13.pdf")
+    found = inputs.find_pdfs(tmp_path)
+    assert found.papers == {12: tmp_path / "submissions" / "paper_12.pdf"} and not found.duplicates
+
+
+def test_subfolders_that_hold_the_same_paper_numbers_stop_the_run(tmp_path):
+    _touch(tmp_path, "round-1/paper_12.pdf", "round-2/paper_12.pdf", "round-2/paper_13.pdf")
+    with pytest.raises(inputs.InputError, match="the folders round-1 and round-2 hold PDFs of the same paper numbers; name "
+                                         "the one to check, such as --papers .*round-1"):
+        inputs.find_pdfs(tmp_path)
+
+
+def test_appendix_in_the_subfolder_of_its_submission_stays_a_repeat(tmp_path):
+    _touch(tmp_path, "12/paper12.pdf", "12/paper12-appendix.pdf", "13/paper13.pdf")
+    found = inputs.find_pdfs(tmp_path)
+    assert sorted(found.papers) == [12, 13] and found.duplicates == ["12/paper12-appendix.pdf"]

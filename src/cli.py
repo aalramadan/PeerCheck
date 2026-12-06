@@ -45,7 +45,11 @@ USUAL_NAMES = {"template": ("template.yaml",), "authors": ("authors.csv",), "sub
                "pc": ("pc.csv", "committee.csv"), "canaries": ("canaries.csv",)}
 # The commands that look for these files. The other commands write the files or read no input.
 FINDING_COMMANDS = {"papers": ("template", "submissions", "authors"), "reviews": ("template", "canaries"),
-                    "conflicts": ("template", "authors", "pc")}
+                    "conflicts": ("template", "authors", "pc"), "canary": ("template",)}
+# Where --canary writes the marked copies and their key, unless --out and --canaries name other places.
+MARKED_FOLDER, CANARY_KEY = Path("marked"), Path("canaries.csv")
+# The exit status that a shell gives a command that Ctrl+C ends.
+STOPPED = 128 + signal.SIGINT
 # The exit status of a run that wrote its report although a check could not run on any paper.
 CHECK_FAILED = 1
 
@@ -66,8 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except KeyboardInterrupt:
         print("peercheck: stopped", file=sys.stderr)
-        # The exit status that a shell gives a command that Ctrl+C ends.
-        return 128 + signal.SIGINT
+        return STOPPED
 
 
 def _run_what_the_folder_holds(top: argparse.ArgumentParser, args: argparse.Namespace) -> int:
@@ -90,7 +93,12 @@ def _run_what_the_folder_holds(top: argparse.ArgumentParser, args: argparse.Name
               "a run without a command checks.")
         return 0
     print(found.describe(), file=sys.stderr)
-    return max(main(run + _option("--template", args.template)) for run in runs)
+    status = 0
+    for run in runs:
+        status = max(status, main(run + _option("--template", args.template)))
+        if status == STOPPED:
+            break
+    return status
 
 
 def parser() -> argparse.ArgumentParser:
@@ -106,7 +114,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_argument("--conflicts", action="store_true",
                           help="find conflicts of interest between the authors and the committee")
     commands.add_argument("--canary", type=Path, metavar="FOLDER",
-                          help="insert a fictitious citation into each PDF of a folder")
+                          help="insert a fictitious citation into a copy of each PDF of a folder")
     commands.add_argument("--setup", action="store_true",
                           help="download the data of the reference check ahead of its first run")
     commands.add_argument("--gui", action="store_true", help="open the browser interface")
@@ -116,7 +124,7 @@ def parser() -> argparse.ArgumentParser:
                          "templates/default.yaml or an example such as icse-2027 (default templates/default.yaml)")
     options.add_argument("--out", type=Path, metavar="PATH", help="the CSV report, with the HTML report beside it "
                          "(default papers-report.csv, reviews-report.csv, or conflicts-report.csv), or the folder of "
-                         "the PDFs of --canary")
+                         "the marked PDFs of --canary (default marked)")
     options.add_argument("--submissions", type=Path, metavar="FILE",
                          help="submissions file (CSV) with the columns paper and title, for --papers")
     options.add_argument("--authors", type=Path, metavar="FILE", help="authors file (CSV) with the columns paper, "
@@ -124,7 +132,7 @@ def parser() -> argparse.ArgumentParser:
     options.add_argument("--pc", type=Path, metavar="FILE", help="committee file (CSV) with the columns first, last, "
                          "email, affiliation, and dblp, for --conflicts")
     options.add_argument("--canaries", type=Path, metavar="FILE",
-                         help="canary key file, which --canary writes and --reviews reads")
+                         help="canary key file, which --canary writes and --reviews reads (default canaries.csv)")
     options.add_argument("--retraction-csv", type=Path, metavar="FILE",
                          help="local Retraction Watch file (CSV) for --setup, in place of its download")
     options.add_argument("--refresh", action="store_true", help="download every file of --setup again")
@@ -145,15 +153,20 @@ def _check_options(args: argparse.Namespace, command: str) -> None:
 
 
 def _find_inputs(args: argparse.Namespace, command: str) -> None:
-    """Fill each option that the command line leaves out with the file of its usual name, such as authors.csv, from
-    the working folder or from the folder that holds the PDF folder or the reviews file. A line names each file."""
+    """Fill each option that the command line leaves out with the file of its usual name, such as authors.csv.
+
+    The files beside the input come first: those of the PDF folder, of the folder that holds it, or of the folder of
+    the reviews file. The working folder follows. A line names each file."""
     given = getattr(args, command)
-    folders = [Path.cwd()] + ([Path(given).resolve().parent] if isinstance(given, Path) else [])
+    place = given.resolve() if isinstance(given, Path) else Path.cwd()
+    # A PDF folder that is the working folder is the folder of the venue, whose files lie in it and not above it.
+    beside = [place.parent] if not place.is_dir() else [place] + [place.parent] * (place != Path.cwd())
+    folders = [folder for folder in dict.fromkeys([*beside, Path.cwd()]) if folder.is_dir()]
     for option in FINDING_COMMANDS.get(command, ()):
         if getattr(args, option) is not None:
             continue
-        found = next((folder / name for folder in dict.fromkeys(folders) for name in USUAL_NAMES[option]
-                      if (folder / name).is_file()), None)
+        found = next((folder / name for folder in folders
+                      if (name := venue_folder.named(folder, USUAL_NAMES[option])) is not None), None)
         if found is not None:
             setattr(args, option, str(found) if option == "template" else found)
             shown = found.relative_to(Path.cwd()) if found.is_relative_to(Path.cwd()) else found
@@ -251,8 +264,11 @@ def run_reviews(args: argparse.Namespace) -> int:
     """Run the review checks in their own process, since they load PyTorch and the detector models."""
     options = [*_option("--template", args.template), *_option("--canaries", args.canaries),
                *_option("--out", args.out)]
+    # The Hugging Face Hub reads its own switch, with which the detectors load only what the cache holds.
+    environment = {**os.environ, "HF_HUB_OFFLINE": "1"} if tools.offline() else None
     # The double dash keeps a file whose name starts with a dash from reading as an option.
-    return subprocess.call([sys.executable, "-m", "peercheck.reviews", *options, "--", str(args.reviews)])
+    return subprocess.call([sys.executable, "-m", "peercheck.reviews", *options, "--", str(args.reviews)],
+                           env=environment)
 
 
 def run_conflicts(args: argparse.Namespace) -> int:
@@ -300,11 +316,10 @@ def _coauthor_index(people: list[Person]) -> dblp.DblpIndex | None:
 
 def run_canary(args: argparse.Namespace) -> int:
     """Write a copy of each submission PDF with its hidden citation and update the key file."""
-    if not args.out or not args.canaries:
-        raise inputs.InputError("--canary needs the folder of the marked PDFs in --out and the key file in --canaries")
+    out, key = args.out or MARKED_FOLDER, args.canaries or CANARY_KEY
     venue = profiles.load(args.template or profiles.DEFAULT)
-    count, skipped = canary.mark_folder(args.canary, args.out, args.canaries, venue)
-    print(f"{count} PDFs marked in {args.out}. Key: {args.canaries}")
+    count, skipped = canary.mark_folder(args.canary, out, key, venue)
+    print(f"{count} PDFs marked in {out}. Key: {key}")
     for name in skipped:
         print(f"skipped {name}", file=sys.stderr)
     return 0

@@ -6,8 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-# The names of the folder of the PDFs that win where several folders hold PDFs, such as beside the marked copies.
-PDF_FOLDERS = ("submissions", "papers", "pdfs")
+from peercheck import inputs
+
 REVIEW_FILES = ("reviews.csv",)
 AUTHOR_FILES = ("authors.csv",)
 COMMITTEE_FILES = ("pc.csv", "committee.csv")
@@ -24,6 +24,8 @@ class VenueFolder:
     committee: Path | None = None
     # The folders with PDFs among which none bears a usual name, so that the run cannot pick one.
     unclear: tuple[Path, ...] = ()
+    # The subfolders that hold more PDFs than the venue folder whose own PDFs the run checks, with their counts.
+    larger: tuple[tuple[Path, int], ...] = ()
 
     def commands(self) -> list[list[str]]:
         """Return the arguments of each command whose inputs the folder holds, in the order of the runs."""
@@ -49,38 +51,44 @@ class VenueFolder:
         if self.authors is not None and self.committee is not None:
             found.append(f"{self.authors} with {self.committee}")
             checks.append("the conflicts of interest")
-        return f"Found {_listed(found)}. PeerCheck checks {_listed(checks)}."
+        left_out = "".join(f" The folder {folder} holds {count:,} PDFs, which this run leaves out and peercheck "
+                           f"--papers {folder} checks." for folder, count in self.larger)
+        return f"Found {_listed(found)}. PeerCheck checks {_listed(checks)}.{left_out}"
 
 
 def read(folder: Path) -> VenueFolder:
     """Return the inputs of a venue that a folder holds under their usual names."""
-    papers, unclear = _pdf_folder(folder)
-    return VenueFolder(papers, _count_pdfs(folder / papers) if papers is not None else 0,
-                       _first(folder, REVIEW_FILES), _first(folder, AUTHOR_FILES), _first(folder, COMMITTEE_FILES),
-                       unclear)
+    holders = {Path(child.name): len(inputs.pdf_names(child)) for child in inputs.pdf_holders(folder)}
+    papers, unclear = _pdf_folder(folder, list(holders))
+    pdfs = _own_pdfs(folder) if papers == Path(".") else holders.get(papers, 0)
+    larger = tuple((child, count) for child, count in holders.items() if count > pdfs) if papers == Path(".") else ()
+    return VenueFolder(papers, pdfs, named(folder, REVIEW_FILES), named(folder, AUTHOR_FILES),
+                       named(folder, COMMITTEE_FILES), unclear, larger)
 
 
-def _pdf_folder(folder: Path) -> tuple[Path | None, tuple[Path, ...]]:
-    """Return the folder of the PDFs as a path from the venue folder: the folder itself, its subfolder of a usual
-    name, or its only subfolder with PDFs. Several subfolders with PDFs and no usual name among them come back as
+def named(folder: Path, names: tuple[str, ...]) -> Path | None:
+    """Return the name of the file of a folder that bears the first of some usual names, in any case."""
+    files = {entry.name.casefold(): entry.name for entry in sorted(folder.iterdir()) if entry.is_file()}
+    return next((Path(files[name]) for name in names if name in files), None)
+
+
+def _pdf_folder(folder: Path, holders: list[Path]) -> tuple[Path | None, tuple[Path, ...]]:
+    """Return the folder of the PDFs as a path from the venue folder: its subfolder of a usual name, the folder
+    itself, or its only subfolder with PDFs. Several subfolders with PDFs and no usual name among them come back as
     unclear."""
-    if _count_pdfs(folder):
+    usual = [child for child in holders if child.name.casefold() in inputs.PDF_FOLDERS]
+    if usual:
+        return usual[0], ()
+    if _own_pdfs(folder):
         return Path("."), ()
-    holders = sorted(child for child in folder.iterdir()
-                     if child.is_dir() and not child.name.startswith(".") and _count_pdfs(child))
-    usual = [child for child in holders if child.name.casefold() in PDF_FOLDERS]
-    chosen = usual[:1] or (holders if len(holders) == 1 else [])
-    if chosen:
-        return Path(chosen[0].name), ()
-    return None, tuple(Path(child.name) for child in holders)
+    if len(holders) == 1:
+        return holders[0], ()
+    return None, tuple(holders)
 
 
-def _count_pdfs(folder: Path) -> int:
-    return sum(1 for entry in folder.iterdir() if entry.suffix.casefold() == ".pdf" and entry.is_file())
-
-
-def _first(folder: Path, names: tuple[str, ...]) -> Path | None:
-    return next((Path(name) for name in names if (folder / name).is_file()), None)
+def _own_pdfs(folder: Path) -> int:
+    return sum(1 for entry in folder.iterdir()
+               if entry.suffix.casefold() == ".pdf" and entry.is_file() and not entry.name.startswith("."))
 
 
 def _listed(items: list[str]) -> str:

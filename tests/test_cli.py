@@ -129,7 +129,7 @@ def test_json_output_is_no_option_of_the_command_line():
 def _review_command(monkeypatch, argv):
     """Run the reviews command and return the command line that it hands to the review checks."""
     calls = []
-    monkeypatch.setattr(cli.subprocess, "call", lambda command: calls.append(command) or 0)
+    monkeypatch.setattr(cli.subprocess, "call", lambda command, env=None: calls.append(command) or 0)
     assert cli.main(argv) == 0
     return calls[0][3:]
 
@@ -144,9 +144,32 @@ def test_reviews_file_whose_name_starts_with_a_dash_stays_a_file(monkeypatch):
     assert _review_command(monkeypatch, argv) == ["--out", "report.csv", "--", "-reviews.csv"]
 
 
-def test_canary_command_needs_the_output_folder_and_the_key_file(tmp_path, capsys):
-    assert cli.main(["--canary", str(tmp_path)]) == 2
-    assert "--canary needs" in capsys.readouterr().err
+def test_canary_command_writes_to_marked_and_canaries_csv_unless_its_options_name_other_places(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli.canary, "mark_folder", lambda *args: calls.append(args[:3]) or (0, []))
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["--canary", "submissions"]) == 0
+    assert cli.main(["--canary", "submissions", "--out", "copies", "--canaries", "key.csv"]) == 0
+    assert calls == [(Path("submissions"), Path("marked"), Path("canaries.csv")),
+                     (Path("submissions"), Path("copies"), Path("key.csv"))]
+
+
+def test_canary_command_reads_the_template_of_the_working_folder(tmp_path, monkeypatch):
+    venues = []
+    monkeypatch.setattr(cli.canary, "mark_folder", lambda *args: venues.append(args[3]) or (0, []))
+    (tmp_path / "template.yaml").write_text("name: A venue\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["--canary", "submissions"]) == 0
+    assert venues[0].name == "A venue"
+
+
+def test_review_checks_get_the_offline_switch_of_the_hugging_face_hub(monkeypatch):
+    environments = []
+    monkeypatch.setattr(cli.subprocess, "call", lambda command, env=None: environments.append(env) or 0)
+    assert cli.main(["--reviews", "reviews.csv"]) == 0
+    monkeypatch.delenv(cli.tools.OFFLINE)
+    assert cli.main(["--reviews", "reviews.csv"]) == 0
+    assert environments[0]["HF_HUB_OFFLINE"] == "1" and environments[1] is None
 
 
 def _served(monkeypatch):
@@ -390,3 +413,45 @@ def test_offline_switch_keeps_the_reference_check_from_its_download(monkeypatch,
     assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 1
     assert "references" not in used[0]["checks"]
     assert "PEERCHECK_OFFLINE keeps PeerCheck from downloads" in capsys.readouterr().err
+
+
+def test_run_without_a_command_ends_at_the_check_that_ctrl_c_stops(tmp_path, monkeypatch, capsys):
+    runs = _venue_folder(tmp_path, monkeypatch)
+
+    def stopped(args):
+        runs.append(("papers", vars(args)))
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(cli.RUNNERS, "papers", stopped)
+    assert cli.main([]) == 130
+    assert [name for name, _options in runs] == ["papers"]
+    assert capsys.readouterr().err.count("peercheck: stopped") == 1
+
+
+def test_files_beside_the_pdf_folder_win_over_those_of_the_working_folder(monkeypatch, tmp_path, capsys):
+    used = _used_venue(monkeypatch)
+    for venue in ("venue-a", "venue-b"):
+        (tmp_path / venue / "submissions").mkdir(parents=True)
+        (tmp_path / venue / "authors.csv").write_text("paper,first,last\n1,Ada,Example\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "venue-b")
+    assert cli.main(["--papers", str(tmp_path / "venue-a" / "submissions"), "--out", str(tmp_path / "r.csv")]) == 0
+    assert used[0][3] == tmp_path / "venue-a" / "authors.csv"
+
+
+def test_pdf_folder_that_is_the_working_folder_takes_no_file_of_the_folder_above(monkeypatch, tmp_path, capsys):
+    used = _used_venue(monkeypatch)
+    (tmp_path / "venue").mkdir()
+    (tmp_path / "authors.csv").write_text("paper,first,last\n1,Ada,Example\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "venue")
+    assert cli.main(["--papers", ".", "--out", str(tmp_path / "r.csv")]) == 0
+    assert used[0][3] is None and "Found" not in capsys.readouterr().err
+
+
+def test_files_of_the_pdf_folder_itself_are_found_from_another_working_folder(monkeypatch, tmp_path, capsys):
+    used = _used_venue(monkeypatch)
+    (tmp_path / "venue").mkdir()
+    (tmp_path / "venue" / "Authors.csv").write_text("paper,first,last\n1,Ada,Example\n", encoding="utf-8")
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    assert cli.main(["--papers", str(tmp_path / "venue"), "--out", str(tmp_path / "r.csv")]) == 0
+    assert used[0][3] == tmp_path / "venue" / "Authors.csv"

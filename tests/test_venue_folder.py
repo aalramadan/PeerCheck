@@ -71,3 +71,34 @@ def test_hidden_folders_are_passed_over(tmp_path):
 def test_description_names_one_pdf_in_the_singular_and_the_folder_itself_as_this_folder(tmp_path):
     (tmp_path / "paper1.pdf").touch()
     assert venue_folder.read(tmp_path).describe() == "Found 1 PDF in this folder. PeerCheck checks the papers."
+
+
+def test_folder_of_a_usual_name_wins_over_a_stray_pdf_of_the_folder_itself(tmp_path):
+    (tmp_path / "call-for-papers.pdf").touch()
+    _pdfs(tmp_path / "submissions", 4)
+    found = venue_folder.read(tmp_path)
+    assert (found.papers, found.pdfs) == (Path("submissions"), 4)
+
+
+def test_folder_with_one_subfolder_per_submission_counts_as_the_folder_of_the_pdfs(tmp_path):
+    for number in (11, 12):
+        _pdfs(tmp_path / "submissions" / str(number), 1)
+    found = venue_folder.read(tmp_path)
+    assert (found.papers, found.pdfs) == (Path("submissions"), 2)
+
+
+def test_description_names_a_subfolder_that_holds_more_pdfs_than_the_folder_itself(tmp_path):
+    (tmp_path / "call-for-papers.pdf").touch()
+    _pdfs(tmp_path / "round-1", 7)
+    _pdfs(tmp_path / "marked", 1)
+    found = venue_folder.read(tmp_path)
+    assert found.papers == Path(".")
+    assert found.describe() == ("Found 1 PDF in this folder. PeerCheck checks the papers. The folder round-1 holds "
+                                "7 PDFs, which this run leaves out and peercheck --papers round-1 checks.")
+
+
+def test_files_of_the_usual_names_are_found_in_any_case(tmp_path):
+    for name in ("Reviews.csv", "Authors.CSV", "PC.csv"):
+        (tmp_path / name).write_text("header\n", encoding="utf-8")
+    found = venue_folder.read(tmp_path)
+    assert (found.reviews, found.authors, found.committee) == (Path("Reviews.csv"), Path("Authors.CSV"), Path("PC.csv"))

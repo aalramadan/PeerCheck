@@ -49,6 +49,8 @@ EXCEL_SUFFIXES = (".xlsx", ".xlsm", ".xls")
 # A paper ID as a spreadsheet may write it, such as 7, #7, 7.0, or 1,234 and 1 234 with a thousands separator.
 PAPER_ID = re.compile(r"#?(\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\.0+)?")
 DIGITS = re.compile(r"\d+")
+# The names of the folder of the PDFs that win where several folders hold PDFs, such as beside the marked copies.
+PDF_FOLDERS = ("submissions", "papers", "pdfs")
 
 
 class InputError(ValueError):
@@ -70,15 +72,16 @@ class PdfSet:
 def find_pdfs(folder: Path, profile: Profile | None = None) -> PdfSet:
     """Give each PDF of a folder its paper ID, the number in its name, or the next free ID for a name without one.
 
-    A folder that holds no PDF itself gives the PDFs of its subfolders, such as one folder per submission. Of the
-    PDFs with one number, the one with the shortest name is the paper, since an appendix adds to the name."""
+    A folder that holds no PDF itself gives the PDFs of its subfolders, such as one folder per submission, or of its
+    subfolder of a usual name alone, such as submissions beside the marked copies. Of the PDFs with one number, the
+    one with the shortest name is the paper, since an appendix adds to the name."""
     if folder.is_file():
         raise InputError(f"{folder} is a file; give the folder that holds the PDFs")
     if not folder.is_dir():
         raise InputError(f"PDF folder not found: {folder}")
     # An absolute path keeps a name such as -paper2.pdf from reading as an option of an external tool.
     root = folder.resolve()
-    names = _pdf_names(root)
+    names = pdf_names(root)
     if not names:
         packed = " Unpack its .zip file first." if any(root.glob("*.zip")) else ""
         raise InputError(f"no PDF found in {folder}.{packed}")
@@ -87,6 +90,7 @@ def find_pdfs(folder: Path, profile: Profile | None = None) -> PdfSet:
     # Only a folder whose names all follow another form than those of the submission systems gets its numbers by place.
     if not pattern and not any(number is not None for number in numbers.values()):
         numbers.update(_numbers_by_place(names))
+    _stop_at_copies(folder, numbers)
     found = PdfSet()
     for name in sorted((name for name in names if numbers[name] is not None), key=lambda name: (len(name), name)):
         if numbers[name] in found.papers:
@@ -101,16 +105,42 @@ def find_pdfs(folder: Path, profile: Profile | None = None) -> PdfSet:
     return found
 
 
-def _pdf_names(root: Path) -> list[str]:
-    """Return the PDFs of a folder by name, or those of its subfolders by their path from the folder."""
-    for paths in (root.iterdir(), root.rglob("*")):
-        # A name that starts with a dot, such as a ._ file that macOS writes beside a copy, holds no paper.
-        names = sorted(path.relative_to(root).as_posix() for path in paths
-                       if path.suffix.lower() == ".pdf" and path.is_file()
-                       and not any(part.startswith(".") for part in path.relative_to(root).parts))
-        if names:
-            return names
-    return []
+def pdf_names(root: Path) -> list[str]:
+    """Return the PDFs of a folder by name, or those of its subfolders by their path from the folder.
+
+    Where a subfolder bears a usual name, such as submissions, only its PDFs count."""
+    names = _names(root.iterdir(), root)
+    if names:
+        return names
+    holders = pdf_holders(root)
+    usual = [holder for holder in holders if holder.name.casefold() in PDF_FOLDERS]
+    return sorted(name for holder in usual[:1] or holders for name in _names(holder.rglob("*"), root))
+
+
+def pdf_holders(folder: Path) -> list[Path]:
+    """Return the subfolders of a folder that hold PDFs, themselves or in their own subfolders."""
+    return sorted(child for child in folder.iterdir()
+                  if child.is_dir() and not child.name.startswith(".") and _names(child.rglob("*"), child))
+
+
+def _names(paths, root: Path) -> list[str]:
+    # A name that starts with a dot, such as a ._ file that macOS writes beside a copy, holds no paper.
+    return sorted(path.relative_to(root).as_posix() for path in paths
+                  if path.suffix.lower() == ".pdf" and path.is_file()
+                  and not any(part.startswith(".") for part in path.relative_to(root).parts))
+
+
+def _stop_at_copies(folder: Path, numbers: dict[str, int | None]) -> None:
+    """Stop where two subfolders hold PDFs of one paper number, such as the submissions and their marked copies,
+    since the run cannot tell which folder holds the papers to check."""
+    places: dict[int, set[str]] = {}
+    for name, number in numbers.items():
+        if number is not None and "/" in name:
+            places.setdefault(number, set()).add(name.split("/")[0])
+    shared = sorted(set().union(*(tops for tops in places.values() if len(tops) > 1)))
+    if shared:
+        raise InputError(f"the folders {' and '.join(shared)} hold PDFs of the same paper numbers; name the one to "
+                         f"check, such as --papers {folder / shared[0]}")
 
 
 def _numbers_by_place(names: list[str]) -> dict[str, int]:
