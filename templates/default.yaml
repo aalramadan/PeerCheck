@@ -50,7 +50,7 @@ checks:
     # required: true                                # default read from the PDFs: true keeps every finding, false gives one note per paper
     # Without the line, the findings become notes where two thirds of 20 or more papers name their authors.
     flag_acknowledgments: true                      # default true: report an acknowledgments section and a funding statement on the first page
-    # allowed_hosts: [anonymous.4open.science, zenodo.org, figshare.com, osf.io, doi.org]   # default none: hosts that links may name
+    # allowed_hosts: [anonymous.4open.science, zenodo.org, figshare.com, osf.io, doi.org]   # default none: hosts that links and email addresses may name
   hidden_text:                                      # the hidden-text check
     # Runs with it: scripts and other active content, which the section active_content sets.
     min_font_size: 2.0                              # default 2.0: text smaller than this counts as hidden, in points
