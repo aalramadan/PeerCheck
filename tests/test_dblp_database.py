@@ -275,7 +275,15 @@ class TestIndex:
          '<www key="homepages/15/0001"><author>Ida Quell</author></www>'
          '<article key="journals/x/Q3"><author>Ida Quell</author><title>Two.</title><year>2019</year></article>'),
          [Person("Ida", "Quell", dblp="15/0002")]),
-    ], ids=["affiliations", "umlaut-spellings", "umlaut-plain", "middle-names", "generation", "merged-later"])
+        (('<www key="homepages/10/0001"><author>Wei Zhang 0001</author>'
+          "<url>https://orcid.org/0000-0002-1825-009X</url></www>"
+          '<www key="homepages/10/0002"><author>Wei Zhang 0002</author>'
+          "<url>https://orcid.org/0000-0002-1825-009X</url><url>https://orcid.org/</url></www>"
+          '<article key="journals/x/Q4"><author>Wei Zhang 0001</author><title>Three.</title><year>2024</year></article>'),
+         [Person("W.", "Zhang", dblp="https://orcid.org/0000-0002-1825-009X"), Person("Wei", "Zhang"),
+          Person("Wei", "Zhang", dblp="0000-0001-0000-0002")]),
+    ], ids=["affiliations", "umlaut-spellings", "umlaut-plain", "middle-names", "generation", "merged-later",
+            "orcid"])
     def test_index_on_a_dump_of_homonyms_and_spellings_equals_the_index_read_from_the_dump(
             self, tmp_path, records, people):
         dump = write_dump(tmp_path, records)

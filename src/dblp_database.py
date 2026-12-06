@@ -25,7 +25,7 @@ from peercheck.models import Person
 from peercheck.papers import reference_match
 
 # A database of another schema number holds other tables or other words, so Database refuses it.
-SCHEMA = 1
+SCHEMA = 2
 REBUILD = "Run peercheck --setup --refresh to build it again."
 # No dblp name holds a line end, so a line end joins the names of one row.
 SEPARATOR = "\n"
@@ -46,9 +46,10 @@ create table publications(id integer primary key, key text not null, title text 
 create virtual table titles using fts5(words, content='', tokenize='ascii');
 create table names(id integer primary key, name text not null);
 create table persons(pid text primary key, target text not null, disambiguation integer not null,
-    names text not null, affiliations text not null) without rowid;
+    names text not null, affiliations text not null, orcids text not null) without rowid;
 create table staging.written(name integer not null, publication integer not null);
 create table staging.keyed(key text not null, exact integer not null, pid text not null);
+create table staging.listed(orcid text not null, pid text not null);
 """
 _INDEXES = """
 create unique index name_texts on names(name);
@@ -58,11 +59,14 @@ insert or ignore into authorship select name, publication from staging.written o
 create table person_keys(key text not null, exact integer not null, pid text not null,
     primary key(key, exact, pid)) without rowid;
 insert or ignore into person_keys select key, exact, pid from staging.keyed order by key, exact, pid;
+create table person_orcids(orcid text primary key, pid text not null) without rowid;
+insert or ignore into person_orcids select orcid, pid from staging.listed order by orcid, rowid;
 create table words(word text primary key, titles integer not null) without rowid;
 create virtual table temp.vocabulary using fts5vocab(main, titles, row);
 insert into words select term, doc from temp.vocabulary;
 """
 _RECORD_COLUMNS = "key, title, year, venue, doi, authors, editors"
+_PERSON_COLUMNS = "pid, target, disambiguation, names, affiliations, orcids"
 
 
 class DatabaseError(Exception):
@@ -84,12 +88,14 @@ class Record:
 
 @dataclass(frozen=True)
 class PersonRecord:
-    """One dblp person record: its person ID, its names, its affiliation notes, and whether it is a page of homonyms."""
+    """One dblp person record: its person ID, its names, its affiliation notes, whether it is a page of homonyms, and
+    its ORCID iDs."""
 
     pid: str
     names: tuple[str, ...]
     affiliations: tuple[str, ...]
     disambiguation: bool
+    orcids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -100,6 +106,7 @@ class _Found:
     by_name: dict[str, list[str]] = field(default_factory=dict)
     by_loose: dict[str, list[str]] = field(default_factory=dict)
     redirects: dict[str, str] = field(default_factory=dict)
+    by_orcid: dict[str, str] = field(default_factory=dict)
 
 
 def build(dump: Path, target: Path, dtd: Path | None = None,
@@ -159,7 +166,7 @@ class _Writer:
         self.connection = connection
         self.names: dict[str, int] = {}
         self.rows: dict[str, list[tuple]] = {"publications": [], "titles": [], "written": [], "persons": [],
-                                             "keyed": []}
+                                             "keyed": [], "listed": []}
         self.publications = self.persons = 0
         self.newest = ""
 
@@ -208,13 +215,16 @@ class _Writer:
         self.persons += 1
         target = (element.findtext("crossref") or "").strip()
         if target.startswith(dblp._HOMEPAGES):
-            self.rows["persons"].append((pid, target[len(dblp._HOMEPAGES):], 0, "", ""))
+            self.rows["persons"].append((pid, target[len(dblp._HOMEPAGES):], 0, "", "", ""))
             return
         names = [(child.text or "").strip() for child in element if child.tag == "author"]
         notes = [(note.text or "").strip() for note in element
                  if note.tag == "note" and note.get("type") == "affiliation"]
         disambiguation = "disambiguation" in (element.get("publtype") or "").split()
-        self.rows["persons"].append((pid, "", int(disambiguation), SEPARATOR.join(names), SEPARATOR.join(notes)))
+        orcids = dblp.listed_orcids((url.text or "") for url in element if url.tag == "url")
+        self.rows["persons"].append((pid, "", int(disambiguation), SEPARATOR.join(names), SEPARATOR.join(notes),
+                                     SEPARATOR.join(orcids)))
+        self.rows["listed"].extend((orcid, pid) for orcid in orcids)
         for name in names:
             self._name(name)
             self.rows["keyed"].append((dblp.fold(dblp.base_name(name)), 1, pid))
@@ -228,8 +238,9 @@ class _Writer:
             "publications": "insert into publications values(?, ?, ?, ?, ?, ?, ?, ?)",
             "titles": "insert into titles(rowid, words) values(?, ?)",
             "written": "insert into staging.written values(?, ?)",
-            "persons": "insert or ignore into persons values(?, ?, ?, ?, ?)",
+            "persons": "insert or ignore into persons values(?, ?, ?, ?, ?, ?)",
             "keyed": "insert into staging.keyed values(?, ?, ?)",
+            "listed": "insert into staging.listed values(?, ?)",
         }
         for table, rows in self.rows.items():
             if rows:
@@ -336,11 +347,13 @@ class Database:
         people = list({dblp.person_key(p): p for p in people}.values())
         found = _Found()
         for person in people:
-            pid = dblp.parse_pid(person.dblp)
+            pid, orcid = dblp.parse_pid(person.dblp), dblp.parse_orcid(person.dblp)
             if pid:
                 self._follow(pid, found)
-            else:
-                self._named(person.name, found)
+                continue
+            if orcid:
+                self._listing(orcid, found)
+            self._named(person.name, found)
         identities = {dblp.person_key(p): dblp._resolve(p, found) for p in people}
         held = {name for identity in identities.values() for name in identity.names}
         names: dict[str, list[str]] = {}
@@ -352,8 +365,7 @@ class Database:
     def _follow(self, pid: str, found: _Found) -> None:
         """Gather the record of a person ID, through the crossref of each merged record on the way."""
         for _ in range(dblp.MAX_SCANS + 2):
-            row = self.connection.execute(
-                "select pid, target, disambiguation, names, affiliations from persons where pid = ?", (pid,)).fetchone()
+            row = self.connection.execute(f"select {_PERSON_COLUMNS} from persons where pid = ?", (pid,)).fetchone()
             if row is None:
                 return
             if not row[1]:
@@ -369,9 +381,15 @@ class Database:
             found.by_loose[key] = self._pids(key, 0)
         wanted = {pid for pids in (*found.by_loose.values(), found.by_name[exact]) for pid in pids}
         wanted -= found.records.keys()
-        for row in self._many("select pid, target, disambiguation, names, affiliations from persons where pid in ({})",
-                              sorted(wanted), whole=True):
+        for row in self._many(f"select {_PERSON_COLUMNS} from persons where pid in ({{}})", sorted(wanted), whole=True):
             found.records[row[0]] = _person(row)
+
+    def _listing(self, orcid: str, found: _Found) -> None:
+        """Gather the first record of the dump that lists an ORCID iD, as dblp.build_index keeps it."""
+        row = self.connection.execute("select pid from person_orcids where orcid = ?", (orcid,)).fetchone()
+        if row is not None:
+            found.by_orcid[orcid] = row[0]
+            self._follow(row[0], found)
 
     def _pids(self, key: str, exact: int) -> list[str]:
         return [pid for (pid,) in self.connection.execute(
@@ -413,8 +431,8 @@ def _record(row: tuple) -> Record:
 
 
 def _person(row: tuple) -> PersonRecord:
-    pid, _target, disambiguation, names, affiliations = row
-    return PersonRecord(pid, _split(names), _split(affiliations), bool(disambiguation))
+    pid, _target, disambiguation, names, affiliations, orcids = row
+    return PersonRecord(pid, _split(names), _split(affiliations), bool(disambiguation), _split(orcids))
 
 
 def _split(joined: str) -> tuple[str, ...]:

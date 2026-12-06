@@ -428,6 +428,15 @@ class TestIdentity:
         assert (identity.names, identity.pid, identity.method) == (("Wei Zhang 0002",), "10/0002", "orcid")
         assert keys(index, person) == parsed == ["journals/x/1"]
 
+    def test_orcid_link_without_an_id_selects_no_record_for_a_person_without_an_orcid(self, tmp_path):
+        dump = write_dump(
+            tmp_path,
+            '<www key="homepages/10/0001"><author>Wei Zhang 0001</author></www>'
+            '<www key="homepages/10/0002"><author>Wei Zhang 0002</author><url>https://orcid.org/</url></www>',
+        )
+        identity = build(Person("Wei", "Zhang"), dump=dump).identity(Person("Wei", "Zhang"))
+        assert (identity.ambiguous, identity.records) == (True, 2)
+
     def test_orcid_that_no_record_holds_falls_back_to_the_name(self):
         person = Person("Jürgen", "Müller", dblp="0000-0002-1825-009X")
         assert build(person).identity(person).method == "name"

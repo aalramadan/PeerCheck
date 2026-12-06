@@ -309,6 +309,11 @@ def parse_orcid(text: str) -> str:
     return match.group(1).upper() if match else ""
 
 
+def listed_orcids(links: Iterable[str]) -> tuple[str, ...]:
+    """Return the ORCID iDs of the ORCID links of a dblp person record, without a link that holds no iD."""
+    return tuple(orcid for link in links if _ORCID_URL in link and (orcid := parse_orcid(link)))
+
+
 def person_key(person: Person) -> str:
     """Return the key of a person in the index, by dblp person ID, by ORCID iD, or else by name and affiliation."""
     pid, orcid = parse_pid(person.dblp), parse_orcid(person.dblp)
@@ -432,8 +437,7 @@ class _Scan:
                 pids.add(self.redirects[pid])
             return
         names = tuple((child.text or "").strip() for child in element if child.tag == "author")
-        links = [(url.text or "") for url in element if url.tag == "url"]
-        listed = tuple(parse_orcid(link) for link in links if _ORCID_URL in link)
+        listed = listed_orcids([(url.text or "") for url in element if url.tag == "url"])
         chosen = pid in pids or not set(orcids).isdisjoint(listed)
         if pid in self.records or not (chosen or any(not loose.isdisjoint(_umlaut_keys(name)) for name in names)):
             return
