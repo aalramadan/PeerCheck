@@ -40,7 +40,8 @@ class VenueFolder:
         """Return one sentence on what the folder holds and on the checks that follow from it."""
         found, checks = [], []
         if self.papers is not None:
-            found.append(f"{self.pdfs:,} PDFs in {self.papers}")
+            where = "this folder" if self.papers == Path(".") else str(self.papers)
+            found.append(f"{self.pdfs:,} PDF{'' if self.pdfs == 1 else 's'} in {where}")
             checks.append("the papers")
         if self.reviews is not None:
             found.append(str(self.reviews))

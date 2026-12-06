@@ -66,3 +66,8 @@ def test_committee_file_named_pc_wins_over_the_one_named_committee(tmp_path):
 def test_hidden_folders_are_passed_over(tmp_path):
     _pdfs(tmp_path / ".cache", 3)
     assert venue_folder.read(tmp_path).papers is None
+
+
+def test_description_names_one_pdf_in_the_singular_and_the_folder_itself_as_this_folder(tmp_path):
+    (tmp_path / "paper1.pdf").touch()
+    assert venue_folder.read(tmp_path).describe() == "Found 1 PDF in this folder. PeerCheck checks the papers."

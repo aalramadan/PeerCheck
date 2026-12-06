@@ -1,6 +1,7 @@
 """Tests of the command line of PeerCheck, whose commands are options such as --papers."""
 import importlib.util
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -128,7 +129,6 @@ def test_json_output_is_no_option_of_the_command_line():
 def _review_command(monkeypatch, argv):
     """Run the reviews command and return the command line that it hands to the review checks."""
     calls = []
-    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
     monkeypatch.setattr(cli.subprocess, "call", lambda command: calls.append(command) or 0)
     assert cli.main(argv) == 0
     return calls[0][3:]
@@ -219,9 +219,69 @@ def test_interrupt_ends_a_command_with_one_line_and_the_exit_status_of_the_signa
     assert capsys.readouterr().err == "peercheck: stopped\n"
 
 
-def test_no_command_prints_the_help(capsys):
+def test_no_command_in_a_folder_without_inputs_prints_the_help_and_what_a_bare_run_looks_for(tmp_path, monkeypatch,
+                                                                                            capsys):
+    monkeypatch.chdir(tmp_path)
     assert cli.main([]) == 0
-    assert capsys.readouterr().out.startswith("usage: peercheck")
+    printed = capsys.readouterr().out
+    assert printed.startswith("usage: peercheck")
+    assert printed.endswith("This folder holds no PDFs, no reviews.csv, and no authors.csv with pc.csv or "
+                            "committee.csv, which a run without a command checks.\n")
+
+
+def _venue_folder(tmp_path, monkeypatch, statuses=(0, 0, 0)):
+    """Make a folder with the inputs of every check and return the arguments that each command receives."""
+    (tmp_path / "submissions").mkdir()
+    (tmp_path / "submissions" / "paper1.pdf").touch()
+    for name in ("reviews.csv", "authors.csv", "pc.csv"):
+        (tmp_path / name).touch()
+    monkeypatch.chdir(tmp_path)
+    runs = []
+    for name, status in zip(("papers", "reviews", "conflicts"), statuses, strict=True):
+        monkeypatch.setitem(cli.RUNNERS, name,
+                            lambda args, name=name, status=status: runs.append((name, vars(args))) or status)
+    return runs
+
+
+def test_run_without_a_command_checks_what_the_working_folder_holds(tmp_path, monkeypatch, capsys):
+    runs = _venue_folder(tmp_path, monkeypatch)
+    assert cli.main([]) == 0
+    assert [name for name, _options in runs] == ["papers", "reviews", "conflicts"]
+    papers, reviews, found = (options for _name, options in runs)
+    assert (papers["papers"], reviews["reviews"]) == (Path("submissions"), Path("reviews.csv"))
+    assert (found["authors"], found["pc"]) == (Path("authors.csv"), Path("pc.csv"))
+    assert capsys.readouterr().err.startswith(
+        "Found 1 PDF in submissions, reviews.csv, and authors.csv with pc.csv. PeerCheck checks the papers, the "
+        "reviews, and the conflicts of interest.\n")
+
+
+def test_run_without_a_command_passes_the_template_to_each_check(tmp_path, monkeypatch):
+    runs = _venue_folder(tmp_path, monkeypatch)
+    assert cli.main(["--template", "icse-2027"]) == 0
+    assert [options["template"] for _name, options in runs] == ["icse-2027"] * 3
+
+
+def test_run_without_a_command_goes_on_after_a_check_that_fails_and_ends_with_the_highest_status(tmp_path,
+                                                                                                 monkeypatch):
+    runs = _venue_folder(tmp_path, monkeypatch, statuses=(1, 0, 0))
+    assert cli.main([]) == 1
+    assert len(runs) == 3
+
+
+def test_option_without_a_command_is_refused_unless_it_names_the_template(tmp_path, monkeypatch, capsys):
+    runs = _venue_folder(tmp_path, monkeypatch)
+    assert cli.main(["--out", "report.csv"]) == 2
+    assert not runs and capsys.readouterr().err == "peercheck: --out needs a command, such as --papers\n"
+
+
+def test_run_without_a_command_names_the_folders_among_which_it_cannot_pick_the_pdfs(tmp_path, monkeypatch, capsys):
+    for name in ("round1", "round2"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "paper1.pdf").touch()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main([]) == 2
+    assert capsys.readouterr().err == ("peercheck: the folders round1 and round2 hold PDFs; name the one to check, "
+                                       "such as peercheck --papers round1\n")
 
 
 def test_help_lists_the_commands_before_one_group_of_options():

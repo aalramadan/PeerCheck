@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import os
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
-from peercheck import __version__, canary, conflicts, dblp, gui, inputs, report, tools
+from peercheck import __version__, canary, conflicts, dblp, gui, inputs, report, tools, venue_folder
 from peercheck import profile as profiles
 from peercheck.findings import failed_checks, needs_review
 from peercheck.models import Person
@@ -41,14 +40,13 @@ CHECK_FAILED = 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the command given on the command line, or print the help when none is given."""
+    """Run the command given on the command line, or each check whose inputs the working folder holds."""
     top = parser()
     args = top.parse_args(sys.argv[1:] if argv is None else list(argv))
     command = next((name for name in COMMANDS if getattr(args, name) not in (None, False)), None)
-    if command is None:
-        top.print_help()
-        return 0
     try:
+        if command is None:
+            return _run_what_the_folder_holds(top, args)
         _check_options(args, command)
         _find_inputs(args, command)
         return RUNNERS[command](args)
@@ -61,11 +59,36 @@ def main(argv: list[str] | None = None) -> int:
         return 128 + signal.SIGINT
 
 
+def _run_what_the_folder_holds(top: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Run each check whose inputs lie in the working folder under their usual names and return the highest exit
+    status, or print the help for a folder without such inputs."""
+    extra = [name for name, value in vars(args).items()
+             if name not in COMMANDS and name != "template" and value not in (None, False)]
+    if extra:
+        flags = ", ".join("--" + name.replace("_", "-") for name in extra)
+        raise inputs.InputError(f"{flags} needs a command, such as --papers")
+    found = venue_folder.read(Path.cwd())
+    runs = found.commands()
+    if found.unclear:
+        names = " and ".join(str(folder) for folder in found.unclear)
+        raise inputs.InputError(f"the folders {names} hold PDFs; name the one to check, such as peercheck --papers "
+                                f"{found.unclear[0]}")
+    if not runs:
+        top.print_help()
+        print("\nThis folder holds no PDFs, no reviews.csv, and no authors.csv with pc.csv or committee.csv, which "
+              "a run without a command checks.")
+        return 0
+    print(found.describe(), file=sys.stderr)
+    return max(main(run + _option("--template", args.template)) for run in runs)
+
+
 def parser() -> argparse.ArgumentParser:
     """Build the parser of the command line, with one command per run."""
     top = argparse.ArgumentParser(prog="peercheck", allow_abbrev=False, add_help=False,
                                   description="Check the submissions, the reviews, and the conflicts of interest of "
-                                              "IEEE and ACM venues.")
+                                              "IEEE and ACM venues. Without a command, PeerCheck checks what the "
+                                              "working folder holds: a folder of PDFs, reviews.csv, and authors.csv "
+                                              "with pc.csv.")
     commands = top.add_argument_group("commands, one per run").add_mutually_exclusive_group()
     commands.add_argument("--papers", type=Path, metavar="FOLDER", help="check the submission PDFs of a folder")
     commands.add_argument("--reviews", type=Path, metavar="FILE", help="check the reviews of a CSV file")
@@ -215,8 +238,6 @@ def _reference_data(names: list[str]) -> list[str]:
 
 def run_reviews(args: argparse.Namespace) -> int:
     """Run the review checks in their own process, since they load PyTorch and the detector models."""
-    if importlib.util.find_spec("torch") is None:
-        raise tools.ToolError("the review checks need PyTorch, which pip install . installs with PeerCheck")
     options = [*_option("--template", args.template), *_option("--canaries", args.canaries),
                *_option("--out", args.out)]
     # The double dash keeps a file whose name starts with a dash from reading as an option.
