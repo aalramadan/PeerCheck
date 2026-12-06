@@ -171,6 +171,24 @@ def test_a_run_without_editlens_keeps_the_saved_editlens_verdicts(tmp_path, monk
     assert labeled == []
 
 
+def test_lasting_verdicts_stay_in_the_cache_for_later_runs_of_any_reviews(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv(cli.LASTING_VERDICTS, "1")
+    labeled: list[str] = []
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in(labeled))
+    other = tmp_path / "other.csv"
+    other.write_text("paper,review,Comments for authors\n3,A,A made-up review of another paper.\n", encoding="utf-8")
+    venue = _venue(tmp_path, editlens_on=True, canary_on=False)
+    for number, reviews in enumerate((REVIEWS, other, REVIEWS)):
+        labeled.clear()
+        out = tmp_path / str(number) / "reviews.csv"
+        assert cli.main([str(reviews), "--template", venue, "--out", str(out)]) == 0
+        assert not out.with_suffix(cli.SAVED_SUFFIX).exists()
+    assert labeled == []
+    kept = cli.lasting_verdicts().read_text(encoding="utf-8")
+    assert len(kept.splitlines()) == 3 and "made-up review" not in kept
+
+
 def test_a_detector_whose_key_the_template_leaves_out_does_not_run(tmp_path, monkeypatch):
     loaded = []
     monkeypatch.setattr(labeling, "load", lambda name: loaded.append(name) or stand_in([]))

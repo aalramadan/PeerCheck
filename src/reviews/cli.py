@@ -3,13 +3,15 @@
 The review checks load PyTorch and the detector models, therefore they run in their own process. CoCoDet and
 EditLens label each review, and the report gives the result of each detector on its own. A CoCoDet label AI marks
 the review for a closer look. An EditLens label is a second opinion beside it and marks no review. The verdicts stay
-in a file beside the report, so that a later run labels only new or changed reviews. The canary, near-duplicate,
-citation, and short-review checks need no model.
+in a file beside the report, so that a later run labels only new or changed reviews. A run of the page whose report
+lasts only as long as the page keeps them in a file of the cache instead, which holds digests and verdicts only and
+keeps the verdicts of every run. The canary, near-duplicate, citation, and short-review checks need no model.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sys
 from collections import Counter
@@ -27,6 +29,8 @@ from peercheck.reviews import citations, duplicates, labeling, short_reviews
 DETECTORS = tuple(labeling.MODULES)
 # The file of the saved verdicts takes the name of the report with this ending, as that of the papers command does.
 SAVED_SUFFIX = ".resume.jsonl"
+# The variable with which the page asks for the lasting file of saved verdicts in the cache.
+LASTING_VERDICTS = "PEERCHECK_LASTING_VERDICTS"
 CHECKS = {"duplicates": duplicates, "citations": citations, "short_reviews": short_reviews}
 CAUTION = ("CoCoDet and EditLens give leads, not verdicts. The CoCoDet model card states that it \"should not be "
            "used as the sole arbiter of academic misconduct\". The Open Pangram release states that EditLens "
@@ -85,11 +89,17 @@ def run(args: argparse.Namespace) -> int:
     reviews, found = _unique_ids(inputs.read_reviews(Path(args.file)))
     print(f"Read {len(reviews):,} reviews from {Path(args.file).name}.", file=sys.stderr)
     rows = {r.review_id: _row(r, detectors) for r in reviews}
+    lasting = bool(os.environ.get(LASTING_VERDICTS))
     # The saved verdicts are rewritten without those of removed reviews only after the report is written.
-    with SavedResults(out.with_suffix(SAVED_SUFFIX)) as saved:
+    with SavedResults(lasting_verdicts() if lasting else out.with_suffix(SAVED_SUFFIX), keep_all=lasting) as saved:
         verdicts, skipped = labeling.label_reviews([r.author_text for r in reviews], detectors, saved)
         _write_report(args, out, venue, reviews, rows, found, verdicts, skipped, key, checks)
     return 0
+
+
+def lasting_verdicts() -> Path:
+    """Return the file of the cache that keeps the verdicts of the page runs whose report does not last."""
+    return tools.cache_dir() / "review-verdicts.jsonl"
 
 
 def _write_report(args: argparse.Namespace, out: Path, venue, reviews: list[Review], rows: dict[str, dict],

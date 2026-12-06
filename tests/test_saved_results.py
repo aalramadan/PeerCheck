@@ -60,6 +60,17 @@ def test_close_keeps_only_the_results_that_the_run_read_or_saved(tmp_path):
     assert len(lines) == 2 and '"paper": 2' not in "".join(lines)
 
 
+def test_a_file_that_keeps_all_results_drops_none_that_a_run_left_unread(tmp_path):
+    path = tmp_path / "verdicts.jsonl"
+    with SavedResults(path, keep_all=True) as first:
+        first.put(0, "cocodet a", "k", "of the first reviews")
+    with SavedResults(path, keep_all=True) as second:
+        second.put(0, "cocodet b", "k", "of other reviews")
+    with SavedResults(path) as third:
+        assert (third.get(0, "cocodet a", "k"), third.get(0, "cocodet b", "k")) == (
+            "of the first reviews", "of other reviews")
+
+
 def test_run_that_stops_keeps_the_results_that_it_has_not_read_yet(tmp_path):
     path = tmp_path / "report.jsonl"
     with SavedResults(path) as first:

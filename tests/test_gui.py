@@ -28,6 +28,7 @@ import os, pathlib, signal, subprocess, sys, time
 arguments = sys.argv[1:]
 out = pathlib.Path(arguments[arguments.index("--out") + 1])
 print("arguments: " + " ".join(arguments), file=sys.stderr)
+print("lasting verdicts: " + os.environ.get("PEERCHECK_LASTING_VERDICTS", "no"), file=sys.stderr)
 if os.environ.get("STAND_IN_CHILD"):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     sleeper = "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(600)"
@@ -384,6 +385,27 @@ def test_stop_ends_the_run_with_all_of_its_child_processes(stand_in, tmp_path, m
     while alive(pid) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert not alive(pid)
+
+
+def test_a_reviews_run_without_a_report_folder_keeps_its_verdicts_in_the_cache(stand_in, tmp_path):
+    reviews = tmp_path / "reviews.csv"
+    reviews.write_text("paper,review,Comments for authors\n1,A,Fine.\n")
+    passing = finished_run(stand_in, [("reviews", reviews)], {"kind": "reviews", "profile": "icse-2027"})
+    kept = finished_run(stand_in, [("reviews", reviews)], {"kind": "reviews", "profile": "icse-2027",
+                                                           "report_folder": str(tmp_path / "kept")})
+    assert "lasting verdicts: 1" in passing["log"] and "lasting verdicts: no" in kept["log"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the script of the page")
+@pytest.mark.parametrize(("folder", "ending"), [
+    (None, "a new start goes on from them."), ("/data/kept", "a new start with this report folder goes on from them.")])
+def test_page_says_after_a_stopped_reviews_run_that_a_new_start_goes_on_from_the_saved_verdicts(folder, ending):
+    endings = re.search(r"const endings = \{.*?\n\};", gui.PAGE.read_text(encoding="utf-8"), re.DOTALL).group(0)
+    run = json.dumps({"kind": "reviews", "folder": folder})
+    shown = subprocess.run(["node", "-e", f"{endings}\nconsole.log(endings.stopped({run}))"], capture_output=True,
+                           text=True, check=True).stdout.strip()
+    assert shown.startswith("The run was stopped. The verdicts of the reviews labeled so far are saved")
+    assert shown.endswith(ending)
 
 
 def test_stop_without_a_run_going_is_refused(stand_in):
