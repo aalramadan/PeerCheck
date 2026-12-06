@@ -466,37 +466,85 @@ def test_short_required_heading_is_not_satisfied_by_another_form_of_the_word():
     assert [f.message for f in found if f.check == "layout.missing-heading"] == ["no heading containing 'threats'"]
 
 
-def _paper_with_last_page(tmp_path, *lines):
-    """Write a PDF of seven pages of body text in one size whose last page ends with the lines."""
+BODY_LINE = "The ranking places a flaky failure first in each project."
+ENTRIES = [f"[{number}] A. Writer. A study of flaky tests, part {number}. {2000 + number % 20}." for number in range(1, 41)]
+
+
+def _paper(tmp_path, pages, below=None, whole=None):
+    """Write a PDF of pages of body text in one size. below maps a page to lines under its body text, and whole
+    maps a page to the lines that fill it in place of the body text."""
     with pymupdf.open() as document:
-        for number in range(7):
+        for number in range(1, pages + 1):
             page = document.new_page()
-            for row in range(40):
-                page.insert_text((72, 80 + 14 * row), "The ranking places a flaky failure first in each project.",
-                                 fontsize=10)
-            if number == 6:
-                for row, line in enumerate(lines):
-                    page.insert_text((72, 660 + 14 * row), line, fontsize=10)
+            for row, line in enumerate((whole or {}).get(number, [BODY_LINE] * 40)):
+                page.insert_text((72, 80 + 14 * row), line, fontsize=10)
+            for row, line in enumerate((below or {}).get(number, [])):
+                page.insert_text((72, 660 + 14 * row), line, fontsize=10)
         document.save(tmp_path / "paper.pdf")
     return tmp_path / "paper.pdf"
 
 
+def _inspect_without_the_reference_measures(pdf, venue, monkeypatch, headings=None):
+    """Inspect a PDF as if banal had found no heading of the references, with the given headings on some pages."""
+    report = layout.page_measures.report(pdf)
+    for number, page in enumerate(report["pages"], 1):
+        page["headings"] = [name for name in page.get("headings", []) if not layout.is_references_heading(name)]
+        page["headings"] += (headings or {}).get(number, [])
+        page.pop("reffontsize", None)
+        if page.get("type") == "bib":
+            del page["type"]
+    monkeypatch.setattr(layout.page_measures, "report", lambda pdf: report)
+    return layout.inspect(Paper(1, pdf), profile.load(venue))
+
+
 @pytest.mark.parametrize("heading", ["References", "REFERENCES", "7 References", "\u25a0References", "Bibliography"])
 def test_reference_heading_that_banal_missed_is_found_in_the_text_of_the_pdf(tmp_path, monkeypatch, heading):
-    pdf = _paper_with_last_page(tmp_path, heading, "[1] A. Writer. A study of flaky tests. 2020.")
-    report = layout.page_measures.report(pdf)
-    for page in report["pages"]:
-        page["headings"] = [name for name in page.get("headings", []) if not layout.is_references_heading(name)]
-    monkeypatch.setattr(layout.page_measures, "report", lambda pdf: report)
-    result = layout.inspect(Paper(1, pdf), profile.load("icse-2027"))
-    assert "layout.no-references" not in _checks(result)
-    assert (result.layout.references_start, result.layout.main_pages) == (7, 7)
+    pdf = _paper(tmp_path, 7, below={7: [heading, *ENTRIES[:3]]})
+    result = _inspect_without_the_reference_measures(pdf, "icse-2027", monkeypatch)
+    assert not {"layout.no-references", "layout.missing-heading"} & set(_checks(result))
+    assert (result.layout.references_start, result.layout.reference_pages, result.layout.main_pages) == (7, 0, 7)
 
 
-def test_paper_whose_text_only_mentions_its_references_has_no_references_section(tmp_path):
-    pdf = _paper_with_last_page(tmp_path, "The references of the study are listed online.", "References to prior work")
-    result = layout.inspect(Paper(1, pdf), profile.load("icse-2027"))
+def test_pages_after_a_reference_heading_found_in_the_text_count_as_reference_pages(tmp_path, monkeypatch):
+    pdf = _paper(tmp_path, 12, whole={11: ["References", *ENTRIES[:39]], 12: ENTRIES})
+    result = _inspect_without_the_reference_measures(pdf, "icse-2027", monkeypatch)
+    assert (result.layout.references_start, result.layout.reference_pages, result.layout.main_pages) == (11, 2, 10)
+    assert "layout.main-pages" not in _checks(result)
+
+
+def test_page_of_a_reference_heading_below_main_text_counts_as_a_main_page(tmp_path, monkeypatch):
+    pdf = _paper(tmp_path, 12, below={11: ["References", *ENTRIES[:3]]}, whole={12: ENTRIES})
+    result = _inspect_without_the_reference_measures(pdf, "icse-2027", monkeypatch)
+    assert (result.layout.references_start, result.layout.reference_pages, result.layout.main_pages) == (11, 1, 11)
+
+
+def test_page_of_other_text_after_a_reference_list_found_in_the_text_counts_as_a_main_page(tmp_path, monkeypatch):
+    pdf = _paper(tmp_path, 12, whole={10: ["References", *ENTRIES[:39]]})
+    result = _inspect_without_the_reference_measures(pdf, "icse-2027", monkeypatch)
+    assert (result.layout.references_start, result.layout.reference_pages, result.layout.main_pages) == (10, 1, 11)
+
+
+def test_reference_heading_found_in_the_text_keeps_the_pages_of_an_exempt_section_before_it(tmp_path, monkeypatch):
+    pdf = _paper(tmp_path, 20, whole={19: ["References", *ENTRIES[:39]], 20: ENTRIES})
+    result = _inspect_without_the_reference_measures(pdf, "fse-2027", monkeypatch, {18: ["Data Availability"]})
+    assert (result.layout.reference_pages, result.layout.main_pages) == (2, 18)
+    assert "layout.main-pages" not in _checks(result)
+
+
+@pytest.mark.parametrize("lines", [
+    ["The references of the study are listed online.", "References to prior work"],
+    ["Tool", "References", "A", "3"], ["(a) References"], ["7 References", "12", "8 Appendix", "14"]],
+    ids=["sentence", "table cell", "label of a figure", "contents"])
+def test_line_that_names_the_references_without_a_list_after_it_is_no_references_section(tmp_path, monkeypatch,
+                                                                                         lines):
+    result = _inspect_without_the_reference_measures(_paper(tmp_path, 8, below={5: lines}), "icse-2027", monkeypatch)
     assert "layout.no-references" in _checks(result) and result.layout.references_start is None
+
+
+def test_last_reference_heading_with_a_list_after_it_starts_the_references(tmp_path, monkeypatch):
+    pdf = _paper(tmp_path, 9, below={8: ["Bibliography"]}, whole={6: ["References", *ENTRIES[:39]]})
+    result = _inspect_without_the_reference_measures(pdf, "icse-2027", monkeypatch)
+    assert result.layout.references_start == 6
 
 
 def _without_heading(pdf, heading, monkeypatch):

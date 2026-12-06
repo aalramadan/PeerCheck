@@ -9,6 +9,7 @@ main text, as in the ICSE 2027 rule of 10 pages plus up to 2 pages that contain 
 
 from __future__ import annotations
 
+import itertools
 import re
 import statistics
 from collections import Counter
@@ -55,7 +56,14 @@ STEM = 6
 # stands in capital letters as well, without the number.
 SECTION_LINE = re.compile(r"[IVXL]+\.\s+[^a-z]+")
 # A mark that some journals set before a heading, such as a square.
-HEADING_MARK = re.compile(r"^[^\w\s]+\s*")
+HEADING_MARK = re.compile(r"^[\u25a0-\u25ff\u2022\u2023\u2043\u2219\u00b7*]+\s*")
+# A reference list follows a heading where this many years stand in this many lines after it.
+LIST_YEARS, LIST_LINES = 3, 40
+YEAR = re.compile(r"\b(?:19|20)\d\d[a-z]?\b")
+# A heading among this many first lines of a page opens the page, below a running head and a page number.
+TOP_LINES = 3
+# A page of a reference list holds a year in this many words or fewer, where other text holds far fewer years.
+WORDS_PER_YEAR = 50
 # The characters that banal reads as a page number, such as 2, - 2 -, or 2/4, where the first number counts.
 PAGE_NUMBER = re.compile(r"[- ,.:/]*(\d+)[- ,.:/\d]*")
 SAME_LINE = 2.0
@@ -123,8 +131,10 @@ class LayoutResult:
     findings: list[Finding]
 
 
-def measure(report: dict, exempt: tuple[str, ...] = ()) -> Layout:
-    """Turn a banal JSON report into page counts and measures, leaving out pages after an exempt section heading."""
+def measure(report: dict, exempt: tuple[str, ...] = (), heading_page: int | None = None) -> Layout:
+    """Turn a banal JSON report into page counts and measures, leaving out pages after an exempt section heading.
+
+    heading_page is the page of a references heading that the report lacks, for a report without any other sign."""
     pages = report.get("pages") or []
     layout = Layout(total_pages=len(pages))
     for number, page in enumerate(pages, start=1):
@@ -133,7 +143,8 @@ def measure(report: dict, exempt: tuple[str, ...] = ()) -> Layout:
         if layout.references_start is None and any(map(is_references_heading, page.get("headings", []))):
             layout.references_start = number
     if layout.references_start is None:
-        layout.references_start = next((n for n, p in enumerate(pages, 1) if p.get("type") == "bib"), None)
+        layout.references_start = heading_page or next(
+            (n for n, p in enumerate(pages, 1) if p.get("type") == "bib"), None)
     if layout.references_start is None:
         layout.references_start = next((n for n, p in enumerate(pages, 1) if "reffontsize" in p), None)
     start = layout.references_start or len(pages) + 1
@@ -255,9 +266,12 @@ def inspect(paper: Paper, profile: Profile) -> LayoutResult:
     for number in _drawn_pages(paper.pdf, [n for n, page in enumerate(pages, 1) if page.get("type") == "blank"]):
         pages[number - 1]["type"] = "figure"
     layout = measure(report, rules.exempt_sections)
-    if layout.references_start is None and (number := _references_page(paper.pdf)):
-        pages[number - 1].setdefault("headings", []).append("References")
-        layout = measure(report, rules.exempt_sections)
+    if layout.references_start is None and (found := _references_by_text(paper.pdf)):
+        number, list_pages = found
+        for page in (pages[listed - 1] for listed in list_pages if listed <= len(pages)):
+            if page.get("type", "body") in ("body", "figure"):
+                page["type"] = "bib"
+        layout = measure(report, rules.exempt_sections, number)
     top = rules.margins[0] if rules.margins else 0
     if layout.exempt_start and opens_page(paper.pdf, layout.exempt_start, rules.exempt_sections, top):
         layout.exempt_pages += 1
@@ -359,15 +373,34 @@ def _holds(required: str, headings: list[str]) -> bool:
                for heading in headings)
 
 
-def _references_page(pdf: Path) -> int | None:
-    """Return the last page with a line that is the heading of a reference list, which banal missed, or None."""
+def _references_by_text(pdf: Path) -> tuple[int, list[int]] | None:
+    """Return the page of the heading of the reference list, which banal missed, and the pages that the list fills.
+
+    The heading is the last line of the text that reads as one and that a list follows. Therefore, a table cell, a
+    line of the contents, or a label of a figure is no heading. The list fills the pages after the heading, and the
+    page of a heading that opens it, up to the first page that does not read as a list, such as an appendix."""
     try:
         with pymupdf.open(pdf) as document:
-            pages = [page.get_text().splitlines() for page in document]
+            pages = [[text.strip() for text in page.get_text().splitlines() if text.strip()] for page in document]
     except READ_ERRORS:
         return None
-    return next((number for number in range(len(pages), 0, -1)
-                 if any(is_references_heading(HEADING_MARK.sub("", line.strip())) for line in pages[number - 1])), None)
+    lines = [(number, row, line) for number, page in enumerate(pages, 1) for row, line in enumerate(page)]
+    for index in range(len(lines) - 1, -1, -1):
+        number, row, line = lines[index]
+        if is_references_heading(HEADING_MARK.sub("", line)):
+            after = " ".join(text for _number, _row, text in lines[index + 1:index + 1 + LIST_LINES])
+            if len(YEAR.findall(after)) >= LIST_YEARS:
+                first = number if row < TOP_LINES else number + 1
+                filled = itertools.takewhile(lambda page: _reads_as_list(pages[page - 1]),
+                                             range(first, len(pages) + 1))
+                return number, list(filled)
+    return None
+
+
+def _reads_as_list(lines: list[str]) -> bool:
+    """Tell whether the text of a page holds the years of the entries of a reference list."""
+    text = " ".join(lines)
+    return len(YEAR.findall(text)) * WORDS_PER_YEAR >= len(text.split()) > 0
 
 
 def _section_lines(pdf: Path) -> list[str]:
