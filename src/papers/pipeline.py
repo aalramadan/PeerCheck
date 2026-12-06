@@ -182,7 +182,8 @@ def run_papers(pdf_folder: Path, profile: Profile, submissions: Path | None = No
     failed = _failed_on_every_paper(results)
     notes += _named_authors(results, profile) + _misfit_notes(results) + [note for _name, note in failed]
     if "references" in names and "references" not in dict(failed):
-        notes += filter(None, [references.offline_note(profile.options("references"))])
+        notes += filter(None, [references.offline_note(profile.options("references")),
+                               references.waiting_note(looked_up)])
     return PapersRun(list(results.values()), titles, found.numbered, found.duplicates, names,
                      sorted(set(titles) - set(found.papers)), notes, [name for name, _note in failed])
 

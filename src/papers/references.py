@@ -45,8 +45,8 @@ UNCONFIRMED = ("not found, as is common for a book, a report, a talk, a web page
                "four words, or a work registered in another script or at another DOI agency")
 REPEATED = "A later run repeats the lookup"
 FAILED_LOOKUP = "not looked up, since the lookup failed at {sources}. " + REPEATED
-OPENALEX_KEY_NOTE = ("OpenAlex did not answer every request. A free key in OPENALEX_KEY raises its daily limit from 100 "
-                     "to 1,000 searches.")
+WAITING = re.compile(re.escape(FAILED_LOOKUP).replace(re.escape("{sources}"), "(.+)") + "$")
+OPENALEX_KEY_NOTE = "A free key in OPENALEX_KEY raises the daily limit of OpenAlex from 100 to 1,000 searches."
 PASSED_OVER = ("not looked up. Such an entry hides a work for the review, names a web page, or bears no title of four "
                "words or more")
 NO_LIST = "No reference list was found in the PDF, therefore no reference was checked."
@@ -284,6 +284,22 @@ def _state(path: Path) -> tuple[int, int] | None:
 def repeats_lookups(findings: list[Finding]) -> bool:
     """Tell whether a later run would look up more of the references of a paper, since a source did not answer."""
     return any(finding.check == "references.unchecked" and finding.message.endswith(REPEATED) for finding in findings)
+
+
+def waiting_note(found: dict[int, list[Finding]]) -> str:
+    """Return the note of a run on the papers whose references wait for a source that did not answer, or nothing."""
+    sources, papers = set(), 0
+    for findings in found.values():
+        listed = [match.group(1) for finding in findings
+                  if finding.check == "references.unchecked" and (match := WAITING.search(finding.message))]
+        papers += bool(listed)
+        sources.update(name for names in listed for name in names.split(", "))
+    if not papers:
+        return ""
+    note = (f"{papers} of the {len(found)} papers cite works that got no answer from {' and '.join(sorted(sources))} "
+            "and have no verdict yet. A later run repeats only these lookups.")
+    with_key = "OpenAlex" not in sources or os.environ.get("OPENALEX_KEY")
+    return note if with_key else f"{note} {OPENALEX_KEY_NOTE}"
 
 
 def _switch(options: dict, name: str) -> bool:
@@ -574,8 +590,6 @@ def _online_lookups(settings: Settings, pending: list[Reference]) -> list[Refere
     refs = _confirmed_by_title(refs, lookups, "OpenReview", lambda ref: _is_reported(ref) and _is_recent(ref))
     for line in lookups.summary():
         print(line, file=sys.stderr)
-    if not os.environ.get("OPENALEX_KEY") and "OpenAlex" in lookups.left_open():
-        print(OPENALEX_KEY_NOTE, file=sys.stderr)
     return refs
 
 

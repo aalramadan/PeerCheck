@@ -16,7 +16,7 @@ import pytest
 from peercheck import profile as profile_module
 from peercheck import tools
 from peercheck.dblp_database import build
-from peercheck.findings import Severity, failed_checks
+from peercheck.findings import Finding, Severity, failed_checks
 from peercheck.models import Paper
 from peercheck.papers import open_indexes, reference_entry, reference_list, reference_setup, references
 from peercheck.papers.open_indexes import Work
@@ -231,6 +231,34 @@ def test_summary_counts_the_references_that_dblp_alone_does_not_confirm(tmp_path
                    WEB_PAGE, online=False)
     assert summary(findings) == ("4 references checked offline: 1 found, 2 not confirmed by DBLP alone, 0 not found, "
                                  "0 with other authors or identifiers, 1 not looked up")
+
+
+def _waiting(*sources: str) -> Finding:
+    message = "Reference [2] was " + references.FAILED_LOOKUP.format(sources=", ".join(sources))
+    return Finding("references.unchecked", Severity.INFO, message)
+
+
+def test_note_of_the_run_counts_the_papers_whose_references_wait_for_a_source(monkeypatch):
+    monkeypatch.delenv("OPENALEX_KEY", raising=False)
+    passed_over = Finding("references.unchecked", Severity.INFO, "Reference [1] was " + references.PASSED_OVER)
+    found = {1: [_waiting("OpenAlex")], 2: [passed_over], 3: [_waiting("OpenAlex"), _waiting("CrossRef", "OpenAlex")]}
+    assert references.waiting_note(found) == (
+        "2 of the 3 papers cite works that got no answer from CrossRef and OpenAlex and have no verdict yet. A later "
+        "run repeats only these lookups. A free key in OPENALEX_KEY raises the daily limit of OpenAlex from 100 to "
+        "1,000 searches.")
+
+
+def test_note_on_waiting_references_leaves_out_the_key_where_one_is_set_or_openalex_answered(monkeypatch):
+    monkeypatch.setenv("OPENALEX_KEY", "made-up")
+    assert references.waiting_note({1: [_waiting("OpenAlex")]}) == (
+        "1 of the 1 papers cite works that got no answer from OpenAlex and have no verdict yet. A later run repeats "
+        "only these lookups.")
+    monkeypatch.delenv("OPENALEX_KEY")
+    assert references.waiting_note({1: [_waiting("DataCite")]}).endswith("A later run repeats only these lookups.")
+
+
+def test_run_in_which_every_source_answered_gets_no_note_on_waiting_references():
+    assert references.waiting_note({1: [], 2: [Finding("references.summary", Severity.INFO, "made-up")]}) == ""
 
 
 @pytest.mark.parametrize(("options", "note"), [
@@ -1351,13 +1379,14 @@ def test_reference_that_openalex_does_not_answer_gets_a_note_and_no_warning(tmp_
 
 @pytest.mark.parametrize(("down", "key", "named"), [
     ({"OpenAlex"}, None, True), ({"OpenAlex"}, "not-a-real-key", False), (set(), None, False)])
-def test_run_whose_openalex_lookups_fail_without_a_key_names_the_free_key(tmp_path, cache, monkeypatch, indexes,
-                                                                          capsys, down, key, named):
+def test_run_whose_openalex_lookups_fail_without_a_key_names_the_free_key_in_its_note(tmp_path, cache, monkeypatch,
+                                                                                      indexes, down, key, named):
     indexes.down = down
+    monkeypatch.delenv("OPENALEX_KEY", raising=False)
     if key:
         monkeypatch.setenv("OPENALEX_KEY", key)
-    run(tmp_path, cache, monkeypatch, ENTRY)
-    assert ("OPENALEX_KEY" in capsys.readouterr().err) is named
+    findings = run(tmp_path, cache, monkeypatch, ENTRY)
+    assert ("OPENALEX_KEY" in references.waiting_note({1: findings})) is named
 
 
 def test_online_lookups_end_with_what_each_index_left_open(tmp_path, cache, monkeypatch, indexes, capsys):

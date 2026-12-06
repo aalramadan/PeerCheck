@@ -212,6 +212,18 @@ def test_run_with_online_lookups_off_says_in_a_note_what_the_reference_check_lea
     assert run.notes == notes
 
 
+def test_run_names_the_papers_whose_references_wait_for_a_source_in_a_note(tmp_path, monkeypatch):
+    monkeypatch.delenv("PEERCHECK_OFFLINE", raising=False)
+    monkeypatch.setenv("OPENALEX_KEY", "made-up")
+    waiting = Finding("references.unchecked", Severity.INFO,
+                      "Reference [2] was " + pipeline.references.FAILED_LOOKUP.format(sources="OpenAlex"))
+    monkeypatch.setattr(pipeline.references, "check_batch", lambda papers, venue, folder: {1: [waiting]})
+    run = pipeline.run_papers(_hidden_text_papers(tmp_path, "h01-white.pdf", "h01-white.pdf"),
+                              profile.load("icse-2027"), checks=["references"])
+    assert run.notes == [("1 of the 2 papers cite works that got no answer from OpenAlex and have no verdict yet. A "
+                          "later run repeats only these lookups.")]
+
+
 def test_offline_switch_gives_the_note_on_the_reference_check_as_well(tmp_path, monkeypatch):
     monkeypatch.setenv("PEERCHECK_OFFLINE", "1")
     monkeypatch.setattr(pipeline.references, "check_batch", lambda papers, venue, folder: {})
