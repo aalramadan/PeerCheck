@@ -198,7 +198,7 @@ class TestAffiliations:
         "Limited", "Ltd.", "Japan", "Laboratoire",
     ])
     def test_a_unit_a_legal_form_a_country_or_a_generic_word_is_no_name_of_an_institution(self, word):
-        assert conflicts.affiliation_match(f"Big Data {word}", "Northgate Big Data") == "big"
+        assert conflicts.affiliation_match(f"Big Data {word}", "Big Data") == "big"
 
     @pytest.mark.parametrize("first, second, words", [
         ("Department of Computer Science, Stanford University", "School of Computing, Stanford University",
@@ -246,6 +246,88 @@ class TestAffiliations:
 
     def test_a_name_joins_two_institutions_that_hold_further_names_of_their_own(self):
         assert conflicts.affiliation_match("Northgate Alpha University", "Northgate Beta University") == "northgate"
+
+    @pytest.mark.parametrize("first, second", [
+        ("Harvard Medical School, Department of Pathology, Boston, MA, USA",
+         "Southern Medical University, School of Biomedical Engineering, China"),
+        ("Chongqing University of Education, Key Laboratory of Machine Perception, China",
+         "Software Education, Sydney, Australia"),
+        ("Linyi Central Hospital, Linyi, Shandong, China", "Xiangya Hospital of Central South University, Changsha, China"),
+        ("European Molecular Biology Laboratory, Cambridge, UK", "European Space Agency, The Netherlands"),
+        ("China Meteorological Administration, Chengdu, China",
+         "National College of Business Administration and Economics, Lahore, Pakistan"),
+        ("U.S. Air Force Research Lab, Rome, USA", "Air Force Research Institute, Beijing, China"),
+    ])
+    def test_a_word_of_a_field_or_a_kind_of_body_joins_no_two_institutions(self, first, second):
+        assert conflicts.affiliation_match(first, second) == ""
+
+    @pytest.mark.parametrize("first, second", [
+        ("Nanjing University, Nanjing, Jiangsu, China", "Nanjing Medical University, Changzhou, China"),
+        ("Beijing University, China", "Beijing University of Civil Engineering and Architecture, China"),
+        ("Hubei University of Chinese Medicine, Wuhan, China", "Hubei Province Key Lab of Molecular Imaging, Wuhan, China"),
+        ("Chinese Academy of Sciences, Beijing, China", "Chinese Academy of Agricultural Sciences, Beijing, China"),
+    ])
+    def test_a_place_that_many_institutions_bear_joins_only_one_name(self, first, second):
+        assert conflicts.affiliation_match(first, second) == ""
+
+    @pytest.mark.parametrize("first, second", [
+        ("Philipps Universität Marburg, Germany", "Philips Electronics Ltd., Hong Kong"),
+        ("Anhui Medial University, Hefei, China", "Capital Medical University, Beijing, China"),
+    ])
+    def test_a_near_spelling_joins_no_institutions_whose_names_differ(self, first, second):
+        assert conflicts.affiliation_match(first, second) == ""
+
+    @pytest.mark.parametrize("first, second", [
+        ("Indian Institute of Technology, Hyderabad", "Indian Institute of Technology, Jammu, India"),
+        ("University of California San Diego, Department of Psychology, La Jolla, CA, USA",
+         "University of California, Department of Geography, Santa Barbara, CA, USA"),
+    ])
+    def test_campuses_of_one_system_stay_apart(self, first, second):
+        assert conflicts.affiliation_match(first, second) == ""
+
+    @pytest.mark.parametrize("first, second, words", [
+        ("Nanjing University, Department of Mathematics, Nanjing, China",
+         "Nanjing University, School of Computer Science, China", "nanjing"),
+        ("Nanjing University", "Nanjing University, Nanjing, Jiangsu, China", "nanjing"),
+        ("Nanjing Forestry University (NJFU), College of Science, Jiangsu, China",
+         "Nanjing Forestry University, Nanjing, China", "forestry nanjing"),
+        ("Chinese Academy of Sciences, Institute of Software, Beijing, China",
+         "Academy of Mathematics and Systems Science, Chinese Academy of Sciences, Beijing, China",
+         "academy chinese sciences"),
+        ("First Affiliated Hospital of Xi'an Jiaotong University, Xi'an, China",
+         "Xi'an Jiaotong University, School of Software, China", "jiaotong"),
+        ("Tsinghua University, Department of Automation, Beijing, China",
+         "Tsinghua Shenzhen International Graduate School, Department of Automation, China", "tsinghua"),
+        ("Pennsylvania State University, Computer Science and Engineering, PA, USA",
+         "Penn State University, Department of Statistics, University Park, PA, USA",
+         "pennsylvania (penn) state university"),
+        ("Pennsylvania Univ., Philadelphia, PA, USA", "University of Pennsylvania, USA", "pennsylvania university (univ)"),
+    ])
+    def test_one_institution_with_other_departments_or_an_address_still_matches(self, first, second, words):
+        assert conflicts.affiliation_match(first, second) == words
+
+    @pytest.mark.parametrize("first, second, words", [
+        ("IBM Tokyo Research Laboratory, Kanagawa, Japan", "IBM Austin Research Laboratory, Austin, TX, USA", "ibm"),
+        ("Huawei Technologies, Shenzhen, China", "Huawei Research Lab, Munich, Germany", "huawei"),
+        ("MIT Lincoln Lab, Lexington, USA", "Massachusetts Institute of Technology, MIT Media Lab, Cambridge, MA, USA",
+         "mit"),
+        ("Massachusetts Institute of Technology (MIT), Cambridge, MA, USA",
+         "Massachusetts Institute of Technology Media Lab, Cambridge, MA, USA", "mit (massachusetts institute technology)"),
+    ])
+    def test_one_organization_at_two_sites_or_units_still_matches(self, first, second, words):
+        assert conflicts.affiliation_match(first, second) == words
+
+    @pytest.mark.parametrize("first, second, words", [
+        ("Xidan University, School of Cyber Engineering, Xian, China", "Xidian University, Hangzhou Institute, China",
+         "xidan"),
+        ("Harbin Eingineering University, Harbin, China",
+         "Harbin Engineering University, College of Shipbuilding Engineering, China", "harbin"),
+        ("Xi'an JiaoTong University, Xi'an, China", "Xian Jiaotong University, School of Mechanical Engineering, China",
+         "jiaotong"),
+        ("Peking University, School of Software, Beijing, China", "Peking Universit, China", "peking"),
+    ])
+    def test_a_near_spelling_still_matches_where_the_rest_of_the_name_agrees(self, first, second, words):
+        assert conflicts.affiliation_match(first, second) == words
 
 
 class TestDomains:
