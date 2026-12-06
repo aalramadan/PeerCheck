@@ -54,6 +54,8 @@ STEM = 6
 # IEEEtran prints a section heading as a Roman number, a period, and a title in capital letters. A table caption
 # stands in capital letters as well, without the number.
 SECTION_LINE = re.compile(r"[IVXL]+\.\s+[^a-z]+")
+# A mark that some journals set before a heading, such as a square.
+HEADING_MARK = re.compile(r"^[^\w\s]+\s*")
 # The characters that banal reads as a page number, such as 2, - 2 -, or 2/4, where the first number counts.
 PAGE_NUMBER = re.compile(r"[- ,.:/]*(\d+)[- ,.:/\d]*")
 SAME_LINE = 2.0
@@ -253,6 +255,9 @@ def inspect(paper: Paper, profile: Profile) -> LayoutResult:
     for number in _drawn_pages(paper.pdf, [n for n, page in enumerate(pages, 1) if page.get("type") == "blank"]):
         pages[number - 1]["type"] = "figure"
     layout = measure(report, rules.exempt_sections)
+    if layout.references_start is None and (number := _references_page(paper.pdf)):
+        pages[number - 1].setdefault("headings", []).append("References")
+        layout = measure(report, rules.exempt_sections)
     top = rules.margins[0] if rules.margins else 0
     if layout.exempt_start and opens_page(paper.pdf, layout.exempt_start, rules.exempt_sections, top):
         layout.exempt_pages += 1
@@ -352,6 +357,17 @@ def _holds(required: str, headings: list[str]) -> bool:
     stems = [word[:-ENDING] if len(word) >= STEM + ENDING else word for word in required.split()]
     return any(required in heading or all(any(word.startswith(stem) for word in heading.split()) for stem in stems)
                for heading in headings)
+
+
+def _references_page(pdf: Path) -> int | None:
+    """Return the last page with a line that is the heading of a reference list, which banal missed, or None."""
+    try:
+        with pymupdf.open(pdf) as document:
+            pages = [page.get_text().splitlines() for page in document]
+    except READ_ERRORS:
+        return None
+    return next((number for number in range(len(pages), 0, -1)
+                 if any(is_references_heading(HEADING_MARK.sub("", line.strip())) for line in pages[number - 1])), None)
 
 
 def _section_lines(pdf: Path) -> list[str]:

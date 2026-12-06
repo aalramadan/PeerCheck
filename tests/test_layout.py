@@ -466,6 +466,39 @@ def test_short_required_heading_is_not_satisfied_by_another_form_of_the_word():
     assert [f.message for f in found if f.check == "layout.missing-heading"] == ["no heading containing 'threats'"]
 
 
+def _paper_with_last_page(tmp_path, *lines):
+    """Write a PDF of seven pages of body text in one size whose last page ends with the lines."""
+    with pymupdf.open() as document:
+        for number in range(7):
+            page = document.new_page()
+            for row in range(40):
+                page.insert_text((72, 80 + 14 * row), "The ranking places a flaky failure first in each project.",
+                                 fontsize=10)
+            if number == 6:
+                for row, line in enumerate(lines):
+                    page.insert_text((72, 660 + 14 * row), line, fontsize=10)
+        document.save(tmp_path / "paper.pdf")
+    return tmp_path / "paper.pdf"
+
+
+@pytest.mark.parametrize("heading", ["References", "REFERENCES", "7 References", "\u25a0References", "Bibliography"])
+def test_reference_heading_that_banal_missed_is_found_in_the_text_of_the_pdf(tmp_path, monkeypatch, heading):
+    pdf = _paper_with_last_page(tmp_path, heading, "[1] A. Writer. A study of flaky tests. 2020.")
+    report = layout.page_measures.report(pdf)
+    for page in report["pages"]:
+        page["headings"] = [name for name in page.get("headings", []) if not layout.is_references_heading(name)]
+    monkeypatch.setattr(layout.page_measures, "report", lambda pdf: report)
+    result = layout.inspect(Paper(1, pdf), profile.load("icse-2027"))
+    assert "layout.no-references" not in _checks(result)
+    assert (result.layout.references_start, result.layout.main_pages) == (7, 7)
+
+
+def test_paper_whose_text_only_mentions_its_references_has_no_references_section(tmp_path):
+    pdf = _paper_with_last_page(tmp_path, "The references of the study are listed online.", "References to prior work")
+    result = layout.inspect(Paper(1, pdf), profile.load("icse-2027"))
+    assert "layout.no-references" in _checks(result) and result.layout.references_start is None
+
+
 def _without_heading(pdf, heading, monkeypatch):
     """Inspect a PDF under the ICSE 2027 profile as if banal had missed one of its headings."""
     report = layout.page_measures.report(pdf)
