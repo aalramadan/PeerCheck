@@ -1,180 +1,140 @@
-"""Setup of the reference check: download the Hallucinator CLI, the DBLP dump with its DTD, and the Retraction Watch
-CSV into the cache, then build the offline DBLP database."""
+"""Setup of the reference check: download the DBLP dump with its DTD and the Retraction Watch CSV into the cache,
+build the offline DBLP database from the dump, and tell when the data is old."""
 
 from __future__ import annotations
 
+import datetime
 import gzip
-import hashlib
-import html.entities
-import os
-import platform
-import re
 import shutil
-import subprocess
-import tarfile
+import sys
 import urllib.request
-import zipfile
+import zlib
 from pathlib import Path
 
-from peercheck import dblp, tools
-from peercheck.papers import retraction_watch
+from lxml import etree
 
-VERSION = "0.2.4"
-RELEASE_URL = f"https://github.com/gianlucasb/hallucinator/releases/download/v{VERSION}"
-# CLI archive and SHA-256 of each platform, from the sha256.sum file of the release.
-ASSETS = {
-    ("Linux", "x86_64"): (
-        "hallucinator-cli-x86_64-unknown-linux-gnu.tar.xz",
-        "c3ce1d4081e631151b9493c05c2777b87062ddf3a4c08391dcc6b47a8637a4bc",
-    ),
-    ("Darwin", "arm64"): (
-        "hallucinator-cli-aarch64-apple-darwin.tar.xz",
-        "a71db8cd8a2f1434f2722837729b72ab3a946c71cc5ff5aee9f10bb2f25efac4",
-    ),
-    ("Darwin", "x86_64"): (
-        "hallucinator-cli-x86_64-apple-darwin.tar.xz",
-        "8c58e033d86fe675d26aab88ed2d079f39b863ad8cf13ada9d7de02163b6e9d8",
-    ),
-    ("Windows", "AMD64"): (
-        "hallucinator-cli-x86_64-pc-windows-msvc.zip",
-        "d48a958c255d1b01a0ff5cf626b2f13ad969026009e8778d488833862871ba7c",
-    ),
-}
-# A Docker image that compiles Hallucinator, as for Linux on ARM, which no release covers, names the CLI here.
-BUNDLED_CLI = "PEERCHECK_HALLUCINATOR"
-# The dump that the DBLP builder of Hallucinator downloads when it gets no local file.
+from peercheck import dblp, tools
+from peercheck.dblp_database import Database, DatabaseError
+from peercheck.dblp_database import build as build_database
+from peercheck.papers import retraction_watch
+from peercheck.progress import Progress
+
 DBLP_URL = "https://dblp.uni-trier.de/xml/dblp.xml.gz"
 DBLP_DTD_URL = "https://dblp.uni-trier.de/xml/dblp.dtd"
+DATABASE_NAME = "dblp.sqlite"
 # The DBLP dump of about 1.1 GB comes slowly, and a connection that drops resumes this many times.
 DOWNLOAD_ATTEMPTS = 20
-NAMED_ENTITY = re.compile(rb"&([A-Za-z][A-Za-z0-9]*);")
-XML_ENTITIES = (b"amp", b"lt", b"gt", b"quot", b"apos")
-CHUNK_BYTES = 1 << 24
+CHUNK_BYTES = 1 << 20
+# A download of more bytes shows its progress.
+LARGE_FILE = 100 * CHUNK_BYTES
+# A server may answer with a page, such as a check for robots, in place of the file. The file starts with these
+# bytes, or holds them in its first part, by the end of its name.
+FILE_STARTS = {".gz": b"\x1f\x8b"}
+FILE_HOLDS = {".dtd": b"<!ELEMENT", ".csv": b"OriginalPaperDOI"}
+HEAD_BYTES = 1 << 16
+# The build reads the whole dump, and a dump that a download cut or damaged fails it with one of these.
+DAMAGED_DUMP = (EOFError, gzip.BadGzipFile, zlib.error, etree.XMLSyntaxError)
+# Data older than this many days gets a note that names the command that renews it.
+OLD_DAYS = 183
+RENEW = "peercheck --setup --refresh"
 
 
-def binary_path(cache: Path) -> Path:
-    """Return the place of the Hallucinator CLI, the one that an image names in PEERCHECK_HALLUCINATOR or the one in a
-    cache folder."""
-    if os.environ.get(BUNDLED_CLI):
-        return Path(os.environ[BUNDLED_CLI])
-    name = "hallucinator-cli.exe" if platform.system() == "Windows" else "hallucinator-cli"
-    return cache / "hallucinator" / VERSION / name
+def database_path(cache: Path) -> Path:
+    """Return the place of the offline DBLP database in a cache folder."""
+    return dblp.files(cache)[0].with_name(DATABASE_NAME)
 
 
 def missing(cache: Path | None = None) -> list[Path]:
-    """Return the files that the reference check reads and the cache lacks, which install_tools fetches or builds."""
+    """Return the files that the reference check reads and the cache lacks, which install_tools fetches or builds.
+
+    A database that is cut off or of an older schema counts as missing."""
     cache = Path(cache or tools.cache_dir()).expanduser()
-    wanted = (binary_path(cache), cache / "hallucinator" / "dblp.db", cache / "retraction_watch.csv")
-    return [path for path in wanted if not path.is_file()]
+    database, csv_file = database_path(cache), cache / "retraction_watch.csv"
+    return [path for path, present in ((database, _is_usable(database)), (csv_file, csv_file.is_file()))
+            if not present]
 
 
 def install_tools(cache: Path | None = None, retraction_csv: Path | None = None, refresh: bool = False) -> list[Path]:
-    """Fill the cache with the Hallucinator CLI, the DBLP dump and its offline database, and the Retraction Watch CSV.
+    """Fill the cache with the DBLP dump and its offline database and with the Retraction Watch CSV.
 
-    The CLI archive must match the SHA-256 that the release states. A local CSV replaces the download of the
-    Retraction Watch data. Files already present stay unless refresh is set. Returns the paths of the binary, the
-    database, the dump, and the CSV.
-    """
+    A local CSV replaces the download of the Retraction Watch data. Files already present stay unless refresh is
+    set. Returns the paths of the database, the dump, and the CSV."""
     cache = Path(cache or tools.cache_dir()).expanduser()
-    binary, database = binary_path(cache), cache / "hallucinator" / "dblp.db"
+    database = dblp_database(cache, refresh)
     csv_file = cache / "retraction_watch.csv"
-    if not os.environ.get(BUNDLED_CLI) and (refresh or not binary.is_file()):
-        _install_binary(binary)
-    dump, dtd, _index = dblp.files(cache)
-    for url, target in ((DBLP_URL, dump), (DBLP_DTD_URL, dtd)):
-        if refresh or not target.is_file():
-            _fetch(url, target)
-    if refresh or not database.is_file():
-        _build_dblp(binary, database, dump)
     if refresh or not csv_file.is_file():
-        partial = csv_file.with_suffix(".partial")
         if retraction_csv:
+            partial = csv_file.with_name(csv_file.name + ".partial")
             shutil.copyfile(retraction_csv, partial)
+            partial.replace(csv_file)
         else:
-            _fetch(retraction_watch.CSV_URL, partial)
-        partial.replace(csv_file)
-    return [binary, database, dump, csv_file]
+            _refuse_download("the Retraction Watch data")
+            _fetch(retraction_watch.CSV_URL, csv_file)
+    return [database, dblp.files(cache)[0], csv_file]
 
 
-def _install_binary(target: Path) -> None:
-    asset = ASSETS.get((platform.system(), platform.machine()))
-    if asset is None:
-        raise tools.ToolError(f"Hallucinator {VERSION} ships no CLI for {platform.system()} {platform.machine()}; "
-                              "build it from source and set the binary option")
-    name, checksum = asset
-    target.parent.mkdir(parents=True, exist_ok=True)
-    archive = target.parent / name
-    _fetch(f"{RELEASE_URL}/{name}", archive)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if digest != checksum:
-        archive.unlink()
-        raise tools.ToolError(f"the SHA-256 of {name} is {digest}, not {checksum} as the release states")
-    partial = target.with_suffix(".partial")
-    partial.write_bytes(_member(archive, target.name))
-    partial.chmod(0o755)
-    partial.replace(target)
-    archive.unlink()
+def dblp_database(cache: Path, refresh: bool = False) -> Path:
+    """Return the DBLP database of a cache, built from the dump where it is missing, cut off, or of an older schema.
+
+    The dump stays in the cache after the build. The download, never while tools.offline() is true, and the build
+    show their progress on the standard error stream. Raises OSError or tools.ToolError where it cannot."""
+    target = database_path(cache)
+    if not refresh and _is_usable(target):
+        return target
+    dump, dtd, _index = dblp.files(cache)
+    for url, path in ((DBLP_URL, dump), (DBLP_DTD_URL, dtd)):
+        if refresh or not path.is_file():
+            _refuse_download("the DBLP dump")
+            _fetch(url, path)
+    print("Building the DBLP database from the dump, which takes several minutes.", file=sys.stderr)
+    try:
+        build_database(dump, target, dtd, progress=lambda line: print(line, file=sys.stderr))
+    except DAMAGED_DUMP as exc:
+        dump.unlink(missing_ok=True)
+        raise tools.ToolError(f"the DBLP dump was damaged ({exc}), so PeerCheck deleted it; run peercheck --setup "
+                              "again to download it anew") from exc
+    return target
 
 
-def _member(archive: Path, name: str) -> bytes:
-    """Return the bytes of the archive member with the given file name, wherever it sits in the archive."""
-    if archive.suffix == ".zip":
-        with zipfile.ZipFile(archive) as bundle:
-            member = next((m for m in bundle.namelist() if m.rsplit("/", 1)[-1] == name), None)
-            if member:
-                return bundle.read(member)
-    else:
-        with tarfile.open(archive) as bundle:
-            member = next((m for m in bundle.getmembers() if m.isfile() and m.name.rsplit("/", 1)[-1] == name), None)
-            handle = bundle.extractfile(member) if member else None
-            if handle:
-                return handle.read()
-    raise tools.ToolError(f"{archive.name} holds no file named {name}")
+def age_note(database: Path, retraction_csv: Path, today: datetime.date | None = None) -> str:
+    """Return a note on the DBLP data and the Retraction Watch data that are older than six months, or an empty
+    string."""
+    today = today or datetime.date.today()
+    dated = []
+    try:
+        with Database(database) as opened:
+            dated.append(("the DBLP data", opened.dump_date))
+    except (DatabaseError, KeyError, ValueError):
+        pass
+    if retraction_csv.is_file():
+        dated.append(("the Retraction Watch data",
+                      datetime.date.fromtimestamp(retraction_csv.stat().st_mtime)))
+    old = [f"{name} dates from {day.isoformat()}" for name, day in dated if (today - day).days > OLD_DAYS]
+    if not old:
+        return ""
+    named = " and ".join(old)
+    return (f"{named[0].upper()}{named[1:]}, more than six months ago. Run {RENEW} to renew "
+            f"{'them' if len(old) > 1 else 'it'}.")
 
 
-def _build_dblp(binary: Path, target: Path, dump: Path) -> None:
-    partial, numeric = target.with_suffix(".partial"), target.with_name("dblp-numeric.xml.gz")
-    # A CLI of the image leaves the folder of the database to this step.
-    target.parent.mkdir(parents=True, exist_ok=True)
-    for leftover in (partial, Path(f"{partial}-wal"), Path(f"{partial}-shm")):
-        leftover.unlink(missing_ok=True)
-    numeric_entities(dump, numeric)
-    config = target.parent / "hallucinator.toml"
-    config.write_text("", encoding="utf-8")
-    command = [str(binary), "--config", str(config), "update-dblp", str(partial), "--from-file", str(numeric)]
-    done = subprocess.run(command, check=False, cwd=target.parent, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    numeric.unlink()
-    if done.returncode != 0 or not partial.is_file():
-        lines = [line for line in done.stderr.splitlines() if line.strip()]
-        raise tools.ToolError(f"building the DBLP database failed: {lines[-1] if lines else done.returncode}")
-    partial.replace(target)
+def _is_usable(database: Path) -> bool:
+    """Tell whether a file is a complete DBLP database of the schema of this version of PeerCheck."""
+    try:
+        Database(database).close()
+    except DatabaseError:
+        return False
+    return True
 
 
-def numeric_entities(dump: Path, target: Path) -> None:
-    """Copy a gzipped DBLP dump with each named character entity written as a numeric character reference.
-
-    The dump names characters such as the e with acute accent through entities of dblp.dtd. The DBLP builder
-    of Hallucinator 0.2.4 reads only the five entities of XML itself and drops every title and author name
-    that holds another one. A work with such a title is then missing from the database.
-    """
-    def numeric(match: re.Match) -> bytes:
-        code = html.entities.name2codepoint.get(match.group(1).decode())
-        return match.group(0) if match.group(1) in XML_ENTITIES or code is None else b"&#%d;" % code
-
-    with gzip.open(dump, "rb") as source, gzip.open(target, "wb", compresslevel=1) as sink:
-        rest = b""
-        for chunk in iter(lambda: source.read(CHUNK_BYTES), b""):
-            # Cut at the last line end so that no entity spans two chunks.
-            data = rest + chunk
-            cut = data.rfind(b"\n") + 1
-            sink.write(NAMED_ENTITY.sub(numeric, data[:cut]))
-            rest = data[cut:]
-        sink.write(NAMED_ENTITY.sub(numeric, rest))
+def _refuse_download(what: str) -> None:
+    if tools.offline():
+        raise tools.ToolError(f"{what} is not downloaded, and {tools.OFFLINE} keeps PeerCheck from downloads")
 
 
 def _fetch(url: str, target: Path, attempts: int = DOWNLOAD_ATTEMPTS) -> None:
-    """Download a public file of a published tool or dataset, resuming after a dropped connection."""
+    """Download a public file of a published tool or dataset, resuming after a dropped connection.
+
+    The file replaces the target only once it is complete and starts as such a file does."""
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".partial")
     partial.unlink(missing_ok=True)
@@ -189,13 +149,40 @@ def _fetch(url: str, target: Path, attempts: int = DOWNLOAD_ATTEMPTS) -> None:
                 length = response.headers.get("Content-Length")
                 expected = (done if resumed else 0) + int(length) if length else None
                 with partial.open("ab" if resumed else "wb") as handle:
-                    shutil.copyfileobj(response, handle)
+                    _copy(response, handle, target.name, expected, done if resumed else 0)
         except OSError:
             continue
         if expected is None or partial.stat().st_size >= expected:
+            if not _looks_complete(partial, target.suffix):
+                partial.unlink()
+                raise tools.ToolError(f"{url} sent a page that is not the expected file; download the file in a "
+                                      f"browser, save it as {target}, and run peercheck --setup again")
             partial.replace(target)
             return
     size = partial.stat().st_size if partial.exists() else 0
     partial.unlink(missing_ok=True)
     raise tools.ToolError(f"the download of {url} stopped after {size} of {expected or 'unknown'} bytes; "
                           "run the setup again")
+
+
+def _copy(response, handle, name: str, expected: int | None, done: int) -> None:
+    """Copy an answer to a file in pieces of a megabyte, with a progress line for a large file of known size."""
+    shown = expected is not None and expected > LARGE_FILE
+    progress = Progress(f"Downloading {name} (MB)", -(-expected // CHUNK_BYTES)) if shown else None
+    if progress and done:
+        progress.advance(done // CHUNK_BYTES)
+    for chunk in iter(lambda: response.read(CHUNK_BYTES), b""):
+        handle.write(chunk)
+        if progress:
+            progress.advance()
+    if progress:
+        progress.close()
+
+
+def _looks_complete(path: Path, suffix: str) -> bool:
+    """Tell whether a downloaded file starts as a file of its kind does, rather than as a page of the server."""
+    with open(path, "rb") as handle:
+        head = handle.read(HEAD_BYTES)
+    if suffix in FILE_STARTS:
+        return head.startswith(FILE_STARTS[suffix])
+    return FILE_HOLDS[suffix] in head if suffix in FILE_HOLDS else True

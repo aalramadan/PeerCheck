@@ -1,12 +1,12 @@
-"""Tests of the setup of the reference check, with stand-ins for the release archive and the downloads."""
+"""Tests of the setup of the reference check, with a tiny made-up DBLP dump and stand-ins for the downloads."""
 
 from __future__ import annotations
 
+import datetime
 import gzip
-import hashlib
-import io
 import os
-import tarfile
+import re
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,39 +14,22 @@ from typing import ClassVar
 
 import pytest
 
-from peercheck import dblp, tools
+from peercheck import dblp, dblp_database, tools
 from peercheck.papers import reference_setup, retraction_watch
 
-FIXTURES = Path(__file__).parent / "fixtures" / "references"
+FIXTURES = Path(__file__).parent / "fixtures"
+CSV = FIXTURES / "references" / "retraction_watch.csv"
+DUMP = (FIXTURES / "dblp" / "dblp.xml").read_bytes()
+DTD = (FIXTURES / "dblp" / "dblp.dtd").read_bytes()
 # The function of the module itself, since every test runs with a stand-in that counts the data as present.
 MISSING = reference_setup.missing
 
-DUMP = (b'<?xml version="1.0" encoding="ISO-8859-1"?>\n<dblp>\n<article key="x"><author>Ren&eacute; Just</author>'
-        b"<title>Tests &amp; Faults in L&eacute;vy Flights &unknown;</title></article>\n</dblp>\n")
 
-
-def fake_release(monkeypatch, checksum=None):
-    """Serve the release archive, the DBLP dump and its DTD, and the Retraction Watch CSV, and record each download.
-
-    The stand-in CLI of the archive copies the dump that update-dblp reads to the database path."""
-    script = b'#!/bin/sh\n[ "$3" = update-dblp ] && cp "$6" "$4"\nexit 0\n'
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:xz") as bundle:
-        member = tarfile.TarInfo("hallucinator-cli-x86_64-unknown-linux-gnu/hallucinator-cli")
-        member.size, member.mode = len(script), 0o755
-        bundle.addfile(member, io.BytesIO(script))
-    archive = buffer.getvalue()
-    name = "hallucinator-cli-x86_64-unknown-linux-gnu.tar.xz"
-    checksum = checksum or hashlib.sha256(archive).hexdigest()
-    monkeypatch.setattr(reference_setup, "ASSETS", {("Linux", "x86_64"): (name, checksum)})
-    monkeypatch.setattr(reference_setup.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(reference_setup.platform, "machine", lambda: "x86_64")
-    files = {
-        f"{reference_setup.RELEASE_URL}/{name}": archive,
-        reference_setup.DBLP_URL: gzip.compress(DUMP),
-        reference_setup.DBLP_DTD_URL: b"<!ELEMENT dblp ANY>",
-        retraction_watch.CSV_URL: (FIXTURES / "retraction_watch.csv").read_bytes(),
-    }
+@pytest.fixture
+def served(monkeypatch):
+    """Serve the DBLP dump, its DTD, and the Retraction Watch CSV, and record each download."""
+    files = {reference_setup.DBLP_URL: gzip.compress(DUMP), reference_setup.DBLP_DTD_URL: DTD,
+             retraction_watch.CSV_URL: CSV.read_bytes()}
     fetched = []
 
     def fetch(url, target):
@@ -55,113 +38,135 @@ def fake_release(monkeypatch, checksum=None):
         target.write_bytes(files[url])
 
     monkeypatch.setattr(reference_setup, "_fetch", fetch)
+    monkeypatch.delenv(tools.OFFLINE)
     return fetched
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a shell script")
-def test_cache_lacks_the_files_of_the_reference_check_until_each_one_is_there(tmp_path, monkeypatch):
-    monkeypatch.delenv(reference_setup.BUNDLED_CLI, raising=False)
-    wanted = [reference_setup.binary_path(tmp_path), tmp_path / "hallucinator" / "dblp.db",
-              tmp_path / "retraction_watch.csv"]
-    assert MISSING(tmp_path) == wanted
-    for path in wanted[:2]:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"present")
-    assert MISSING(tmp_path) == wanted[2:]
+def with_dump(cache: Path, dump: bytes = DUMP) -> Path:
+    """Put a gzipped dump and its DTD into the cache and return the path of the dump."""
+    path, dtd, _index = dblp.files(cache)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(dump))
+    dtd.write_bytes(DTD)
+    return path
 
 
-def test_install_tools_installs_the_cli_and_builds_dblp_from_the_dump_in_the_cache(tmp_path, monkeypatch):
-    fetched = fake_release(monkeypatch)
-    dump, dtd, _index = dblp.files(tmp_path / "cache")
-    dump.parent.mkdir(parents=True)
-    dump.write_bytes(gzip.compress(DUMP))
-    dtd.write_bytes(b"<!ELEMENT dblp ANY>")
-    binary, database, kept, csv_file = reference_setup.install_tools(tmp_path / "cache",
-                                                                retraction_csv=FIXTURES / "retraction_watch.csv")
-    assert fetched == [f"{reference_setup.RELEASE_URL}/hallucinator-cli-x86_64-unknown-linux-gnu.tar.xz"]
-    assert binary == tmp_path / "cache" / "hallucinator" / reference_setup.VERSION / "hallucinator-cli"
-    assert os.access(binary, os.X_OK)
-    assert b"<author>Ren&#233; Just</author>" in gzip.decompress(database.read_bytes())
-    assert csv_file.read_bytes() == (FIXTURES / "retraction_watch.csv").read_bytes()
-    assert sorted(p.name for p in database.parent.iterdir()) == ["0.2.4", "dblp.db", "hallucinator.toml"]
-    assert kept == dump and dump.is_file()
+def test_cache_lacks_the_database_and_the_retraction_data_until_each_one_is_there(tmp_path):
+    database, csv_file = reference_setup.database_path(tmp_path), tmp_path / "retraction_watch.csv"
+    assert MISSING(tmp_path) == [database, csv_file]
+    dblp_database.build(with_dump(tmp_path), database)
+    assert MISSING(tmp_path) == [csv_file]
+    csv_file.write_bytes(CSV.read_bytes())
+    assert MISSING(tmp_path) == []
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a shell script")
-def test_install_tools_downloads_and_keeps_the_dblp_dump_for_the_conflict_check(tmp_path, monkeypatch):
-    fetched = fake_release(monkeypatch)
-    _binary, database, dump, csv_file = reference_setup.install_tools(tmp_path / "cache")
-    assert fetched[1:] == [reference_setup.DBLP_URL, reference_setup.DBLP_DTD_URL, retraction_watch.CSV_URL]
-    assert database.is_file() and csv_file.is_file()
+def test_database_lives_beside_the_dump_in_the_cache(tmp_path):
+    assert reference_setup.database_path(tmp_path) == tmp_path / "dblp" / "dblp.sqlite"
+
+
+def test_install_tools_downloads_the_data_builds_the_database_and_keeps_the_dump(tmp_path, served):
+    database, dump, csv_file = reference_setup.install_tools(tmp_path / "cache")
+    assert served == [reference_setup.DBLP_URL, reference_setup.DBLP_DTD_URL, retraction_watch.CSV_URL]
+    with dblp_database.Database(database) as opened:
+        assert opened.dump_date == datetime.date(2026, 1, 10)
     assert dump.is_file() and dump.with_name("dblp.dtd").is_file()
+    assert csv_file.read_bytes() == CSV.read_bytes()
 
 
-def test_install_tools_adds_only_the_dblp_dump_to_a_cache_set_up_before_it_was_kept(tmp_path, monkeypatch):
-    fetched = fake_release(monkeypatch)
+def test_install_tools_builds_the_database_from_a_dump_in_the_cache_and_copies_a_local_csv(tmp_path, served):
+    with_dump(tmp_path / "cache")
+    database, _dump, csv_file = reference_setup.install_tools(tmp_path / "cache", retraction_csv=CSV)
+    assert served == []
+    assert database.is_file() and csv_file.read_bytes() == CSV.read_bytes()
+
+
+def test_install_tools_keeps_files_already_present(tmp_path, served):
     cache = tmp_path / "cache"
-    for path in (reference_setup.binary_path(cache), cache / "hallucinator" / "dblp.db",
-                 cache / "retraction_watch.csv"):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("present", encoding="utf-8")
-    _binary, database, dump, _csv_file = reference_setup.install_tools(cache)
-    assert fetched == [reference_setup.DBLP_URL, reference_setup.DBLP_DTD_URL]
-    assert database.read_text(encoding="utf-8") == "present"
-    assert dump.is_file() and dump.with_name("dblp.dtd").is_file()
-
-
-@pytest.mark.skipif(os.name == "nt", reason="the stand-in CLI is a shell script")
-def test_install_tools_uses_the_cli_that_the_image_names_on_a_platform_without_a_release_build(tmp_path, monkeypatch):
-    fetched = fake_release(monkeypatch)
-    monkeypatch.setattr(reference_setup.platform, "machine", lambda: "aarch64")
-    bundled = tmp_path / "image" / "hallucinator-cli"
-    bundled.parent.mkdir()
-    bundled.write_bytes(b'#!/bin/sh\n[ "$3" = update-dblp ] && cp "$6" "$4"\nexit 0\n')
-    bundled.chmod(0o755)
-    monkeypatch.setenv("PEERCHECK_HALLUCINATOR", str(bundled))
-    binary, database, _dump, _csv = reference_setup.install_tools(tmp_path / "cache", refresh=True,
-                                                                  retraction_csv=FIXTURES / "retraction_watch.csv")
-    assert binary == bundled == reference_setup.binary_path(tmp_path / "cache")
-    assert not any(url.startswith(reference_setup.RELEASE_URL) for url in fetched)
-    assert b"<author>Ren&#233; Just</author>" in gzip.decompress(database.read_bytes())
-
-
-def test_install_tools_rejects_an_archive_with_a_wrong_checksum(tmp_path, monkeypatch):
-    fake_release(monkeypatch, checksum="0" * 64)
-    with pytest.raises(tools.ToolError, match="SHA-256"):
-        reference_setup.install_tools(tmp_path / "cache", retraction_csv=FIXTURES / "retraction_watch.csv")
-    assert not (tmp_path / "cache" / "hallucinator" / reference_setup.VERSION / "hallucinator-cli").exists()
-
-
-def test_install_tools_keeps_files_already_present(tmp_path, monkeypatch):
-    fetched = fake_release(monkeypatch)
-    cache = tmp_path / "cache"
-    for path in (reference_setup.binary_path(cache), cache / "hallucinator" / "dblp.db",
-                 cache / "retraction_watch.csv", *dblp.files(cache)[:2]):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("present", encoding="utf-8")
     reference_setup.install_tools(cache)
-    assert fetched == []
+    built = reference_setup.database_path(cache).stat().st_mtime_ns
+    reference_setup.install_tools(cache)
+    assert len(served) == 3
+    assert reference_setup.database_path(cache).stat().st_mtime_ns == built
 
 
-def test_numeric_entities_rewrites_dtd_entities_and_keeps_xml_entities(tmp_path):
-    (tmp_path / "dump.xml.gz").write_bytes(gzip.compress(DUMP))
-    reference_setup.numeric_entities(tmp_path / "dump.xml.gz", tmp_path / "numeric.xml.gz")
-    text = gzip.decompress((tmp_path / "numeric.xml.gz").read_bytes())
-    assert b"<author>Ren&#233; Just</author>" in text
-    assert b"<title>Tests &amp; Faults in L&#233;vy Flights &unknown;</title>" in text
+def test_refresh_downloads_every_file_again_and_builds_the_database_anew(tmp_path, served):
+    cache = tmp_path / "cache"
+    reference_setup.install_tools(cache)
+    reference_setup.install_tools(cache, refresh=True)
+    assert served == [reference_setup.DBLP_URL, reference_setup.DBLP_DTD_URL, retraction_watch.CSV_URL] * 2
 
 
-def test_numeric_entities_rewrites_an_entity_that_spans_two_chunks(tmp_path, monkeypatch):
-    monkeypatch.setattr(reference_setup, "CHUNK_BYTES", 7)
-    (tmp_path / "dump.xml.gz").write_bytes(gzip.compress(DUMP))
-    reference_setup.numeric_entities(tmp_path / "dump.xml.gz", tmp_path / "numeric.xml.gz")
-    assert gzip.decompress((tmp_path / "numeric.xml.gz").read_bytes()) == DUMP.replace(b"&eacute;", b"&#233;")
+@pytest.mark.parametrize("spoil", ["cut", "schema"])
+def test_database_that_is_cut_off_or_of_an_older_schema_is_built_again_from_the_kept_dump(tmp_path, served, spoil):
+    cache = tmp_path / "cache"
+    database = reference_setup.dblp_database(cache)
+    if spoil == "cut":
+        with open(database, "r+b") as handle:
+            handle.truncate(database.stat().st_size - 1024)
+    else:
+        with sqlite3.connect(database) as connection:
+            connection.execute(f"pragma user_version={dblp_database.SCHEMA + 1}")
+    assert MISSING(cache) == [database, cache / "retraction_watch.csv"]
+    assert reference_setup.dblp_database(cache) == database
+    assert served == [reference_setup.DBLP_URL, reference_setup.DBLP_DTD_URL]
+    dblp_database.Database(database).close()
+
+
+def test_build_shows_its_progress_on_the_standard_error_stream(tmp_path, served, capsys):
+    reference_setup.dblp_database(tmp_path / "cache")
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == "Building the DBLP database from the dump, which takes several minutes."
+    assert any(line.startswith("Building the DBLP database: indexing") for line in lines)
+
+
+def test_offline_setup_downloads_nothing_and_says_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(reference_setup, "_fetch", lambda url, target: pytest.fail("no download while offline"))
+    with pytest.raises(tools.ToolError, match=f"{tools.OFFLINE} keeps PeerCheck from downloads"):
+        reference_setup.dblp_database(tmp_path)
+    assert not reference_setup.database_path(tmp_path).exists()
+
+
+def test_offline_setup_builds_the_database_from_a_dump_already_in_the_cache(tmp_path):
+    with_dump(tmp_path)
+    assert reference_setup.dblp_database(tmp_path).is_file()
+
+
+@pytest.mark.parametrize("dump", [gzip.compress(DUMP)[:200], b"\x1f\x8b" + b"not a gzip stream" * 20,
+                                  gzip.compress(DUMP.replace(b"</dblp>", b"<article"))])
+def test_damaged_dump_is_deleted_so_that_the_next_setup_downloads_it_again(tmp_path, dump):
+    path = with_dump(tmp_path)
+    path.write_bytes(dump)
+    with pytest.raises(tools.ToolError, match="damaged"):
+        reference_setup.dblp_database(tmp_path)
+    assert not path.exists() and not reference_setup.database_path(tmp_path).exists()
+
+
+@pytest.mark.parametrize(("dump_date", "csv_date", "note"), [
+    ("2026-07-01", "2026-12-01", ""),
+    ("2026-05-01", "2026-05-01", ("The DBLP data dates from 2026-05-01 and the Retraction Watch data dates from "
+                                  "2026-05-01, more than six months ago. Run peercheck --setup --refresh to renew them.")),
+    ("2026-06-30", "2026-05-01", ("The Retraction Watch data dates from 2026-05-01, more than six months ago. Run "
+                                  "peercheck --setup --refresh to renew it."))])
+def test_note_names_the_data_older_than_six_months_and_the_command_that_renews_it(tmp_path, dump_date, csv_date,
+                                                                                  note):
+    database = reference_setup.database_path(tmp_path)
+    dated = re.sub(rb'mdate="[^"]*"', f'mdate="{dump_date}"'.encode(), DUMP)
+    dblp_database.build(with_dump(tmp_path, dated), database)
+    csv_file = tmp_path / "retraction_watch.csv"
+    csv_file.write_bytes(CSV.read_bytes())
+    stamp = datetime.datetime.fromisoformat(f"{csv_date}T12:00:00").timestamp()
+    os.utime(csv_file, (stamp, stamp))
+    assert reference_setup.age_note(database, csv_file, today=datetime.date(2026, 12, 6)) == note
+
+
+def test_note_on_old_data_passes_over_files_that_are_missing(tmp_path):
+    assert reference_setup.age_note(tmp_path / "dblp.sqlite", tmp_path / "retraction_watch.csv") == ""
 
 
 class _Dropping(BaseHTTPRequestHandler):
     """Serve a payload, cutting the first answer in half as a dropped connection does, and honor byte ranges."""
 
-    payload = bytes(range(256)) * 400
+    payload = b"\x1f\x8b" + bytes(range(256)) * 400
     answers: ClassVar[list[str]] = []
     drop_every_answer = False
 
@@ -175,6 +180,20 @@ class _Dropping(BaseHTTPRequestHandler):
         body = self.payload[start:]
         self.wfile.write(body[: len(body) // 2] if first or self.drop_every_answer else body)
         self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+class _BotCheck(BaseHTTPRequestHandler):
+    """Answer every request with a page that asks a browser to prove that it is no robot."""
+
+    def do_GET(self):
+        page = b"<!DOCTYPE html><html><body>Please confirm that you are a person.</body></html>"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
 
     def log_message(self, *args):
         pass
@@ -203,7 +222,30 @@ def test_fetch_reports_a_download_that_keeps_dropping_and_leaves_no_file(tmp_pat
     try:
         with pytest.raises(tools.ToolError, match="run the setup again"):
             reference_setup._fetch(f"http://127.0.0.1:{server.server_port}/dblp.xml.gz", tmp_path / "dblp.xml.gz",
-                              attempts=2)
+                                   attempts=2)
     finally:
         server.shutdown()
     assert not (tmp_path / "dblp.xml.gz").exists()
+
+
+@pytest.mark.parametrize("name", ["dblp.xml.gz", "dblp.dtd", "retraction_watch.csv"])
+def test_fetch_keeps_no_page_that_a_server_sends_in_place_of_the_file(tmp_path, name):
+    server = _serve(_BotCheck)
+    try:
+        with pytest.raises(tools.ToolError, match="not the expected file"):
+            reference_setup._fetch(f"http://127.0.0.1:{server.server_port}/{name}", tmp_path / name, attempts=1)
+    finally:
+        server.shutdown()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_fetch_shows_the_progress_of_a_large_download_in_megabytes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(reference_setup, "LARGE_FILE", 1000)
+    monkeypatch.setattr(reference_setup, "CHUNK_BYTES", 1 << 14)
+    handler = type("Handler", (_Dropping,), {"answers": ["started"]})
+    server = _serve(handler)
+    try:
+        reference_setup._fetch(f"http://127.0.0.1:{server.server_port}/dblp.xml.gz", tmp_path / "dblp.xml.gz")
+    finally:
+        server.shutdown()
+    assert capsys.readouterr().err.splitlines()[-1] == "Downloading dblp.xml.gz (MB): 7 of 7"

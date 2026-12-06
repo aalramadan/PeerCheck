@@ -20,8 +20,15 @@ def cited(entry: str = ENTRY, title: str = TITLE, authors=("A. Quill", "B. Reed"
 @pytest.mark.parametrize("title", [
     TITLE, "A Made-Up Title on the Porting of Patches.", "A made-up title on the porting of patchs",
     "A made‐up title on the porting of patches"])
-def test_reference_bears_a_title_that_is_nearly_the_title_that_hallucinator_read(title):
+def test_reference_bears_a_title_that_is_nearly_the_title_that_the_splitter_read(title):
     assert cited().bears(title)
+
+
+@pytest.mark.parametrize(("title", "close"), [
+    (f"{TITLE} in Rust", True), (f"Portkit: {TITLE}", True), ("A made-up study on the porting of fixes", False),
+    ("", False)])
+def test_title_with_a_word_more_resembles_the_title_that_the_splitter_read(title, close):
+    assert cited().resembles(title) is close
 
 
 def test_reference_bears_a_title_that_stands_as_a_whole_field_of_its_entry():
@@ -174,7 +181,7 @@ def test_record_with_a_cut_author_list_that_names_only_authors_of_the_entry_is_a
     assert cited(authors=()).same_authors(["Ada Quill", "Ben Reed"], TITLE)
 
 
-def test_entry_that_names_half_of_the_authors_of_a_record_counts_when_hallucinator_read_no_author():
+def test_entry_that_names_half_of_the_authors_of_a_record_counts_when_the_splitter_read_no_author():
     assert cited(authors=()).same_authors(["Ada Quill", "Hana Novak"], TITLE)
     assert not cited(authors=()).same_authors(["Ada Quill", "Hana Novak", "Petra Zeller"], TITLE)
 

@@ -1,60 +1,45 @@
-"""Reference check: each cited work is looked up in the local DBLP copy and in online indexes, and the Retraction
-Watch data marks the cited works that carry a retraction notice. external/hallucinator/PORT.md describes the lookups,
-the findings, and the options."""
+"""Reference check: each entry of a reference list is split into its fields and looked up in the offline DBLP
+database, by its DOI or arXiv ID in the registries, and by its title in open indexes, and the Retraction Watch data
+marks the cited works that carry a retraction notice."""
 
 from __future__ import annotations
 
 import collections
 import concurrent.futures
-import contextlib
 import dataclasses
 import datetime
-import itertools
-import json
 import os
 import re
-import sqlite3
-import subprocess
 import sys
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-
-import pymupdf
+from typing import NamedTuple
 
 from peercheck import tools
+from peercheck.dblp_database import Database, DatabaseError, Record, title_words
 from peercheck.findings import Finding, Severity, excerpt
 from peercheck.models import Paper
-from peercheck.papers import open_indexes, reference_list, reference_match, reference_setup, retraction_watch
+from peercheck.papers import (
+    open_indexes,
+    reference_entry,
+    reference_list,
+    reference_match,
+    reference_setup,
+    retraction_watch,
+)
 from peercheck.papers.lookup_cache import LookupCache
-from peercheck.papers.paper_processes import processors
+from peercheck.papers.open_indexes import IndexLookups, Question
+from peercheck.papers.paper_processes import Failed, PaperProcesses, processors
 from peercheck.papers.reference_match import Citation
 from peercheck.profile import Profile, ProfileError
+from peercheck.progress import Progress
 
-# Every online source that the code of Hallucinator names, by the name that --disable-dbs takes.
-ONLINE_SOURCES = (
-    "CrossRef", "arXiv", "DBLP", "Semantic Scholar", "ACL Anthology", "Europe PMC", "PubMed", "DOI",
-    "OpenAlex", "GovInfo", "PatentsView", "Standards", "Open Library", "SSRN",
-)
-# Offline databases, each replacing the online source of the same name: source, CLI flag, profile option.
-OFFLINE_DATABASES = (
-    ("DBLP", "--dblp-offline", "dblp_db"),
-    ("ACL Anthology", "--acl-offline", "acl_db"),
-    ("arXiv", "--arxiv-offline", "arxiv_db"),
-    ("OpenAlex", "--openalex-offline", "openalex_db"),
-)
-# The online run asks these sources, which hold articles and papers. Of the others, PeerCheck asks the indexes of
-# arXiv preprints, DOIs, and OpenAlex itself, and the rest holds other kinds of works, is slow, or needs a key.
-RUN_SOURCES = ("CrossRef", "PubMed", "ACL Anthology")
 # A warning rests on the answer of each of these sources, which hold the most articles and papers.
 CORE_SOURCES = ("DBLP", "CrossRef", "OpenAlex")
-# Hallucinator gives the address of a DBLP record, which ends in the key of the record.
-DBLP_RECORD_URL = "https://dblp.org/rec/"
 # The registration agencies whose records PeerCheck reads, by the name of doi.org, with their names in a report.
 REGISTRIES = {"Crossref": "CrossRef", "DataCite": "DataCite"}
-# The online run gets these variables of the user beside a bare environment.
-ONLINE_VARIABLES = ("CROSSREF_MAILTO", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy",
-                    "http_proxy", "no_proxy")
+# Options of earlier versions, which named the parts of an external tool that the check no longer runs.
+RETIRED_OPTIONS = ("local_corpus", "timeout", "binary", "dblp_db", "acl_db", "arxiv_db", "openalex_db")
 EVIDENCE_LIMIT, TITLE_LIMIT, NAMES_LIMIT = 200, 90, 4
 UNCONFIRMED = ("not found, as is common for a book, a report, a talk, a web page, a dataset, a title of fewer than "
                "four words, or a work registered in another script or at another DOI agency")
@@ -64,7 +49,7 @@ OPENALEX_KEY_NOTE = ("OpenAlex did not answer every request. A free key in OPENA
 PASSED_OVER = ("not looked up. Such an entry hides a work for the review, names a web page, or bears no title of four "
                "words or more")
 DOI_IN_TEXT = re.compile(r"10\.\d{4,9}/[^\s\",]+")
-# Hallucinator turns a line break inside a DOI into a space, such as after the slash or before digits after a period.
+# A line end inside a DOI leaves a space in the entry, such as after the slash or before digits after a period.
 DOI_BREAK = re.compile(r"(10\.\d{4,9}/)\s+|(?<=\.)\s+(?=\d)")
 # An arXiv ID follows the word arXiv, the abs/ of an address of arXiv or of a CoRR entry, or the address of its PDF.
 ARXIV_IN_TEXT = re.compile(
@@ -73,29 +58,27 @@ ARXIV_IN_TEXT = re.compile(
 # the subject class of an old ID, since arXiv registers cs.SE/0601001 as cs/0601001.
 ARXIV_EXTRA = re.compile(
     r"((?:arxiv:?\s*|\babs/)\d{4}\.)\s+(?=\d{4,5}(?!\d))|(?<=[a-z])\.[a-z]{2}(?=/\d{7}(?!\d))", re.IGNORECASE)
+# The host of each web address of an entry, also after the space that a line end leaves behind the slashes.
+WEB_ADDRESS = re.compile(r"(?:https?://\s?|\bwww\.)((?:[\w-]+\.)+[a-z]{2,})", re.IGNORECASE)
+# Sites of publishers, registries, and indexes, whose address an entry of an article gives beside its venue.
+SCHOLARLY_HOST = re.compile(
+    r"(?:^|\.)(?:doi\.org|arxiv\.org|acm\.org|ieee\.org|springer\.com|sciencedirect\.com|elsevier\.com|wiley\.com|"
+    r"openreview\.net|aclanthology\.org|neurips\.cc|mlr\.press|jmlr\.org|usenix\.org|aaai\.org|ijcai\.org|dblp\.org|"
+    r"nature\.com|science\.org|mdpi\.com|plos\.org|tandfonline\.com|sagepub\.com|iop\.org|oup\.com|cambridge\.org|"
+    r"pubmed\.ncbi\.nlm\.nih\.gov|semanticscholar\.org)$", re.IGNORECASE)
 # Another source can still confirm a reference in one of these states. A record with other authors leaves the
 # reference open, since two works may bear one title.
 OPEN = ("not_found", "mismatch")
-# A source looked a reference up when its result bears one of these marks, and failed or passed otherwise.
-ANSWERED = ("match", "no_match", "author_mismatch")
 # What the record of a DOI or an arXiv ID is to a reference.
 CITED_WORK, OTHER_AUTHORS, NO_AUTHOR, OTHER_WORK, NOTHING = "cited work", "other authors", "no author", "other work", ""
-# A run fails with one of these, such as a missing binary, a report that is no JSON, or a report in another form.
-RUN_ERRORS = (tools.ToolError, OSError, ValueError, LookupError, TypeError, AttributeError)
-# Hallucinator names its own update command for a database that is empty or from an older version.
-STALE_DATABASE = re.compile(r"update-dblp|Query returned no rows")
-# Papers that go through the local databases at the same time, each in a process of Hallucinator.
-LOCAL_RUNS = min(8, processors())
-# Requests that an open index answers at the same time.
-INDEX_RUNS = 4
-# A source that leaves this many requests in a row without an answer gets no further request in that run.
+# Processes that read the lists and look the entries up in DBLP at the same time.
+WORKERS = min(8, processors())
+# Seconds that a process gets to read one list or to look up one share of the entries.
+CALL_SECONDS = 600
+# Entries that one process looks up in DBLP in one call, which sets the step of the progress line.
+SHARE = 200
+# A registry that leaves this many requests in a row without an answer gets no further request in that run.
 MOST_FAILURES = 3
-# Seconds that the online run gets for each of its references beside the timeout of a run.
-ONLINE_SECONDS = 10
-# Seconds that an index gets per title in a run before it gets no further request: one timeout for each group of
-# requests, which is more than the 3.1 seconds per request that the pace of OpenReview takes.
-INDEX_SECONDS = open_indexes.TIMEOUT / INDEX_RUNS
-LIST_FONT_SIZE, LIST_LEADING, LIST_MARGIN = 8.0, 10.0, 36.0
 # A range of two years is no range of pages.
 YEARS = r"(?:19|20)\d\d\s*(?:–|--|-)\s*(?:19|20)\d\d(?!\d)"
 # A dash between two numbers marks pages, unless the numbers are parts of a date or of a version.
@@ -136,18 +119,23 @@ HIDDEN_ENTRY = re.compile(
     re.IGNORECASE)
 # Outside the title, a sentence that ends in one of these words is a note of the authors on what they left out.
 HIDDEN_NOTE = re.compile(rf"\b{HIDDEN}\s*(?:\.|$)", re.IGNORECASE)
+# The splitter leaves the year of an LNCS entry after its title, as in Title (2023) or Title (2 2021).
+TITLE_YEAR = re.compile(r"\s*\((?:\d{1,2}\s+)?(?:19|20)\d\d[a-z]?\)$")
+# An entry that opens with a dash cites the authors of the entry before it.
+REPEATED_AUTHORS = re.compile(r"^\s*[-\u2013\u2014_]{2,}")
 # A year on its own, never a part of a DOI or of an arXiv ID.
 YEAR = re.compile(r"(?<![\d./])(?:19|20)\d\d(?!\d|\.\d)")
 LINE_END_WORD = re.compile(r"([a-z]+)- ([a-z]+)")
-# No online source gets a title of fewer words, since many works share a short title. Hallucinator passes over
-# such a title unless its entry gives an identifier.
+# No online source gets a title of fewer words, since many works share a short title. Such a title stays unchecked
+# unless DBLP confirms it or its entry gives an identifier.
 MIN_TITLE_WORDS = 4
-# The search asks for the records that hold two of the rarest words of a title or of an entry and passes over a word
-# that this many titles hold. An entry adds names and short words of a venue, which are rarer than a word of a title.
-TITLE_WORDS, COMMON_TITLE_WORD = 6, 1_000_000
+# DBLP gets the two of the rarest words of a title that the most titles hold beside each other, first among the
+# three rarest words and then among the six rarest, and passes over a word that this many titles hold. Where no
+# record bears the title, the search takes words of the whole entry, whose names and short words of a venue are
+# rarer than a word of a title.
+TITLE_SEARCHES = ((3, 1_000_000), (6, 1_000_000))
 ENTRY_WORDS, COMMON_ENTRY_WORD = 16, 50_000
 CANDIDATES = 50
-BIB_ESCAPES = str.maketrans({"{": "", "}": "", "\\": "", "%": r"\%", "&": r"\&", "#": r"\#", "_": r"\_", "$": r"\$"})
 
 
 @dataclass(frozen=True)
@@ -156,24 +144,20 @@ class Settings:
 
     online: bool
     online_titles: bool
-    binary: Path
-    offline: dict[str, Path]
-    local_corpus: Path | None
+    database: Path
     retraction_csv: Path
-    query_cache: Path
     index_cache: Path
-    timeout: float
 
 
 @dataclass(frozen=True)
 class Reference:
-    """One reference of the JSON report of Hallucinator with what the lookups add.
+    """One entry of a reference list with its fields and what the lookups add.
 
     The status is verified, not_found, mismatch, or skipped. answered holds the sources that looked the reference
-    up, and failed the core sources and the registries that did not answer for it. A mismatch names the source, the
-    authors, and the address of a record under the title of the reference. other_title is the title of another work
-    under the DOI or the arXiv ID of the reference. registered marks a DOI that exists without a record that
-    PeerCheck reads. passed_over marks a reference that CrossRef did not get, since the online run passed it over."""
+    up, and failed the core sources and the registries that did not answer for it. A mismatch names the source and
+    the authors of a record under the title of the reference. confirmed_doi is the DOI of the record that confirmed
+    the reference, where its source gives one. other_title is the title of another work under the DOI or the arXiv
+    ID of the reference. registered marks a DOI that exists without a record that PeerCheck reads."""
 
     number: int
     title: str
@@ -182,112 +166,71 @@ class Reference:
     answered: tuple[str, ...] = ()
     failed: tuple[str, ...] = ()
     authors: tuple[str, ...] = ()
+    year: int | None = None
     record_source: str = ""
     record_authors: tuple[str, ...] = ()
-    record_url: str = ""
+    confirmed_doi: str = ""
     dois: tuple[str, ...] = ()
     arxiv_id: str = ""
     other_title: str = ""
     registered: bool = False
-    passed_over: bool = False
+
+
+class Candidate(NamedTuple):
+    """A record of a source that bears the title of a reference, with its authors and its DOI if the source gives
+    one."""
+
+    title: str
+    authors: tuple[str, ...]
+    doi: str = ""
 
 
 def check_batch(papers: list[Paper], profile: Profile, workdir: Path) -> dict[int, list[Finding]]:
     """Look up the references of every submission and return the findings of each paper.
 
-    Each paper goes through the local databases first, several papers at a time. The online lookups then take the
-    references of all papers that the local databases leave open."""
-    settings = settings_from(profile.options("references"))
-    folder = workdir / "references"
-    folder.mkdir(parents=True, exist_ok=True)
-    # PyMuPDF is not safe in several threads, therefore one thread reads and writes the list of every paper.
-    sources = [_list_pdf(paper, folder) for paper in papers]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=LOCAL_RUNS) as pool:
-        local = list(pool.map(lambda paper, source: _local_lookups(settings, paper, source, folder), papers, sources))
-    refs = {paper.paper_id: found for paper, (found, _error) in zip(papers, local)}
-    places = [(paper_id, index) for paper_id, found in refs.items() for index, ref in enumerate(found)
+    Several processes read the lists and look their entries up in DBLP. The online lookups then take the references
+    of all papers that DBLP leaves open. The check writes nothing into workdir."""
+    options = profile.options("references")
+    settings = settings_from(options)
+    retired = [name for name in RETIRED_OPTIONS if name in options]
+    if retired:
+        print(f"The template sets {' and '.join(retired)} under references, which the reference check no longer "
+              f"reads, so the check runs without {'them' if len(retired) > 1 else 'it'}.", file=sys.stderr)
+    try:
+        Database(settings.database).close()
+    except DatabaseError as exc:
+        failure = Finding("references.error", Severity.WARNING, f"The reference check did not run: {exc}")
+        return {paper.paper_id: [failure] for paper in papers}
+    note = reference_setup.age_note(settings.database, settings.retraction_csv)
+    if note:
+        print(note, file=sys.stderr)
+    with _processes(len(papers)) as pool:
+        listed, errors = _read_lists(papers, pool)
+        _look_up_in_dblp(listed, settings.database, pool)
+    places = [(paper_id, index) for paper_id, found in listed.items() for index, ref in enumerate(found)
               if settings.online and _is_open(ref)]
     if places:
-        total = sum(map(len, refs.values()))
+        total = sum(map(len, listed.values()))
         print(f"Asking the online sources about {len(places)} of {total} references.", file=sys.stderr)
-    answers, failures = _online_lookups(settings, [refs[paper_id][index] for paper_id, index in places], folder)
-    for (paper_id, index), answer in zip(places, answers):
-        refs[paper_id][index] = answer
-    if not os.environ.get("OPENALEX_KEY") and any("OpenAlex" in answer.failed for answer in answers):
-        print(OPENALEX_KEY_NOTE, file=sys.stderr)
-    failed_run = {places[place][0]: failure for place, failure in failures.items()}
-    findings = {}
-    for paper, (_found, error) in zip(papers, local):
-        found = refs[paper.paper_id]
-        findings[paper.paper_id] = [error] if error else _findings(found, settings) if found else [
-            Finding("references.error", Severity.WARNING, "No reference list was found in the PDF")]
-        if paper.paper_id in failed_run:
-            findings[paper.paper_id].append(failed_run[paper.paper_id])
-    return findings
-
-
-def _local_lookups(settings: Settings, paper: Paper, source: Path,
-                   folder: Path) -> tuple[list[Reference], Finding | None]:
-    """Return the references of one paper after the lookups in the local databases, or the finding of a failed run."""
-    try:
-        refs = [_asked(ref, "DBLP") for ref in _local_run(settings, source, folder, f"paper-{paper.paper_id}")]
-        return _confirmed_in_dblp(refs, settings.offline["DBLP"]), None
-    except RUN_ERRORS as exc:
-        return [], Finding("references.error", Severity.WARNING, f"The reference check did not run: {exc}")
-
-
-def _list_pdf(paper: Paper, folder: Path) -> Path:
-    """Write the reference list of a paper as a PDF with one line per entry and return its path, or the path of the
-    paper itself when PeerCheck reads no list from it.
-
-    Hallucinator ends a reference list at a line that starts like the heading of an appendix, such as a line of an
-    entry that opens with the word Supplementary. With one line per entry, every line opens with its label."""
-    entries = reference_list.read(paper.pdf)
-    if not entries:
-        return paper.pdf
-    target = folder / f"paper-{paper.paper_id}-list.pdf"
-    font = pymupdf.Font("cjk")
-    rows = ["Reference list", "References", *(f"[{entry.number}] {_printable(entry.text)}" for entry in entries)]
-    width = max(font.text_length(row, fontsize=LIST_FONT_SIZE) for row in rows) + 2 * LIST_MARGIN
-    with pymupdf.open() as document:
-        page = document.new_page(width=width, height=LIST_LEADING * len(rows) + 2 * LIST_MARGIN)
-        writer = pymupdf.TextWriter(page.rect)
-        for index, row in enumerate(rows, start=1):
-            writer.append((LIST_MARGIN, LIST_MARGIN + LIST_LEADING * index), row, font=font, fontsize=LIST_FONT_SIZE)
-        writer.write_text(page)
-        document.subset_fonts()
-        document.save(target, garbage=3, deflate=True)
-    return target
-
-
-def _printable(text: str) -> str:
-    """Return a text that Hallucinator reads back from the list PDF as written: each letter in its plain form, no
-    mark without a width, and a space for a character that the font of the list lacks."""
-    return "".join(
-        "" if unicodedata.category(letter) == "Cf" else
-        " " if unicodedata.category(letter)[0] == "C" or letter == "�" or ord(letter) > 0xFFFF else letter
-        for letter in unicodedata.normalize("NFKC", text))
+        answers = _online_lookups(settings, [listed[paper_id][index] for paper_id, index in places])
+        for (paper_id, index), answer in zip(places, answers):
+            listed[paper_id][index] = answer
+    return {paper.paper_id: [errors[paper.paper_id]] if paper.paper_id in errors
+            else _findings(listed[paper.paper_id], settings) if listed[paper.paper_id]
+            else [Finding("references.error", Severity.WARNING, "No reference list was found in the PDF")]
+            for paper in papers}
 
 
 def settings_from(options: dict) -> Settings:
     """Resolve the options of a profile against the cache and the defaults."""
     cache = Path(options.get("cache") or tools.cache_dir()).expanduser()
-    tool = cache / "hallucinator"
-    offline = {"DBLP": tool / "dblp.db"}
-    for source, _flag, key in OFFLINE_DATABASES:
-        if options.get(key):
-            offline[source] = Path(options[key]).expanduser()
     online, online_titles = (_switch(options, name) for name in ("online", "online_titles"))
     return Settings(
         online=online,
         online_titles=online and online_titles,
-        binary=Path(options.get("binary") or reference_setup.binary_path(cache)).expanduser(),
-        offline=offline,
-        local_corpus=Path(options["local_corpus"]).expanduser() if options.get("local_corpus") else None,
+        database=reference_setup.database_path(cache),
         retraction_csv=Path(options.get("retraction_csv") or cache / "retraction_watch.csv").expanduser(),
-        query_cache=tool / "online-lookups.db",
-        index_cache=tool / "index-lookups.json",
-        timeout=float(options.get("timeout", 600)),
+        index_cache=cache / "index-lookups.sqlite",
     )
 
 
@@ -300,204 +243,170 @@ def _switch(options: dict, name: str) -> bool:
     return value
 
 
-def _local_run(settings: Settings, source: Path, folder: Path, stem: str) -> list[Reference]:
-    """Run Hallucinator on a PDF with the local databases alone, with every online source off."""
-    arguments = ["--disable-dbs", ",".join(name for name in ONLINE_SOURCES if name not in settings.offline)]
-    for name, flag, _key in OFFLINE_DATABASES:
-        if name in settings.offline:
-            if not settings.offline[name].is_file():
-                raise tools.ToolError(f"the offline {name} database is missing at {settings.offline[name]}; "
-                                      "run peercheck --setup")
-            arguments += [flag, str(settings.offline[name])]
-    if settings.local_corpus:
-        arguments += ["--local-corpus", str(settings.local_corpus)]
-    found = _run(settings, arguments, source, folder, stem, settings.timeout, online=False)
-    return [dataclasses.replace(ref, status="skipped") if _is_hidden(ref) and ref.status != "verified" else ref
-            for ref in found]
+def _processes(papers: int) -> concurrent.futures.Executor:
+    """Return processes for the lists of several papers, or one thread of this process for a single paper."""
+    return PaperProcesses(WORKERS, CALL_SECONDS) if WORKERS > 1 and papers > 1 else (
+        concurrent.futures.ThreadPoolExecutor(1))
 
 
-def _online_run(settings: Settings, pending: list[Reference], folder: Path) -> list[Reference | None]:
-    """Look up articles and papers of all submissions in one online run of Hallucinator and return each answer, if
-    any.
-
-    The run keeps the answers of its sources in the cache, a found work for seven days and a missing one for a day."""
-    bib = folder / "online.bib"
-    bib.write_text("".join(_bib_entry(key, ref) for key, ref in enumerate(pending, 1)), encoding="utf-8")
-    off = [name for name in ONLINE_SOURCES if name in settings.offline or name not in RUN_SOURCES]
-    arguments = ["--disable-dbs", ",".join(off), "--cache-path", str(settings.query_cache)]
-    timeout = settings.timeout + ONLINE_SECONDS * len(pending)
-    found = _run(settings, arguments, bib, folder, "online", timeout, online=True)
-    answers = {answer.number: answer for answer in found}
-    return [answer if answer and _is_answer_to(ref, answer) else None
-            for ref, answer in zip(pending, map(answers.get, range(1, len(pending) + 1)))]
-
-
-def _is_answer_to(ref: Reference, answer: Reference) -> bool:
-    """Tell whether an answer of the online run under the number of a reference is an answer to it.
-
-    The .bib reader of Hallucinator numbers the entries that it could parse, therefore an answer counts only under
-    nearly the title sent. An entry that the reader passed over comes back without the title that was sent."""
-    return answer.status == "skipped" or reference_match.near(ref.title, answer.title)
+def _read_lists(papers: list[Paper], pool: concurrent.futures.Executor) -> tuple[
+        dict[int, list[Reference]], dict[int, Finding]]:
+    """Return the references of each paper, and the finding of each paper whose list could not be read."""
+    listed: dict[int, list[Reference]] = {paper.paper_id: [] for paper in papers}
+    errors = {}
+    progress = Progress("Reading reference lists", len(papers))
+    jobs = {pool.submit(_listed_references, paper.pdf): paper.paper_id for paper in papers}
+    for job in concurrent.futures.as_completed(jobs):
+        try:
+            listed[jobs[job]] = job.result()
+        except Failed as exc:
+            errors[jobs[job]] = Finding("references.error", Severity.WARNING, f"The reference check did not run: {exc}")
+        progress.advance()
+    progress.close()
+    return listed, errors
 
 
-def _run(settings: Settings, arguments: list[str], source: Path, folder: Path, stem: str, timeout: float,
-         online: bool) -> list[Reference]:
-    """Run the CLI on a PDF or a .bib file and return its references, or [] if it read none."""
-    if not settings.binary.is_file():
-        raise tools.ToolError(f"Hallucinator is not installed at {settings.binary}; run peercheck --setup")
-    report, log = folder / f"{stem}.json", folder / f"{stem}.log"
-    report.unlink(missing_ok=True)
-    config = folder / "hallucinator.toml"
-    # An empty configuration file keeps a user's own Hallucinator settings, such as a web search, out of the run.
-    config.write_text("", encoding="utf-8")
-    command = [str(settings.binary), "check", "--config", str(config), "--no-color", "--no-searxng",
-               "--json", str(report), "--output", str(log), *arguments, str(source)]
-    try:
-        done = subprocess.run(command, check=False, cwd=folder, env=_environment(folder, online),
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        raise tools.ToolError(f"Hallucinator did not finish within {timeout:g} seconds") from exc
-    if done.returncode != 0:
-        lines = [line.strip() for line in done.stderr.splitlines() if line.strip()]
-        message = lines[-1] if lines else f"Hallucinator stopped with exit code {done.returncode}"
-        if STALE_DATABASE.search(message):
-            message = "an offline database of Hallucinator is empty or out of date; run peercheck --setup --refresh"
-        raise tools.ToolError(message)
-    if not report.is_file():
-        return []
-    return parse_report(json.loads(report.read_text(encoding="utf-8")))
+def _listed_references(pdf: Path) -> list[Reference]:
+    """Return the references of the list of a PDF, each split into its title, authors, year, and identifiers.
+
+    An entry that opens with a dash in place of its authors takes the authors of the entry before it."""
+    refs: list[Reference] = []
+    for entry in reference_list.read(pdf):
+        fields = reference_entry.split(entry.text)
+        if not fields.authors and refs and REPEATED_AUTHORS.match(entry.text):
+            fields = dataclasses.replace(fields, authors=refs[-1].authors)
+        refs.append(_reference(entry.number, entry.text, fields))
+    return refs
 
 
-def _confirmed_in_dblp(refs: list[Reference], database: Path) -> list[Reference]:
-    """Compare each open reference with the DBLP records whose title its entry holds.
-
-    Hallucinator looks up the title that it reads from an entry. Where it reads the title wrongly, such as with a
-    part of the venue after a title that ends in a question mark, the lookup fails although DBLP holds the work."""
-    if not any(_is_open(ref) for ref in refs):
-        return refs
-    try:
-        with contextlib.closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as records:
-            records.execute("create virtual table temp.vocabulary using fts5vocab(main, publications_fts, row)")
-            counts: dict[str, int] = {}
-            return [_in_dblp(ref, records, counts) if _is_open(ref) else ref for ref in refs]
-    except sqlite3.Error:
-        return refs
+def _reference(number: int, text: str, fields: reference_entry.Fields) -> Reference:
+    """Return a reference that no source has looked up, with the DOIs and the arXiv ID of its entry. An entry
+    without a title and an identifier gives nothing to look up."""
+    arxiv = ARXIV_IN_TEXT.search(ARXIV_EXTRA.sub(r"\1", text))
+    dois = tuple(dict.fromkeys(doi for doi in _dois(text) if retraction_watch.normalize_doi(doi)))
+    title = TITLE_YEAR.sub("", fields.title)
+    status = "not_found" if title.strip() or dois or arxiv else "skipped"
+    return Reference(number=number, title=title, text=text, status=status, authors=fields.authors,
+                     year=fields.year, dois=dois, arxiv_id=arxiv.group(1) if arxiv else "")
 
 
-def _in_dblp(ref: Reference, records: sqlite3.Connection, counts: dict[str, int]) -> Reference:
+def _look_up_in_dblp(listed: dict[int, list[Reference]], database: Path, pool: concurrent.futures.Executor) -> None:
+    """Compare the references of all papers with DBLP, in shares that the processes take, and pass over those that
+    no source gets and DBLP does not confirm.
+
+    The entries of one title go to one share one after another, so a work that several papers cite costs one
+    search of its title."""
+    places = sorted(((paper_id, index) for paper_id, found in listed.items() for index, ref in enumerate(found)
+                     if ref.status != "skipped"),
+                    key=lambda place: open_indexes.title_key(listed[place[0]][place[1]].title))
+    shares = [places[start:start + SHARE] for start in range(0, len(places), SHARE)]
+    progress = Progress("Looking up references in DBLP", len(places))
+    jobs = {pool.submit(_dblp_answers, database, [listed[paper_id][index] for paper_id, index in share]): share
+            for share in shares}
+    for job in concurrent.futures.as_completed(jobs):
+        try:
+            answers = job.result()
+        except Failed:
+            answers = [_asked(listed[paper_id][index], "DBLP") for paper_id, index in jobs[job]]
+        for (paper_id, index), answer in zip(jobs[job], answers):
+            listed[paper_id][index] = answer
+        progress.advance(len(jobs[job]))
+    progress.close()
+    for found in listed.values():
+        found[:] = [_passed_over(ref) for ref in found]
+
+
+def _dblp_answers(database: Path, refs: list[Reference]) -> list[Reference]:
+    """Return references after the comparison with the DBLP records that share rare words with each of them."""
+    searched: dict[tuple, list[Record]] = {}
+    with Database(database) as opened:
+        return [_in_dblp(ref, opened, searched) for ref in refs]
+
+
+def _in_dblp(ref: Reference, opened: Database, searched: dict[tuple, list[Record]]) -> Reference:
     """Return a reference after the comparison with the DBLP records that share rare words with it.
 
-    The words come from the title that Hallucinator read. Where no record with these words bears the title, as for
-    a title read from another part of the entry, the words come from the whole entry."""
+    The words come from the title, first the rarest few and then more of them while no record confirms the
+    reference. Where no record bears the title, as for a title that the splitter read from another part of the
+    entry, the words come from the whole entry. An entry of a web page gets the first search alone, since the
+    others found no web page that the first one missed and took most of the time of such entries."""
     cited = _citation(ref)
-    titles = _dblp_titles(reference_match.folded(ref.title), TITLE_WORDS, COMMON_TITLE_WORD, records, counts)
-    if not any(cited.bears(title) for _record, title in titles):
-        titles += _dblp_titles(cited.entry, ENTRY_WORDS, COMMON_ENTRY_WORD, records, counts)
-    # The DBLP lookup of Hallucinator accepts a title from a ratio of 0.90, also the title of another work.
-    if ref.status == "mismatch" and ref.record_source == "DBLP":
-        titles += records.execute("select id, title from publications where key = ?",
-                                  (ref.record_url.removeprefix(DBLP_RECORD_URL),)).fetchall()
-        ref = dataclasses.replace(ref, status="not_found", record_source="", record_authors=(), record_url="")
-    found = [(title, tuple(name for (name,) in records.execute(
-        "select a.name from publication_authors l join authors a on a.id = l.author_id where l.pub_id = ?", (record,))))
-        for record, title in dict.fromkeys(titles) if cited.bears(title) or cited.bears_reordered(title)]
-    return _compared(ref, cited, found, "DBLP")
+    answer = dataclasses.replace(ref, answered=(*ref.answered, "DBLP"))
+    words = _search_words(reference_match.folded(ref.title))
+    web_page = _is_web_page(ref)
+    records: dict[Record, None] = {}
+    for most, common in TITLE_SEARCHES[:1] if web_page else TITLE_SEARCHES:
+        records.update(dict.fromkeys(_searched(opened, searched, words, most, common)))
+        if _compared(answer, cited, _bearing(cited, records), "DBLP").status == "verified":
+            break
+    if not web_page and not _bearing(cited, records):
+        records.update(dict.fromkeys(_searched(opened, searched, _search_words(cited.entry), ENTRY_WORDS,
+                                               COMMON_ENTRY_WORD)))
+    return _compared(answer, cited, _bearing(cited, records), "DBLP")
 
 
-def _dblp_titles(text: str, most: int, common: int, records: sqlite3.Connection,
-                 counts: dict[str, int]) -> list[tuple[int, str]]:
-    """Return the DBLP records that hold two of the rarest words of a folded text, each with its title.
+def _search_words(text: str) -> frozenset[str]:
+    """Return the words of a folded text that a title search takes, with each word that a line end cut joined."""
+    words = set(title_words(text).split()) | {first + second for first, second in LINE_END_WORD.findall(text)}
+    return frozenset(word for word in words if len(word) > 2 and not word.isdigit())
 
-    counts keeps the number of titles that hold each word, since the count of a common word takes long."""
-    words = set(reference_match.WORD.findall(text)) | {first + second for first, second in LINE_END_WORD.findall(text)}
-    words = {word for word in words if len(word) > 2 and not word.isdigit()}
-    for word in words - counts.keys():
-        row = records.execute("select doc from temp.vocabulary where term = ?", (word,)).fetchone()
-        counts[word] = row[0] if row else 0
-    rare = sorted((word for word in words if 0 < counts[word] < common), key=lambda word: (counts[word], word))[:most]
-    if not rare:
-        return []
-    groups = (" AND ".join(f'"{word}"' for word in group) for group in itertools.combinations(rare, min(2, len(rare))))
-    return records.execute(
-        "select p.id, p.title from publications_fts join publications p on p.id = publications_fts.rowid "
-        f"where publications_fts match ? order by rank limit {CANDIDATES}",
-        (" OR ".join(f"({group})" for group in groups),)).fetchall()
+
+def _searched(opened: Database, searched: dict[tuple, list[Record]], words: frozenset[str], most: int,
+              common: int) -> list[Record]:
+    """Return the DBLP records of a search, once for each set of words within a share."""
+    key = (words, most, common)
+    if key not in searched:
+        searched[key] = opened.sharing_rare_words(words, most, common, CANDIDATES)
+    return searched[key]
+
+
+def _bearing(cited: Citation, records) -> list[Candidate]:
+    """Return the DBLP records that bear the title of a reference, with the editors of a record without authors."""
+    return _under_title(cited, [Candidate(record.title, record.authors or record.editors, record.doi)
+                                for record in records])
+
+
+def _under_title(cited: Citation, candidates: list[Candidate]) -> list[Candidate]:
+    """Return the records of a source that bear the title of a reference, also a record of the cited authors under
+    a title close to it."""
+    return [candidate for candidate in candidates
+            if cited.bears(candidate.title) or cited.bears_reordered(candidate.title)
+            or (cited.resembles(candidate.title) and reference_match.compared_authors(candidate.authors)
+                and cited.same_authors(candidate.authors, candidate.title))]
+
+
+def _passed_over(ref: Reference) -> Reference:
+    """Return a reference that DBLP leaves open as passed over where no other source gets it: an entry that hides
+    a work for the review, that names a web page, or that bears a title of fewer than four words and no
+    identifier."""
+    short = not (_has_long_title(ref) or ref.dois or ref.arxiv_id)
+    if _is_open(ref) and (short or _is_hidden(ref) or _is_web_page(ref)):
+        return dataclasses.replace(ref, status="skipped")
+    return ref
 
 
 def _citation(ref: Reference) -> Citation:
     return Citation(ref.text, ref.title, ref.authors)
 
 
-def _compared(ref: Reference, cited: Citation, records: list[tuple[str, tuple[str, ...]]], source: str) -> Reference:
-    """Return a reference after the comparison with the records of a source that bear its title, each a title with
-    its authors.
+def _compared(ref: Reference, cited: Citation, records: list[Candidate], source: str) -> Reference:
+    """Return a reference after the comparison with the records of a source that bear its title.
 
-    A record of the cited authors confirms the reference. Otherwise a record of other authors under nearly the title
-    that Hallucinator read leaves a mismatch. A record without an author to compare confirms the reference when it
-    bears nearly that whole title and no record names other authors, since many works share the part of a title
-    before its colon."""
-    named = [(title, authors) for title, authors in records if reference_match.compared_authors(authors)]
-    if any(cited.same_authors(authors, title) for title, authors in named):
-        return dataclasses.replace(ref, status="verified")
+    A record of the cited authors confirms the reference. Otherwise a record of other authors under nearly the
+    title that the splitter read leaves a mismatch. A record without an author to compare confirms the reference
+    when it bears nearly that whole title and no record names other authors, since many works share the part of a
+    title before its colon."""
+    named = [record for record in records if reference_match.compared_authors(record.authors)]
+    same = next((record for record in named if cited.same_authors(record.authors, record.title)), None)
+    if same:
+        return dataclasses.replace(ref, status="verified", confirmed_doi=same.doi)
     if ref.status == "mismatch":
         return ref
-    other = next((authors for title, authors in named if reference_match.near(cited.title, title)), None)
+    other = next((record.authors for record in named if reference_match.near(cited.title, record.title)), None)
     if other:
         return dataclasses.replace(ref, status="mismatch", record_source=source, record_authors=tuple(other))
-    whole = any(reference_match.near(cited.title, title) for title, _authors in records)
-    return dataclasses.replace(ref, status="verified") if whole and not named else ref
-
-
-def parse_report(data: list) -> list[Reference]:
-    """Turn the JSON report of one file into references, in the order of the reference list."""
-    entries = data[0].get("references", []) if data else []
-    return sorted((_reference(entry, place) for place, entry in enumerate(entries, 1)), key=lambda ref: ref.number)
-
-
-def _reference(entry: dict, place: int) -> Reference:
-    """Return one reference of a report under the statuses of PeerCheck.
-
-    Hallucinator 0.2.4 accepts a record once it names one cited author. Where the entry lists more authors than the
-    record, it reports other authors once three cited authors are missing from a DBLP record, or one from a record
-    of another source. It passes over a reference that the local databases lack and that gives a web address
-    outside the sites of publishers. PeerCheck compares the authors of each record itself and looks up an article
-    or a paper with such an address."""
-    text = entry.get("raw_citation") or ""
-    doi_info, arxiv_info = entry.get("doi_info") or {}, entry.get("arxiv_info") or {}
-    dois = dict.fromkeys(d for d in [doi_info.get("doi", "")] + _dois(text) if retraction_watch.normalize_doi(d))
-    arxiv = ARXIV_IN_TEXT.search(ARXIV_EXTRA.sub(r"\1", text))
-    results = entry.get("db_results") or []
-    ref = Reference(
-        number=int(entry.get("original_number") or place),
-        title=entry.get("title") or "",
-        text=text,
-        status=entry.get("status") or "",
-        answered=tuple(dict.fromkeys(r["db"] for r in results if r.get("status") in ANSWERED)),
-        failed=tuple(name for name in entry.get("failed_dbs") or () if name in CORE_SOURCES),
-        authors=tuple(entry.get("ref_authors") or ()),
-        dois=tuple(dois),
-        arxiv_id=arxiv_info.get("arxiv_id") or (arxiv.group(1) if arxiv else ""),
-    )
-    cited, found = _citation(ref), tuple(entry.get("found_authors") or ())
-    under_title = ref.status in ("verified", "mismatch")
-    if under_title and not cited.same_authors(found):
-        return dataclasses.replace(ref, status="mismatch", record_source=entry.get("source") or "",
-                                   record_authors=found, record_url=entry.get("paper_url") or "")
-    if under_title or any(cited.same_authors(authors) for authors in _set_aside(results)):
-        return dataclasses.replace(ref, status="verified")
-    looked_up = (ref.status in ("not_found", "inconclusive")
-                 or (entry.get("url_check_skipped") and _is_published(ref)))
-    return dataclasses.replace(ref, status="not_found" if looked_up else "skipped")
-
-
-def _set_aside(results: list[dict]) -> list[list[str]]:
-    """Return the authors of each record that a source holds under the title and that Hallucinator set aside for
-    its authors, where the record names an author to compare.
-
-    Hallucinator 0.2.4 reports no mismatch for a title of fewer than six words, and none for a record of CrossRef
-    or PubMed that shares no family name with the entry."""
-    return [result["authors"] for result in results if result.get("status") == "author_mismatch"
-            and reference_match.compared_authors(result.get("authors") or ())]
+    whole = next((record for record in records if reference_match.near(cited.title, record.title)), None)
+    return dataclasses.replace(ref, status="verified", confirmed_doi=whole.doi) if whole and not named else ref
 
 
 def _asked(ref: Reference, source: str) -> Reference:
@@ -515,6 +424,13 @@ def _is_open(ref: Reference) -> bool:
 def _is_hidden(ref: Reference) -> bool:
     """Tell whether the entry of a reference hides a work for the review, which no source gets."""
     return bool(HIDDEN_ENTRY.search(ref.text) or HIDDEN_NOTE.search(_beside_title(ref)))
+
+
+def _is_web_page(ref: Reference) -> bool:
+    """Tell whether an entry names a web page: it gives the address of a site outside the publishers, the
+    registries, and the indexes, and no mark of a published article or paper."""
+    hosts = WEB_ADDRESS.findall(ref.text)
+    return any(not SCHOLARLY_HOST.search(host) for host in hosts) and not _is_published(ref)
 
 
 def _is_recent(ref: Reference) -> bool:
@@ -568,39 +484,28 @@ def _is_reported(ref: Reference) -> bool:
     return _is_open(ref) and _is_article(ref)
 
 
-def _online_lookups(settings: Settings, pending: list[Reference],
-                    folder: Path) -> tuple[list[Reference], dict[int, Finding]]:
-    """Return the open references of all papers after the online lookups, and the finding of an online run that
-    failed by the place of each reference that was in it.
+def _online_lookups(settings: Settings, pending: list[Reference]) -> list[Reference]:
+    """Return the open references of all papers after the online lookups.
 
-    DataCite, Crossref, and doi.org first answer for the DOIs and the arXiv IDs. With title lookups, one run of
-    Hallucinator then asks its online sources for the articles and the papers, and DataCite gets each title that
-    stays open. OpenAlex gets each article or paper that the check would otherwise report, and OpenReview those
-    among them of the last two years, since it answers few requests and a database lists the papers of a venue some
-    months after the venue."""
-    if not pending:
-        return [], {}
+    DataCite, Crossref, and doi.org first answer for the DOIs and the arXiv IDs. With title lookups, Crossref then
+    gets the articles and the papers with the first cited author and the year, and DataCite each title that stays
+    open. OpenAlex gets each article or paper that the check would otherwise report, and OpenReview those among
+    them of the last two years, since it answers few requests and a database lists the papers of a venue some months
+    after the venue. Each answer goes into the lookup cache at once, and the run ends with what stayed open."""
     refs = _confirmed_by_identifier(pending)
     if not settings.online_titles:
-        return refs, {}
-    sent = [index for index, ref in enumerate(refs) if _is_reported(ref)]
-    failures = {}
-    try:
-        answers = _online_run(settings, [refs[index] for index in sent], folder) if sent else []
-    except RUN_ERRORS as exc:
-        failure = Finding("references.error", Severity.WARNING, f"The online lookups did not finish: {exc}")
-        failures = dict.fromkeys(sent, failure)
-        answers = [None] * len(sent)
-    for index, answer in zip(sent, answers):
-        refs[index] = _with_answer(refs[index], answer)
-    kept = LookupCache(settings.index_cache)
-    refs = _confirmed_by_title(refs, open_indexes.datacite_works, "DataCite",
-                               lambda ref: _is_open(ref) and _has_long_title(ref), kept)
-    refs = _confirmed_by_title(refs, open_indexes.openalex_works, "OpenAlex", _is_reported, kept, halves=True)
-    refs = _confirmed_by_title(refs, open_indexes.openreview_works, "OpenReview",
-                               lambda ref: _is_reported(ref) and _is_recent(ref), kept)
-    kept.save()
-    return refs, failures
+        return refs
+    settings.index_cache.parent.mkdir(parents=True, exist_ok=True)
+    lookups = IndexLookups(LookupCache(settings.index_cache), notice=lambda text: print(text, file=sys.stderr))
+    refs = _confirmed_by_title(refs, lookups, "CrossRef", _is_reported)
+    refs = _confirmed_by_title(refs, lookups, "DataCite", lambda ref: _is_open(ref) and _has_long_title(ref))
+    refs = _confirmed_by_title(refs, lookups, "OpenAlex", _is_reported, halves=True)
+    refs = _confirmed_by_title(refs, lookups, "OpenReview", lambda ref: _is_reported(ref) and _is_recent(ref))
+    for line in lookups.summary():
+        print(line, file=sys.stderr)
+    if not os.environ.get("OPENALEX_KEY") and "OpenAlex" in lookups.left_open():
+        print(OPENALEX_KEY_NOTE, file=sys.stderr)
+    return refs
 
 
 def _confirmed_by_identifier(refs: list[Reference]) -> list[Reference]:
@@ -655,7 +560,7 @@ def _registry_answer(lookup, dois: list[str]) -> tuple[dict, set[str]]:
 
 
 def _answer(lookup, question):
-    """Return the answer of a registry or an open index, or None when it did not answer."""
+    """Return the answer of a registry, or None when it did not answer."""
     try:
         return lookup(question)
     except open_indexes.LOOKUP_ERRORS:
@@ -709,53 +614,65 @@ def _record_kind(cited: Citation, work: open_indexes.Work) -> str:
     return NOTHING if same or work.container or cited.holds_words(work.title) else OTHER_WORK
 
 
-def _confirmed_by_title(refs: list[Reference], works_of, source: str, wanted, kept: LookupCache,
+def _confirmed_by_title(refs: list[Reference], lookups: IndexLookups, source: str, wanted,
                         halves: bool = False) -> list[Reference]:
     """Compare each wanted reference with the records that an open index holds under its title.
 
-    The index gets a few requests at a time, and no further one once three in a row stay without an answer, such
-    as beyond its daily budget, or once its seconds for the titles of the run are over. A kept answer still counts
-    then. A reference that a core source did not answer counts as not looked up."""
+    With halves, a reference that the whole title leaves unconfirmed goes to the index again under parts of its
+    title, since one wrong letter in a title, such as a hyphen that a line end left, hides the record from a
+    search for the whole title. A reference that a core source did not answer counts as not looked up."""
     asked = [index for index, ref in enumerate(refs) if wanted(ref)]
-    answers, failures, lookup = list(refs), 0, works_of
-    budget = open_indexes.Budget(INDEX_SECONDS * len(asked))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=INDEX_RUNS) as pool:
-        for first in range(0, len(asked), INDEX_RUNS):
-            group = asked[first:first + INDEX_RUNS]
-            if failures >= MOST_FAILURES or budget.is_spent():
-                lookup = _no_request
-            found = list(pool.map(
-                lambda index, lookup=lookup: _index_answer(refs[index], lookup, source, kept, halves), group))
-            for index, answer in zip(group, found):
-                failures = failures + 1 if answer is None else 0
-                answers[index] = answer or _asked(refs[index], source)
+    answers = list(refs)
+    found = _works(lookups, source, [_question(refs[index], refs[index].title) for index in asked],
+                   f"Looking up titles in {source}")
+    for index, works in zip(asked, found):
+        answers[index] = _index_answer(refs[index], works, source)
+    if not halves:
+        return answers
+    again = [index for index in asked if _is_open(answers[index]) and source in answers[index].answered
+             and _halves(refs[index].title)]
+    parts = [(index, part) for index in again for part in _halves(refs[index].title)]
+    found = _works(lookups, source, [_question(refs[index], part) for index, part in parts],
+                   f"Looking up parts of titles in {source}")
+    for index in again:
+        answered = [works for (place, _part), works in zip(parts, found) if place == index]
+        answers[index] = (_asked(refs[index], source) if None in answered else
+                          _index_answer(answers[index], [work for works in answered for work in works], source))
     return answers
 
 
-def _no_request(title: str) -> list[open_indexes.Work]:
-    """Stand in for an index that gets no further request in a run, which leaves each title to the kept answers."""
-    raise OSError(f"no request for {title}")
+def _works(lookups: IndexLookups, source: str, questions: list[Question], label: str) -> list:
+    """Return the records of an index for each question, with a progress line on the titles that it gets."""
+    if not questions:
+        return []
+    progress = Progress(label, len({open_indexes.title_key(question.title) for question in questions}))
+    shown = 0
+
+    def advance(done: int, _total: int) -> None:
+        nonlocal shown
+        progress.advance(done - shown)
+        shown = done
+
+    found = lookups.works(source, questions, advance)
+    progress.close()
+    return found
 
 
-def _index_answer(ref: Reference, works_of, source: str, kept: LookupCache, halves: bool) -> Reference | None:
-    """Return a reference after the comparison with the records of an open index, or None when the index did not
-    answer.
+def _question(ref: Reference, title: str) -> Question:
+    """Return the question for a title of a reference with the family name of its first author and its year."""
+    family = next(iter(reference_match.family_names(ref.authors[:1])), "")
+    return Question(title, family, str(ref.year or ""))
 
-    The index gets the whole title. With halves, it then gets parts of the title, since one wrong letter in a
-    title, such as a hyphen that a line end left, hides the record from a search for the whole title."""
+
+def _index_answer(ref: Reference, works: list[open_indexes.Work] | None, source: str) -> Reference:
+    """Return a reference after the comparison with the records of an open index, or with the index among the
+    failed sources where it gave no answer."""
+    if works is None:
+        return _asked(ref, source)
     cited = _citation(ref)
-    answer = dataclasses.replace(ref, answered=(*ref.answered, source))
-    for query in (ref.title, *(_halves(ref.title) if halves else ())):
-        try:
-            works = kept.works(source, query, works_of)
-        except open_indexes.LOOKUP_ERRORS:
-            return None
-        records = [(work.title, work.authors) for work in works
-                   if cited.bears(work.title) or cited.bears_reordered(work.title)]
-        answer = _compared(answer, cited, records, source)
-        if answer.status == "verified":
-            break
-    return answer
+    answer = ref if source in ref.answered else dataclasses.replace(ref, answered=(*ref.answered, source))
+    return _compared(answer, cited, _under_title(cited, [Candidate(work.title, work.authors) for work in works]),
+                     source)
 
 
 def _halves(title: str) -> list[str]:
@@ -768,31 +685,6 @@ def _halves(title: str) -> list[str]:
     if len(words) > MIN_TITLE_WORDS:
         return [" ".join(words[:MIN_TITLE_WORDS]), " ".join(words[-MIN_TITLE_WORDS:])]
     return []
-
-
-def _with_answer(ref: Reference, answer: Reference | None) -> Reference:
-    """Return a reference with the answer of the online run, whose core source is CrossRef.
-
-    A run that failed or passed over the reference says nothing about it. A later run passes over the reference
-    again, since its title is too short for the run. A record with other authors that an earlier source holds
-    stays unless a source confirms the reference."""
-    if answer is None or answer.status == "skipped":
-        asked = _asked(ref, "CrossRef")
-        return dataclasses.replace(asked, passed_over=answer is not None and asked.failed != ref.failed)
-    merged = dataclasses.replace(ref, answered=ref.answered + answer.answered,
-                                 failed=(*ref.failed, *(name for name in answer.failed if name not in ref.failed)))
-    if answer.status == "verified" or (answer.status == "mismatch"
-                                       and _citation(ref).same_authors(answer.record_authors)):
-        return dataclasses.replace(merged, status="verified")
-    if answer.status == "mismatch" and ref.status != "mismatch":
-        merged = dataclasses.replace(merged, status="mismatch", record_source=answer.record_source,
-                                     record_authors=answer.record_authors)
-    return _asked(merged, "CrossRef")
-
-
-def _bib_entry(key: int, ref: Reference) -> str:
-    authors = " and ".join(name.translate(BIB_ESCAPES) for name in ref.authors)
-    return f"@misc{{ref{key},\n  title = {{{ref.title.translate(BIB_ESCAPES)}}},\n  author = {{{authors}}},\n}}\n"
 
 
 def _findings(refs: list[Reference], settings: Settings) -> list[Finding]:
@@ -878,7 +770,7 @@ def _notes(refs: list[Reference]) -> list[Finding]:
     for ref in refs:
         if _outcome(ref) != "not looked up":
             continue
-        if ref.status == "skipped" or ref.passed_over:
+        if ref.status == "skipped":
             passed_over.append(ref)
         else:
             failed.setdefault(frozenset(ref.failed), []).append(ref)
@@ -943,12 +835,3 @@ def _dois(text: str) -> list[str]:
             doi = doi[:-1].rstrip(".;")
         found.append(doi)
     return found
-
-
-def _environment(home: Path, online: bool) -> dict[str, str]:
-    """Return a bare environment, which keeps the keys and the settings of the user away from a run. The online run
-    alone gets the address for CrossRef and the proxies."""
-    names = ("PATH", "SYSTEMROOT", "TEMP", "TMP", *(ONLINE_VARIABLES if online else ()))
-    env = {name: os.environ[name] for name in names if os.environ.get(name)}
-    env.update({"HOME": str(home), "LANG": "C.UTF-8"})
-    return env

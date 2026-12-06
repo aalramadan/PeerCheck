@@ -26,6 +26,9 @@ FIELD_OPENS, FIELD_CLOSES = "“\"'‘.,:;([`)]", "”\"'’.,:;?!)]"
 MIN_TITLE_LENGTH = 16
 # Two titles are nearly the same from this ratio of their letters and digits, out of 100.
 NEAR_TITLE = 95
+# A record of the cited authors names the cited work from this ratio, as with a word more or a short name before
+# its title, such as Framework or BenchGuard:.
+CLOSE_TITLE = 90
 # A line end takes a hyphen out of a word or puts one in.
 HYPHEN = re.compile(r"[-\u00ad\u2010\u2011]")
 # A word after a family name is no part of it when it marks a generation or holds up to three capital initials.
@@ -37,7 +40,7 @@ LONG_WORD, SHARED_WORDS = 4, 0.5
 
 class Citation:
     """A reference as the comparison reads it: the folded text of its entry, and the title and the family names of
-    the authors that Hallucinator read from the entry."""
+    the authors that the splitter read from the entry."""
 
     def __init__(self, text: str, title: str, authors: Iterable[str]):
         self.entry = folded(text)
@@ -57,7 +60,7 @@ class Citation:
         self._letters = "".join(self.entry[index] for index in self._places)
 
     def bears(self, title: str) -> bool:
-        """Tell whether the reference bears the title of a record: nearly the title that Hallucinator read, or a
+        """Tell whether the reference bears the title of a record: nearly the title that the splitter read, or a
         whole field of the entry, also when the entry leaves the subtitle of the record out."""
         main = title.split(":")[0]
         return ((len(letters(title)) >= MIN_TITLE_LENGTH and near(self.title, title))
@@ -65,11 +68,17 @@ class Citation:
                 or (main != title and self._place(main, field=True) is not None))
 
     def bears_reordered(self, title: str) -> bool:
-        """Tell whether the title of a record holds nearly the words of the title that Hallucinator read in another
+        """Tell whether the title of a record holds nearly the words of the title that the splitter read in another
         order, also where a line end took a hyphen out of a word."""
         cited, record = (HYPHEN.sub("", folded(text)) for text in (self.title, title))
         return (len(letters(title)) >= MIN_TITLE_LENGTH
                 and fuzz.token_sort_ratio(cited, record, processor=utils.default_process) >= NEAR_TITLE)
+
+    def resembles(self, title: str) -> bool:
+        """Tell whether a title is close to the title that the splitter read, as the title of a record of the cited
+        authors may be with a word more or less. Only a record that names the cited authors counts by this test."""
+        cited, record = letters(self.title), letters(title)
+        return bool(cited and record) and fuzz.ratio(cited, record) >= CLOSE_TITLE
 
     def holds_words(self, title: str) -> bool:
         """Tell whether the entry holds the words of a title in their order, as it holds the name of its venue."""
@@ -95,8 +104,8 @@ class Citation:
         return bool(ET_AL.search(self._author_part(title))) and self._named(names[:1], title) == 1
 
     def _named(self, names: list[str], title: str) -> int:
-        """Count the authors of a record that the reference names, among the authors that Hallucinator read or by
-        the family name in the entry before the title, unless Hallucinator read that word as a given name."""
+        """Count the authors of a record that the reference names, among the authors that the splitter read or by
+        the family name in the entry before the title, unless the splitter read that word as a given name."""
         part = _name_keys(WORD.findall(ET_AL.sub(" ", self._author_part(title)))) - self._given
         return sum(1 for name in names if _name_key(_family_name(name)) in part
                    or any(self._is_author(family, name) for family in self.families))
@@ -113,7 +122,7 @@ class Citation:
         return family in words and (not initials or any(word[0] in initials for word in words - {family}))
 
     def _author_part(self, title: str) -> str:
-        """Return the entry before the title of a record, or before the title that Hallucinator read."""
+        """Return the entry before the title of a record, or before the title that the splitter read."""
         place = self._place(title, field=True)
         if place is None:
             place = self._place(self.title, field=False)
