@@ -442,6 +442,12 @@ def _placed_links(text: str) -> list[tuple[str, int]]:
     return placed
 
 
+def allowed_hosts(options: dict) -> list[str]:
+    """Return the hosts of the option allowed_hosts of the check, each entry also a list split at commas."""
+    hosts = [item for entry in options.get("allowed_hosts") or [] for item in str(entry).split(",")]
+    return [name for name in map(host, hosts) if name]
+
+
 def host(link: str) -> str:
     """Return the host of a link in lower case, without scheme, user, port, or a final dot."""
     rest = SCHEME.sub("", link.strip(), count=1)
@@ -935,8 +941,7 @@ def _issues(reader: PaperReader, paper: Paper, profile: Profile, failures: list[
     """Run each part of the check, as BatchChecker.paperIssues does, and return the code, detail, and page of each
     issue. A part that fails is named in failures while the other parts run."""
     rules, options = profile.format, profile.options("anonymity")
-    hosts = [item for entry in options.get("allowed_hosts") or [] for item in str(entry).split(",")]
-    allowed = [name for name in map(host, hosts) if name]
+    allowed = allowed_hosts(options)
     parts: list[tuple[str, Callable[[], list[tuple[str, str, int | None]]]]] = []
     # A style that only the batch gives is no rule of the venue, and the font check reports it.
     if rules.style and "style" not in rules.from_batch:
@@ -997,7 +1002,7 @@ def _page_email(reader: PaperReader, authors: tuple[Person, ...],
 
     A placeholder, an address under an allowed host, and an address of a role, such as support@, are left out."""
     found = [match[0].strip() for match in PAGE_EMAIL.finditer(reader.text(1))]
-    personal = [address for address in found if not is_placeholder(address) and not _is_service(address, allowed)]
+    personal = [address for address in found if not is_placeholder(address) and not is_service_address(address, allowed)]
     owned = [address for address in personal if _belongs_to_author(address, authors)]
     return [(EMAIL, (owned or personal)[0], 1)] if personal else []
 
@@ -1009,7 +1014,7 @@ def _address_parts(address: str) -> tuple[list[str], str]:
     return [name for name in names if name], domain.strip().lower()
 
 
-def _is_service(address: str, allowed: list[str]) -> bool:
+def is_service_address(address: str, allowed: list[str]) -> bool:
     """Tell whether an address is under an allowed host or names only roles, such as support@ or noreply@."""
     names, domain = _address_parts(address)
     return _is_under(domain, allowed) or all(ROLE_ADDRESS.fullmatch(name) for name in names)
