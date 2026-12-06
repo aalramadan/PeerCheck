@@ -21,11 +21,12 @@ format:
   margin_tolerance: 18                              # default 18: the points that a margin may be narrower than margins
   page_numbers: ignore                              # default ignore: ignore, warning, or error for printed page numbers
   require_abstract: true                            # default true: an abstract on the first page
-  # margins: [52, 48, 72, 48]                       # default none: top, right, bottom, and left margins in points
-  # body_font_max: 10.5                             # default none: the largest font size of the body text in points
-  # body_font_min: 9.8                              # default none: the smallest font size of the body text in points
-  # leading_min: 11.0                               # default none: the smallest distance between lines in points
-  # reference_font_min: 8.0                         # default none: the smallest font size of the references in points
+  # margins: [52, 48, 72, 48]                       # default the margins of the style: top, right, bottom, and left margins in points
+  # body_font_max: 10.2                             # default none: the largest font size of the body text in points
+  # body_font_min: 9.5                              # default the size of the style: the smallest font size of the body text in points
+  # leading_min: 11.0                               # default the spacing of the style: the smallest distance between lines in points
+  # reference_font_min: 7.7                         # default the size of the style: the smallest font size of the references in points
+  # A rule that the template leaves to the style or to the PDFs gives a warning, and a rule that it sets an error.
   # required_headings: [introduction, conclusion]   # default none: headings that each paper must hold
   # exempt_sections: [data availability]           # default none: sections after the main text that the limit leaves out
   # exempt_pages_max: 1                             # default none: the most pages that the exempt sections may take
@@ -36,17 +37,16 @@ format:
 # id_column: Submission                             # default none: the column of the submissions file with the numbers
 
 # A check runs while its key stands under checks, and a # before the key and its settings turns the check off. This
-# holds for layout, sigsoft, hidden_text, references, accessibility, cocodet, editlens, duplicates, citations,
+# holds for layout, anonymity, hidden_text, references, accessibility, cocodet, editlens, duplicates, citations,
 # short_reviews, canary, and conflicts. Every other key under checks holds settings of these checks. A template
 # without the section checks runs the checks of this file.
 checks:
   layout:                                           # the format check, with fonts, margins, and the other layout notes
     # Runs with it: the PDF integrity check, unresolved references such as Section ??, unreadable text, and the
     # checks that the sections fonts, margins, line_numbers, images, accessibility, title, and density set.
-  sigsoft:                                          # the anonymity and template check
+  anonymity:                                        # the anonymity check; a venue whose reviews are not anonymous turns it off
     # Runs with it: author names and home folders hidden in the PDF, and a funding statement, an ORCID iD, and an
-    # email address on the first page. The section anonymity sets both.
-  anonymity:
+    # email address on the first page.
     flag_acknowledgments: true                      # default true: report an acknowledgments section and a funding statement on the first page
     # allowed_hosts: [anonymous.4open.science, zenodo.org, figshare.com, osf.io, doi.org]   # default none: hosts that links may name
   hidden_text:                                      # the hidden-text check

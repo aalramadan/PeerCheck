@@ -17,6 +17,7 @@ from peercheck.models import Paper
 from peercheck.papers import (
     accessibility,
     active_content,
+    anonymity,
     batch_format,
     density,
     embedded_identity,
@@ -29,7 +30,6 @@ from peercheck.papers import (
     pdf_integrity,
     references,
     saved_results,
-    sigsoft,
     title_match,
     unreadable_text,
     unresolved_references,
@@ -38,17 +38,18 @@ from peercheck.papers.paper_processes import Failed, PaperProcesses, processors
 from peercheck.profile import Profile
 from peercheck.progress import Progress
 
-PAPER_CHECKS = ("layout", "sigsoft", "hidden-text", "references")
+PAPER_CHECKS = ("layout", "anonymity", "hidden-text", "references")
 # The template key of each check. A check runs only while its key stands in the template.
-PROFILE_KEYS = {"layout": "layout", "sigsoft": "sigsoft", "hidden-text": "hidden_text", "references": "references"}
-SINGLE_CHECKS = {"hidden-text": hidden_text.check}
-# Checks of PeerCheck that run with a check of an external tool and share its switch, under their own code prefix.
+PROFILE_KEYS = {"layout": "layout", "anonymity": "anonymity", "hidden-text": "hidden_text",
+                "references": "references"}
+SINGLE_CHECKS = {"hidden-text": hidden_text.check, "anonymity": anonymity.check}
+# Checks that run with one of the checks above and share its switch, under their own code prefix.
 COMPANION_CHECKS = {
     "layout": (("pdf", pdf_integrity.check), ("fonts", fonts.check), ("margins", margins.check),
                ("unresolved", unresolved_references.check), ("text", unreadable_text.check),
                ("accessibility", accessibility.check), ("title", title_match.check),
                ("line-numbers", line_numbers.check), ("images", images.check)),
-    "sigsoft": (("identity", embedded_identity.check),),
+    "anonymity": (("identity", embedded_identity.check),),
     "hidden-text": (("active-content", active_content.check),),
 }
 # A PDF that cannot open makes every other check fail, and these failures repeat the cause.
@@ -143,7 +144,6 @@ def run_papers(pdf_folder: Path, profile: Profile, submissions: Path | None = No
         for paper_id in found.repeats:
             results[paper_id].findings.append(Finding(
                 "input.repeated-pdf", Severity.WARNING, "another PDF has this paper number and was not checked"))
-        # The pool checks each paper while this process runs the checks that take all papers in one run.
         progress = Progress("Checking papers", len(papers))
         checked, jobs = {}, {}
         for paper in papers:
@@ -155,10 +155,6 @@ def run_papers(pdf_folder: Path, profile: Profile, submissions: Path | None = No
             jobs[paper.paper_id] = pool.submit(_paper_checks, paper, profile, names, folder)
             jobs[paper.paper_id].add_done_callback(
                 lambda job, paper=paper: _keep(job, paper, kept, keys.get("paper", {}), progress))
-        if "sigsoft" in names:
-            for paper_id, found_issues in _batch_check("sigsoft", sigsoft.check_batch, papers, profile, folder, kept,
-                                                       keys.get("sigsoft", {})).items():
-                results[paper_id].findings.extend(found_issues)
         for paper_id, job in jobs.items():
             checked[paper_id] = _outcome(job)
         progress.close()
@@ -194,7 +190,7 @@ def _with_batch_format(profile: Profile, papers: list[Paper], names: tuple[str, 
                        pool: concurrent.futures.Executor) -> tuple[Profile, list[str]]:
     """Return the profile with the format rules that it leaves out read from the batch, and a note on them."""
     wanted = profile.undetected()
-    if not wanted or not papers or not {"layout", "sigsoft"} & set(names):
+    if not wanted or not papers or not {"layout", "anonymity"} & set(names):
         return profile, []
     formats = []
     for job in [pool.submit(batch_format.read, paper.pdf) for paper in batch_format.sample(papers)]:
@@ -203,19 +199,18 @@ def _with_batch_format(profile: Profile, papers: list[Paper], names: tuple[str, 
         except Failed:
             continue
     rules = batch_format.majority(formats, wanted)
-    return profile.with_format(**rules), [batch_format.describe(rules, wanted, len(formats))]
+    return (profile.with_format(**rules, from_batch=tuple(sorted(rules))),
+            [batch_format.describe(rules, wanted, len(formats))])
 
 
 def _keys(papers: list[Paper], profile: Profile, names: tuple[str, ...]) -> dict[str, dict[int, str]]:
     """Return the key of each paper for each kind of saved result, which changes with the PDF, with the settings
     that the result depends on, and with the version of the checks."""
     code, rules = saved_results.code_digest(), dataclasses.asdict(profile)
-    keys: dict[str, dict[int, str]] = {"paper": {}, "sigsoft": {}, "references": {}}
+    keys: dict[str, dict[int, str]] = {"paper": {}, "references": {}}
     for paper in papers:
         pdf = saved_results.file_digest(paper.pdf)
         keys["paper"][paper.paper_id] = saved_results.digest(code, pdf, paper.title, paper.authors, rules, names)
-        keys["sigsoft"][paper.paper_id] = saved_results.digest(
-            code, pdf, paper.authors, rules["format"], profile.options("anonymity"))
         keys["references"][paper.paper_id] = saved_results.digest(code, pdf, profile.options("references"))
     return keys
 
@@ -303,7 +298,7 @@ def _paper_checks(paper: Paper, profile: Profile, names: tuple[str, ...], folder
         failure = Finding("layout.error", Severity.WARNING, f"{type(exc).__name__}: {exc}")
         inspected = layout.LayoutResult(None, [failure])
     findings = []
-    for name in names:
+    for name in (check for check in PAPER_CHECKS if check in names):
         for prefix, companion in COMPANION_CHECKS.get(name, ()):
             findings.extend(_guarded(prefix, companion, paper, profile, folder))
         if name in SINGLE_CHECKS:

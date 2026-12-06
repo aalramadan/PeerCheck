@@ -78,6 +78,15 @@ def test_article_class_paper_breaks_the_ieee_template():
     assert finding.check == "fonts.template-font" and "main text in CMR12 (" in finding.message
 
 
+def test_style_that_comes_from_the_batch_gives_a_warning_that_says_so():
+    venue = load("icse-2027")
+    venue = venue.with_format(style="IEEE", from_batch=("style",))
+    found = fonts.check(Paper(1, PAPERS / "acm-small-review.pdf"), venue, PAPERS)
+    (finding,) = [f for f in found if f.check == "fonts.template-font"]
+    assert finding.severity == Severity.WARNING
+    assert finding.message.endswith(", as most papers of the batch have it")
+
+
 def test_acmart_paper_breaks_the_ieee_template():
     (finding,) = run(PAPERS / "acm-small-review.pdf")
     assert finding.check == "fonts.template-font" and "main text in LinLibertineT (" in finding.message

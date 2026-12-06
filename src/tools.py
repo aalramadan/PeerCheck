@@ -1,24 +1,17 @@
-"""Locations of the programs and the tools in external/ that the checks run."""
+"""Locations of the data in external/ and of the cache that the checks read, and the switch for a run without
+downloads."""
 
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
-
-INSTALL_HINTS = {
-    "perl": "install Perl (Debian/Ubuntu: apt install perl; macOS: it ships with the system)",
-    "pdftohtml": "install poppler (Debian/Ubuntu: apt install poppler-utils; macOS: brew install poppler)",
-    "java": "install Java 11 or newer (Debian/Ubuntu: apt install default-jre; macOS: brew install openjdk)",
-}
-
 
 # The variable that keeps PeerCheck from every download of its own, such as on a machine without a network.
 OFFLINE = "PEERCHECK_OFFLINE"
 
 
 class ToolError(RuntimeError):
-    """A program or a file of external/ that a check needs is missing."""
+    """A file or a download that a check needs is missing."""
 
 
 _PACKAGE = Path(__file__).resolve().parent
@@ -32,27 +25,9 @@ def external(relative: str) -> Path:
     return EXTERNAL / relative
 
 
-def banal() -> Path:
-    """Return the path of the banal script of HotCRP."""
-    return external("hotcrp/banal")
-
-
-def submission_checker() -> Path:
-    """Return the path of the jar of the revised SIGSOFT submission checker."""
-    return external("submission-checker/submission-checker.jar")
-
-
 def census_surnames() -> Path:
     """Return the path of the surnames of the 2010 US Census, from which the canary check draws its citations."""
     return external("census-surnames/census_surnames.txt")
-
-
-def program(name: str) -> str:
-    """Return the full path of a program on the PATH, or raise with an install hint."""
-    found = shutil.which(name)
-    if not found:
-        raise ToolError(f"{name} not found: {INSTALL_HINTS.get(name, 'install it and add it to the PATH')}")
-    return found
 
 
 def offline() -> bool:

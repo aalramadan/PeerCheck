@@ -74,12 +74,12 @@ def test_ten_point_body_font_reads_as_banal_reads_it_and_the_layout_gives_its_tr
 
 
 def test_unreadable_pdf_raises_the_error_of_banal():
-    with pytest.raises(layout.BanalError):
+    with pytest.raises(page_measures.UnreadablePdf):
         page_measures.report(FIXTURES / "papers" / "corrupt.pdf")
 
 
 def test_pdf_with_a_user_password_raises_the_error_of_banal():
-    with pytest.raises(layout.BanalError, match="password"):
+    with pytest.raises(page_measures.UnreadablePdf, match="password"):
         page_measures.report(FIXTURES / "integrity" / "user-password.pdf")
 
 

@@ -2,16 +2,15 @@
 made-up names and on small PDFs that the tests write."""
 
 import dataclasses
-import shutil
+import json
 from pathlib import Path
 
 import pymupdf
 import pytest
 
-from peercheck import tools
 from peercheck.findings import Severity
 from peercheck.models import Paper, Person
-from peercheck.papers import anonymity, sigsoft
+from peercheck.papers import anonymity
 from peercheck.papers.anonymity import FoldedText
 from peercheck.profile import load
 
@@ -24,9 +23,10 @@ ERROR, WARNING, INFO = Severity.ERROR, Severity.WARNING, Severity.INFO
 LENA = Person("Lena", "Brandt", "lena.brandt@nowhere.edu", "University of Nowhere")
 JORG = Person("Jörg", "Kessler", "joerg.kessler@tu-nowhere.de", "Technical University of Nowhere")
 ALLOWED = ["anonymous.4open.science", "zenodo.org", "figshare.com", "osf.io", "doi.org"]
-PAGE_CODES = {"sigsoft.oversize", "sigsoft.reference-page-after-limit", "sigsoft.non-references-after-limit"}
-needs_jar = pytest.mark.skipif(not shutil.which("java") or not tools.submission_checker().is_file(),
-                               reason="needs Java and the bundled jar")
+# The codes of the jar that count pages, which the layout check owns and the port leaves out.
+PAGE_CODES = {"anonymity.oversize", "anonymity.reference-page-after-limit", "anonymity.non-references-after-limit"}
+# The findings of the jar of the SIGSOFT submission checker on the fixture PDFs, without its page counts.
+JAR_FINDINGS = json.loads((IDENTITY / "jar-findings.json").read_text(encoding="utf-8"))
 
 
 def profile_with(style: str | None = "IEEE", main_pages: int | None = 10, **anonymity_options):
@@ -93,7 +93,7 @@ def run(pdf: Path, *authors: Person, profile=None) -> list:
 
 def issues(found: list, code: str) -> list[tuple[str, int | None]]:
     """Return the evidence and the page of the findings of one code."""
-    return [(f.evidence, f.page) for f in found if f.check == f"sigsoft.{code}"]
+    return [(f.evidence, f.page) for f in found if f.check == f"anonymity.{code}"]
 
 
 def scanned(text: str, *authors: Person) -> list[str]:
@@ -321,7 +321,7 @@ def test_running_text_is_no_acknowledgments_heading(tmp_path, text):
 def test_acknowledgments_heading_is_no_finding_where_the_template_allows_it(tmp_path):
     pdf = write_pdf(tmp_path / "paper.pdf", ["A Study", "Conclusion"], ["ACKNOWLEDGMENT", "We thank the funder."])
     assert issues(run(pdf, profile=profile_with(flag_acknowledgments=False)), "acknowledgments-present") == []
-    assert [(f.severity, f.message) for f in run(pdf) if f.check == "sigsoft.acknowledgments-present"] == [
+    assert [(f.severity, f.message) for f in run(pdf) if f.check == "anonymity.acknowledgments-present"] == [
         (WARNING, "acknowledgments section")]
 
 
@@ -329,7 +329,7 @@ def test_acknowledgments_heading_is_no_finding_where_the_template_allows_it(tmp_
                                    "sloppy.sloppy @ with.spaces"])
 def test_email_on_the_first_page_is_an_error(tmp_path, email):
     found = run(write_pdf(tmp_path / "paper.pdf", ["TEXT-BEFORE", email, "TEXT-AFTER"]))
-    assert [(f.severity, f.evidence, f.page) for f in found if f.check == "sigsoft.author-revealing-email"] == [
+    assert [(f.severity, f.evidence, f.page) for f in found if f.check == "anonymity.author-revealing-email"] == [
         (ERROR, email, 1)]
 
 
@@ -347,7 +347,7 @@ def test_metadata_authors_are_warnings_with_their_place_except_placeholders(tmp_
     pdf = write_pdf(tmp_path / "paper.pdf", ["Title"], ["Results"], info={"author": "Lena Brandt"},
                     xmp=xmp_packet("Karl Svensson", "anonymous@example.org"),
                     figure=(2, {"Author": "Jennifer Berg"}, "figures/plot.pdf"))
-    assert [(f.severity, f.evidence, f.page) for f in run(pdf) if f.check == "sigsoft.possibly-author-revealing-meta-data"] == [
+    assert [(f.severity, f.evidence, f.page) for f in run(pdf) if f.check == "anonymity.possibly-author-revealing-meta-data"] == [
         (WARNING, "Lena Brandt", None), (WARNING, "Karl Svensson (XMP dc:creator)", None),
         (WARNING, "Jennifer Berg (figure metadata (PTEX.InfoDict Author))", 2)]
     anonymous = write_pdf(tmp_path / "anonymous.pdf", ["Title"], info={"author": "Anonymous Author(s)"})
@@ -372,8 +372,8 @@ def test_author_names_in_the_reference_list_are_notes_of_their_own(tmp_path):
     pdf = write_pdf(tmp_path / "paper.pdf", ["A Study", "Anonymous Author(s)", "Lena Brandt wrote this."],
                     ["REFERENCES", "[1] L. Brandt, Mining effort data, 2020."])
     found = [(f.check, f.severity, f.evidence, f.page) for f in run(pdf, LENA)]
-    assert ("sigsoft.possibly-identity-revealing-data", ERROR, "Lena Brandt", 1) in found
-    assert ("sigsoft.identity-data-in-references", INFO, "L. Brandt", 2) in found
+    assert ("anonymity.possibly-identity-revealing-data", ERROR, "Lena Brandt", 1) in found
+    assert ("anonymity.identity-data-in-references", INFO, "L. Brandt", 2) in found
 
 
 def test_document_information_and_xmp_are_scanned_for_authors(tmp_path):
@@ -445,7 +445,7 @@ def test_links_to_one_repository_form_one_finding_on_their_first_page(tmp_path):
 
 def test_repository_of_a_cited_tool_is_a_note_and_one_named_for_an_author_a_warning():
     found = [(f.severity, f.evidence) for f in run(IDENTITY / "cited-repositories.pdf", LENA)
-             if f.check == "sigsoft.identity-link"]
+             if f.check == "anonymity.identity-link"]
     assert found == [
         (WARNING, "https://github.com/quillbuild/quill/issues/412 and 1 more (code host account)"),
         (INFO, "https://github.com/tessera-tools/tessera (code host account)"),
@@ -455,14 +455,14 @@ def test_repository_of_a_cited_tool_is_a_note_and_one_named_for_an_author_a_warn
 
 
 def test_repository_links_stay_warnings_where_the_authors_are_unknown():
-    found = {f.severity for f in run(IDENTITY / "cited-repositories.pdf") if f.check == "sigsoft.identity-link"}
+    found = {f.severity for f in run(IDENTITY / "cited-repositories.pdf") if f.check == "anonymity.identity-link"}
     assert found == {WARNING}
 
 
 def test_acm_review_copy_passes_the_acm_template_and_fails_the_ieee_one():
     acm = PAPERS / "acm-small-review.pdf"
     assert issues(run(acm, profile=profile_with("ACM")), "wrong-template") == []
-    assert [(f.severity, f.evidence) for f in run(acm) if f.check == "sigsoft.wrong-template"] == [
+    assert [(f.severity, f.evidence) for f in run(acm) if f.check == "anonymity.wrong-template"] == [
         (ERROR, "must-be-IEEE")]
 
 
@@ -484,7 +484,7 @@ def test_line_numbers_count_while_they_run_on(lines, count):
 
 def test_very_short_paper_is_a_note_only_under_a_page_limit(tmp_path):
     pdf = write_pdf(tmp_path / "paper.pdf", ["A Study"], ["Results"])
-    assert [(f.severity, f.evidence) for f in run(pdf) if f.check == "sigsoft.paper-very-short"] == [(INFO, "2")]
+    assert [(f.severity, f.evidence) for f in run(pdf) if f.check == "anonymity.paper-very-short"] == [(INFO, "2")]
     assert issues(run(pdf, profile=profile_with(main_pages=None)), "paper-very-short") == []
 
 
@@ -495,7 +495,7 @@ def test_page_counts_are_left_to_the_layout_check():
 
 def test_broken_pdf_gives_one_warning_that_names_no_file():
     found = run(PAPERS / "corrupt.pdf", LENA)
-    assert [(f.check, f.severity) for f in found] == [("sigsoft.error", WARNING)]
+    assert [(f.check, f.severity) for f in found] == [("anonymity.error", WARNING)]
     assert "corrupt" not in found[0].message and str(PAPERS) not in found[0].message
 
 
@@ -575,13 +575,17 @@ def test_font_whose_unicode_map_has_no_space_takes_the_average_width_as_space():
     assert two_words_with_widths(b"1 beginbfrange <21> <5A> <0021> endbfrange") == "LENABRANDT\n"
 
 
-@needs_jar
 @pytest.mark.parametrize("pdf", sorted(IDENTITY.glob("*.pdf")) + sorted(SAMPLES.glob("*.pdf"))
                          + [PAPERS / "acm-small-review.pdf", PAPERS / "ieee-refs-start-p10.pdf"],
                          ids=lambda pdf: pdf.name)
-def test_port_gives_the_findings_of_the_jar(tmp_path, pdf):
-    paper = Paper(1, pdf, "", (LENA, JORG))
-    jar = sigsoft.check_batch([paper], PROFILE, tmp_path)[1]
-    port = anonymity.check(paper, PROFILE)
-    assert ({(f.check, f.evidence) for f in port if f.check != "sigsoft.error"}
-            == {(f.check, f.evidence) for f in jar if f.check not in PAGE_CODES and f.check != "sigsoft.error"})
+def test_port_gives_the_findings_of_the_jar(pdf):
+    port = anonymity.check(Paper(1, pdf, "", (LENA, JORG)), PROFILE)
+    assert sorted([f.check, f.evidence] for f in port if f.check != "anonymity.error") == JAR_FINDINGS[pdf.name]
+
+
+def test_style_that_comes_from_the_batch_leaves_the_template_to_the_font_check():
+    ieee = profile_with(style="IEEE")
+    from_batch = dataclasses.replace(ieee, format=dataclasses.replace(ieee.format, from_batch=("style",)))
+    pdf = PAPERS / "acm-small-review.pdf"
+    assert issues(run(pdf, profile=ieee), "wrong-template") != []
+    assert issues(run(pdf, profile=from_batch), "wrong-template") == []

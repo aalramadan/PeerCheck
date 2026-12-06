@@ -6,7 +6,7 @@ source: https://conf.researchr.org/track/fse-2027/fse-2027-papers
 format:
   # \documentclass[acmsmall,screen,review,anonymous]{acmart}, single column.
   style: ACM
-  # acmsmall pages are 6.75 in x 10 in, given as banal reports them (height, width) in points.
+  # acmsmall pages are 6.75 in x 10 in, given as the format check reports them (height, width) in points.
   paper_size: [720, 486]
   paper_size_tolerance: 5
   columns: 1
@@ -17,17 +17,17 @@ format:
   exempt_sections: [data availability]
   # PeerCheck warns when the exempt section runs longer than a page, which may hold text moved out of the limit.
   exempt_pages_max: 1
-  # Margins of an acmart v2.20 acmsmall paper with the review and anonymous options, as banal measures them (top,
-  # right, bottom, left). The tolerance covers the top margin of 60 pt that banal gives without the review option.
+  # Margins of an acmart v2.20 acmsmall paper with the review and anonymous options, as the format check measures
+  # them (top, right, bottom, left). The tolerance covers the top margin of 60 pt that it gives without the review
+  # option.
   margins: [84, 42, 36, 44]
   margin_tolerance: 24
-  # acmsmall sets the body in 10 pt and the references in 8 pt, which banal reports as 10.3 and 8.3 pt.
-  body_font_max: 10.5
-  # banal reports lines 12 pt apart for acmsmall, 9.3 pt type for the 9pt option, and lines 10.2 pt apart for
-  # \linespread{0.82}.
-  body_font_min: 9.8
+  # acmsmall sets the body in 10 pt on lines 12 pt apart and the references in 8 pt.
+  body_font_max: 10.2
+  # The 9pt option gives 9 pt type, and \linespread{0.82} gives lines 10.2 pt apart.
+  body_font_min: 9.5
   leading_min: 11.0
-  reference_font_min: 8.0
+  reference_font_min: 7.7
   # The review option of acmart prints page and line numbers.
   page_numbers: ignore
   required_headings: [introduction, conclusion]
@@ -41,10 +41,9 @@ checks:
     # review option of acmart prints line numbers.
     missing: info
   density:
-    # banal counts 4,234 characters per text page on the full pages of an acmsmall paper with the review and anonymous
-    # options and continuous text (tests/fixtures/density/template-acmsmall.pdf).
+    # The format check counts 4,234 characters per text page on the full pages of an acmsmall paper with the review
+    # and anonymous options and continuous text (tests/fixtures/density/template-acmsmall.pdf).
     template_characters: 4234
-  sigsoft:
   anonymity:
     allowed_hosts: [anonymous.4open.science, zenodo.org, figshare.com, osf.io, doi.org]
     # The call encourages authors to omit acknowledgments.

@@ -115,3 +115,24 @@ The labels A5 to A27 and E9 to E16 below number the defects of a code audit and 
 - `PdfDocument.close` no longer throws a `NullPointerException` after a failed load.
 - `PdfChecker.stripNonNumberedHeader` no longer throws when page 3 has no line break.
 - The test resources of upstream stay unchanged.
+
+## Python port
+
+PeerCheck no longer runs the jar. `src/papers/anonymity.py` is a port of the revised checker in this folder to
+Python on PyMuPDF. Therefore, the anonymity check needs no Java. The Java source stays here as the original of the
+port, and the jar is no longer part of the repository.
+
+- The port gives the findings of the revised checker under the codes `anonymity.*`. It leaves the page counts
+  (`oversize`, `reference-page-after-limit`, and `non-references-after-limit`) to the format check of PeerCheck.
+- The port builds the text of each page as PDFBox builds it, with the word spaces and the ligatures of PDFBox,
+  since the patterns of the checker depend on that text.
+- A link to an account of a code host that only the reference list cites is a note. The jar gave a warning for
+  each such link. A link that names an author stays a warning.
+- A style that PeerCheck reads from the batch of PDFs gives no `wrong-template` finding, since the font check of
+  PeerCheck reports a paper in another template.
+- `tests/test_anonymity.py` holds the JUnit cases of the checker and compares the port with the findings of the
+  jar on 19 made-up papers, which `tests/fixtures/identity/jar-findings.json` holds.
+
+On 900 public arXiv papers, the port and the jar give the same findings on 892 (99.1%) under the IEEE style and
+under the ACM style. On two of the eight other papers, the jar reads a footnote mark as the letter B and misses
+author names. On the six others, PDFBox and MuPDF read a space differently, such as a no-break space.

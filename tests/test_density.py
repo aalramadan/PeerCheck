@@ -5,7 +5,6 @@ PyMuPDF writes, and the comparison of each paper with the other papers of a batc
 from __future__ import annotations
 
 import dataclasses
-import shutil
 from pathlib import Path
 
 import pymupdf
@@ -19,8 +18,6 @@ from peercheck.profile import ProfileError, load
 
 FIXTURES = Path(__file__).parent / "fixtures" / "density"
 PAPERS = Path(__file__).parent / "fixtures" / "papers"
-needs_banal = pytest.mark.skipif(not (shutil.which("perl") and shutil.which("pdftohtml")),
-                                 reason="banal needs perl and pdftohtml")
 # Thirty clean papers spread evenly over about the 5th to the 95th percentile of the characters per text page and of
 # the small type of the IEEE papers in the calibration on arXiv papers.
 CHARACTERS = [4750 + 55 * n for n in range(30)]
@@ -256,7 +253,6 @@ def test_unreadable_or_locked_pdf_gives_no_small_type(tmp_path):
         assert (measured.characters, measured.small, measured.total, measured.small_type_page) == (6150, 0, 0, None)
 
 
-@needs_banal
 def test_clean_fixture_passes_and_squeezed_fixtures_get_warnings_in_a_batch_of_clean_papers():
     venue = load("icse-2027")
     measured = {}
@@ -267,7 +263,6 @@ def test_clean_fixture_passes_and_squeezed_fixtures_get_warnings_in_a_batch_of_c
     assert flagged(findings) == {102: ["density.characters"], 103: ["density.characters", "density.small-type"]}
 
 
-@needs_banal
 @pytest.mark.parametrize(("venue", "name"), [("icse-2027", "template-ieee"), ("fse-2027", "template-acmsmall")])
 def test_template_measure_of_the_shipped_profile_comes_from_its_template_paper(venue, name):
     venue_profile = load(venue)

@@ -10,7 +10,7 @@ import yaml
 
 from peercheck import inputs, profile, tools
 from peercheck.findings import Finding, Severity
-from peercheck.papers import layout, pipeline, sigsoft
+from peercheck.papers import layout, pipeline
 
 FIXTURES = Path(__file__).parent / "fixtures"
 HIDDEN = FIXTURES / "hidden"
@@ -57,13 +57,12 @@ def test_requested_check_runs_although_the_template_leaves_out_its_key(tmp_path)
     assert ("hidden-text.white-text", Severity.ERROR) in {(f.check, f.severity) for f in run.results[0].findings}
 
 
-def _run(tmp_path, monkeypatch, fixture, checks, banal_findings=()):
-    """Run the pipeline on one fixture PDF with banal and the SIGSOFT jar replaced by fixed answers."""
+def _run(tmp_path, monkeypatch, fixture, checks, layout_findings=()):
+    """Run the pipeline on one fixture PDF with the measure of its layout replaced by fixed findings."""
     pdfs = tmp_path / "pdfs"
     pdfs.mkdir(parents=True)
     shutil.copyfile(FIXTURES / fixture, pdfs / "icse2027-paper1.pdf")
-    monkeypatch.setattr(layout, "inspect", lambda paper, venue: layout.LayoutResult(None, list(banal_findings)))
-    monkeypatch.setattr(sigsoft, "check_batch", lambda papers, venue, folder: {})
+    monkeypatch.setattr(layout, "inspect", lambda paper, venue: layout.LayoutResult(None, list(layout_findings)))
     run = pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=checks)
     return {f.check for f in run.results[0].findings}
 
@@ -75,16 +74,16 @@ def test_format_check_runs_the_font_margin_integrity_and_unresolved_checks_of_pe
 
 
 def test_anonymity_check_runs_the_identity_check_of_peercheck(tmp_path, monkeypatch):
-    assert "identity.home-folder" in _run(tmp_path, monkeypatch, "identity/figure-author-home.pdf", ["sigsoft"])
+    assert "identity.home-folder" in _run(tmp_path, monkeypatch, "identity/figure-author-home.pdf", ["anonymity"])
     assert "identity.home-folder" not in _run(tmp_path / "b", monkeypatch, "identity/figure-author-home.pdf",
                                               ["layout"])
 
 
 def test_pdf_that_needs_a_password_keeps_only_that_finding_of_its_errors(tmp_path, monkeypatch):
-    banal = [Finding("layout.error", Severity.WARNING, "banal could not read the PDF")]
+    unread = [Finding("layout.error", Severity.WARNING, "The format check could not read the PDF")]
     failed = {1: [Finding("references.error", Severity.WARNING, "The reference check did not run")]}
     monkeypatch.setattr(pipeline.references, "check_batch", lambda papers, venue, folder: failed)
-    codes = _run(tmp_path, monkeypatch, "integrity/user-password.pdf", ["layout", "hidden-text", "references"], banal)
+    codes = _run(tmp_path, monkeypatch, "integrity/user-password.pdf", ["layout", "hidden-text", "references"], unread)
     assert "pdf.password" in codes
     assert not {code for code in codes if code.endswith(".error")}
 
@@ -110,13 +109,13 @@ def test_findings_of_a_paper_stand_in_the_order_format_input_anonymity_other_che
     shutil.copyfile(HIDDEN / "h01-white.pdf", pdfs / "notes.pdf")
     note = lambda code: [Finding(code, Severity.INFO, "made-up")]
     monkeypatch.setattr(layout, "inspect", lambda paper, venue: layout.LayoutResult(None, note("layout.made-up")))
-    monkeypatch.setattr(sigsoft, "check_batch", lambda papers, venue, folder: {1: note("sigsoft.made-up")})
+    monkeypatch.setitem(pipeline.SINGLE_CHECKS, "anonymity", lambda paper, venue, folder: note("anonymity.made-up"))
     monkeypatch.setattr(pipeline.references, "check_batch", lambda papers, venue, folder: {1: note("references.x")})
     monkeypatch.setattr(pipeline, "COMPANION_CHECKS", {})
-    checks = ["references", "hidden-text", "sigsoft", "layout"]
+    checks = ["references", "hidden-text", "anonymity", "layout"]
     run = pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=checks)
     codes = [f.check for f in run.results[0].findings]
-    assert codes[:3] == ["layout.made-up", "input.numbered", "sigsoft.made-up"]
+    assert codes[:3] == ["layout.made-up", "input.numbered", "anonymity.made-up"]
     assert codes[3].startswith("hidden-text.") and codes[-1] == "references.x"
 
 
@@ -201,15 +200,15 @@ def test_paper_that_ends_its_process_goes_without_its_checks_while_the_other_pap
 
 def test_check_of_all_papers_that_fails_is_reported_for_each_paper_and_in_a_note_of_the_run(tmp_path, monkeypatch):
     def failing(papers, venue, folder):
-        raise tools.ToolError("java not found")
+        raise tools.ToolError("the database of DBLP is missing")
 
     pdfs = _hidden_text_papers(tmp_path, "h01-white.pdf", "h01-white.pdf")
-    monkeypatch.setattr(sigsoft, "check_batch", failing)
-    run = pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["sigsoft", "hidden-text"])
-    assert all(("sigsoft.error", "java not found") in _codes(result) for result in run.results)
+    monkeypatch.setattr(pipeline.references, "check_batch", failing)
+    run = pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references", "hidden-text"])
+    assert all(("references.error", "the database of DBLP is missing") in _codes(result) for result in run.results)
     assert all("hidden-text.white-text" in {f.check for f in result.findings} for result in run.results)
-    assert run.failed == ["sigsoft"]
-    assert run.notes == ["The check sigsoft did not run on any paper: java not found"]
+    assert run.failed == ["references"]
+    assert run.notes == ["The check references did not run on any paper: the database of DBLP is missing"]
 
 
 def test_papers_go_to_their_checks_before_the_checks_that_take_all_papers_in_one_run(tmp_path, monkeypatch):
@@ -221,12 +220,11 @@ def test_papers_go_to_their_checks_before_the_checks_that_take_all_papers_in_one
             return super().submit(fn, *args, **kwargs)
 
     monkeypatch.setattr(pipeline, "_pool", lambda papers: Recorded())
-    monkeypatch.setattr(sigsoft, "check_batch", lambda papers, venue, folder: events.append("anonymity") or {})
     monkeypatch.setattr(pipeline.references, "check_batch",
                         lambda papers, venue, folder: events.append("lookups") or {})
     pipeline.run_papers(_hidden_text_papers(tmp_path, "h01-white.pdf", "h01-white.pdf"), profile.load("icse-2027"),
-                        checks=["references", "sigsoft"])
-    assert events == ["paper", "paper", "anonymity", "lookups"]
+                        checks=["references", "anonymity"])
+    assert events == ["paper", "paper", "lookups"]
 
 
 def test_several_papers_run_in_at_most_eight_processes_and_a_single_paper_in_this_process(monkeypatch):

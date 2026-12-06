@@ -1,7 +1,7 @@
 """Anonymity check of a submission PDF on PyMuPDF, a Python port of the ACM SIGSOFT Submission Checker.
 
 It follows the PeerCheck revision in external/submission-checker of the checker by Arie van Deursen and Tao Xie
-(Apache License 2.0, changes in its PORT.md) and gives the findings that sigsoft.findings gives for its records.
+(Apache License 2.0, changes in its PORT.md) and gives the findings of that checker without its page counts.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import unicodedata
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from xml.etree import ElementTree
 
 import pymupdf
@@ -21,7 +22,7 @@ from peercheck.findings import Finding, Severity
 from peercheck.models import Paper, Person
 from peercheck.profile import Profile
 
-CHECK = "sigsoft"
+CHECK = "anonymity"
 WRONG_TEMPLATE, VERY_SHORT, EMAIL = "wrong-template", "paper-very-short", "author-revealing-email"
 META_AUTHOR, PREVIOUS_WORK = "possibly-author-revealing-meta-data", "previous-work-mentioned"
 IDENTITY_DATA, IDENTITY_IN_REFERENCES = "possibly-identity-revealing-data", "identity-data-in-references"
@@ -879,9 +880,9 @@ def _collect_text(element: ElementTree.Element, values: list[str]) -> None:
             values.append(child.tail.strip())
 
 
-def check(paper: Paper, profile: Profile) -> list[Finding]:
+def check(paper: Paper, profile: Profile, _workdir: Path | None = None) -> list[Finding]:
     """Return the anonymity findings of one paper: its template, author names, emails, and affiliations, metadata,
-    links, self-citations, and acknowledgments."""
+    links, self-citations, and acknowledgments. The check writes no file, so the folder of the run goes unused."""
     try:
         document = pymupdf.open(paper.pdf, filetype="pdf")
     except Exception as exc:  # noqa: BLE001 - one PDF that MuPDF cannot read must not stop the run over all papers
@@ -906,7 +907,8 @@ def _issues(reader: PaperReader, paper: Paper, profile: Profile, failures: list[
     hosts = [item for entry in options.get("allowed_hosts") or [] for item in str(entry).split(",")]
     allowed = [name for name in map(host, hosts) if name]
     parts: list[tuple[str, Callable[[], list[tuple[str, str, int | None]]]]] = []
-    if rules.style:
+    # A style that only the batch gives is no rule of the venue, and the font check reports it.
+    if rules.style and "style" not in rules.from_batch:
         parts.append(("template", lambda: _template(reader, rules.style)))
     if rules.main_pages is not None:
         parts.append(("page count", lambda: _very_short(reader, rules.main_pages)))

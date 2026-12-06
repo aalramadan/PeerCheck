@@ -200,15 +200,14 @@ def test_gui_refuses_an_address_in_the_environment_whose_page_a_browser_cannot_o
 
 def test_installed_package_finds_the_external_files_that_its_wheel_holds(tmp_path):
     package = tmp_path / "site-packages" / "peercheck"
-    for relative in ("hotcrp/banal", "submission-checker/submission-checker.jar", "census-surnames/census_surnames.txt"):
-        (package / "external" / relative).parent.mkdir(parents=True, exist_ok=True)
-        (package / "external" / relative).touch()
+    surnames = package / "external" / "census-surnames" / "census_surnames.txt"
+    surnames.parent.mkdir(parents=True)
+    surnames.touch()
     shutil.copy(tools.__file__, package / "tools.py")
     spec = importlib.util.spec_from_file_location("installed_tools", package / "tools.py")
     installed = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installed)
-    assert installed.banal() == package.resolve() / "external" / "hotcrp" / "banal"
-    assert all(path.is_file() for path in (installed.banal(), installed.submission_checker(), installed.census_surnames()))
+    assert installed.census_surnames() == surnames.resolve() and installed.census_surnames().is_file()
 
 
 def test_interrupt_ends_a_command_with_one_line_and_the_exit_status_of_the_signal(monkeypatch, capsys):

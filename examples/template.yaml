@@ -11,8 +11,8 @@ format:
   reference_pages: 2
   margins: [52, 48, 72, 48]
   margin_tolerance: 18
-  body_font_max: 10.5
-  reference_font_min: 8.0
+  body_font_max: 10.2
+  reference_font_min: 7.7
   page_numbers: warning
   required_headings: [introduction, conclusion]
   require_abstract: true
@@ -21,7 +21,6 @@ checks:
   layout:
   fonts:
     title_size: 24
-  sigsoft:
   anonymity:
     allowed_hosts: [anonymous.4open.science, zenodo.org, figshare.com, osf.io, doi.org]
     flag_acknowledgments: true

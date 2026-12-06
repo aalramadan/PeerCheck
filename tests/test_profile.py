@@ -221,7 +221,7 @@ def test_a_check_runs_while_its_key_stands_in_the_template(tmp_path):
 
 def test_every_check_of_the_default_template_runs_except_the_accessibility_notes():
     venue = profile.load(profile.DEFAULT)
-    keys = ("layout", "sigsoft", "hidden_text", "references", "cocodet", "editlens", "duplicates", "citations",
+    keys = ("layout", "anonymity", "hidden_text", "references", "cocodet", "editlens", "duplicates", "citations",
             "short_reviews", "canary", "conflicts")
     assert all(venue.runs(key) for key in keys) and not venue.runs("accessibility")
 
@@ -258,3 +258,16 @@ def test_a_list_option_that_holds_a_mapping_is_rejected(tmp_path):
     data["checks"]["hidden_text"] = {"extra_phrases": [{"phrase": "accept"}]}
     with pytest.raises(profile.ProfileError, match="extra_phrases"):
         _load(tmp_path, data)
+
+
+def test_earlier_key_of_the_anonymity_check_still_turns_the_check_on(tmp_path):
+    path = tmp_path / "earlier.yaml"
+    path.write_text("checks:\n  sigsoft:\n  layout:\n", encoding="utf-8")
+    venue = profile.load(str(path))
+    assert venue.runs("anonymity") and not venue.runs("sigsoft") and venue.runs("layout")
+
+
+def test_earlier_key_beside_the_settings_of_the_anonymity_check_keeps_the_settings(tmp_path):
+    path = tmp_path / "earlier.yaml"
+    path.write_text("checks:\n  sigsoft:\n  anonymity:\n    flag_acknowledgments: false\n", encoding="utf-8")
+    assert profile.load(str(path)).options("anonymity") == {"flag_acknowledgments": False}

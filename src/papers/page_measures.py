@@ -16,7 +16,11 @@ from pathlib import Path
 import pymupdf
 from pymupdf import mupdf
 
-from peercheck.papers.layout import READ_ERRORS, BanalError
+READ_ERRORS = (RuntimeError, ValueError, OSError, mupdf.FzErrorBase)
+
+
+class UnreadablePdf(RuntimeError):
+    """MuPDF could not read the pages of a PDF."""
 
 # banal runs pdftohtml at zoom 3 and counts in decipoints, 10 per point.
 ZOOM = 3
@@ -150,16 +154,16 @@ class _Page:
 
 
 def report(pdf: Path) -> dict:
-    """Return the layout report that banal -json -pagenum gives for a PDF, or raise BanalError."""
+    """Return the layout report that banal -json -pagenum gives for a PDF, or raise UnreadablePdf."""
     try:
         document = pymupdf.open(pdf)
     except READ_ERRORS as exc:
-        raise BanalError("MuPDF cannot open the PDF.") from exc
+        raise UnreadablePdf("MuPDF cannot open the PDF.") from exc
     with document:
         if document.needs_pass:
-            raise BanalError("The PDF needs a password.")
+            raise UnreadablePdf("The PDF needs a password.")
         if not document.page_count:
-            raise BanalError("MuPDF read no pages of the PDF.")
+            raise UnreadablePdf("MuPDF read no pages of the PDF.")
         analysis = _Analysis()
         for page in document:
             width, height, runs = page_runs(page)

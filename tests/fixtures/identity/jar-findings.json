@@ -1,0 +1,171 @@
+{
+ "acm-small-review.pdf": [
+  [
+   "anonymity.wrong-template",
+   "must-be-IEEE"
+  ]
+ ],
+ "anonymous-artifact.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ],
+ "cited-repositories.pdf": [
+  [
+   "anonymity.identity-link",
+   "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUv (cloud drive share)"
+  ],
+  [
+   "anonymity.identity-link",
+   "https://github.com/brandt-lab/order-flakes (code host account)"
+  ],
+  [
+   "anonymity.identity-link",
+   "https://github.com/harbor-ci/harbor/releases/tag/v2.1 (code host account)"
+  ],
+  [
+   "anonymity.identity-link",
+   "https://github.com/quillbuild/quill/issues/412 and 1 more (code host account)"
+  ],
+  [
+   "anonymity.identity-link",
+   "https://github.com/tessera-tools/tessera (code host account)"
+  ],
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ],
+ "comment-authors.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ],
+  [
+   "anonymity.possibly-identity-revealing-data",
+   "Lena Brandt (annotation author)"
+  ]
+ ],
+ "conf2027-paper1.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "2"
+  ]
+ ],
+ "conf2027-paper2.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "4"
+  ]
+ ],
+ "conf2027-paper3.pdf": [
+  [
+   "anonymity.acknowledgments-present",
+   "ACKNOWLEDGMENTS"
+  ],
+  [
+   "anonymity.identity-data-in-references",
+   "L. Brandt"
+  ],
+  [
+   "anonymity.identity-link",
+   "https://github.com/flaky_lab/flaky-tool (code host account)"
+  ],
+  [
+   "anonymity.paper-very-short",
+   "2"
+  ],
+  [
+   "anonymity.possibly-identity-revealing-data",
+   "Lena Brandt"
+  ],
+  [
+   "anonymity.possibly-identity-revealing-data",
+   "Lena Brandt (document information Author)"
+  ],
+  [
+   "anonymity.possibly-identity-revealing-data",
+   "University of Nowhere"
+  ],
+  [
+   "anonymity.possibly-identity-revealing-data",
+   "University of Nowhere"
+  ],
+  [
+   "anonymity.previous-work-mentioned",
+   "our previous work [1]"
+  ]
+ ],
+ "conf2027-paper4.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "2"
+  ]
+ ],
+ "conf2027-paper5.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "2"
+  ]
+ ],
+ "document-home-folder.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ],
+ "earlier-revision.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ],
+ "email-hyphen-domain.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ],
+ "figure-author-home.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ],
+  [
+   "anonymity.possibly-identity-revealing-data",
+   "Lena Brandt (figure metadata (PTEX.InfoDict Author))"
+  ]
+ ],
+ "figure-clean-linearized.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ],
+ "figure-clean.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ],
+ "funding-footnote.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ],
+ "ieee-refs-start-p10.pdf": [],
+ "jpeg-xmp.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ],
+ "orcid-number.pdf": [
+  [
+   "anonymity.paper-very-short",
+   "1"
+  ]
+ ]
+}

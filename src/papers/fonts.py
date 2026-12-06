@@ -63,8 +63,11 @@ def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
             kinds = _font_kinds(document)
     except (RuntimeError, ValueError, pymupdf.mupdf.FzErrorBase):
         return [Finding(f"{CHECK}.error", Severity.WARNING, "PyMuPDF could not read the fonts of the PDF")]
-    return (_template_font(spans, profile.format.style, families) + _title_size(spans, options)
-            + _embedding(spans, kinds))
+    template = _template_font(spans, profile.format.style, families)
+    if "style" in profile.format.from_batch and not families:
+        template = [Finding(found.check, Severity.WARNING, f"{found.message}, as most papers of the batch have it")
+                    for found in template]
+    return template + _title_size(spans, options) + _embedding(spans, kinds)
 
 
 def _spans(document: pymupdf.Document) -> list[Span]:

@@ -111,7 +111,11 @@ def _style(pages: list[list[tuple]]) -> str | None:
         sizes[round(size, 1)] += count
     if not sizes:
         return None
-    body = sizes.most_common(1)[0][0]
+    # The body size is the one whose range holds the most text, as in the font check, since a paper may hold more
+    # characters of a listing in one size than of its body text in two sizes that lie close.
+    within = {size: sum(count for other, count in sizes.items() if abs(other - size) <= fonts.SIZE_RANGE)
+              for size in sizes}
+    body = max(within, key=lambda size: (within[size], sizes[size]))
     families = Counter()
     for font, size, count in spans:
         if abs(size - body) <= fonts.SIZE_RANGE:

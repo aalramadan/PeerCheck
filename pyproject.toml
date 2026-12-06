@@ -43,8 +43,7 @@ packages = ["peercheck", "peercheck.papers", "peercheck.reviews", "peercheck.tem
 [tool.setuptools.package-data]
 peercheck = ["gui.html"]
 "peercheck.templates" = ["*.yaml"]
-"peercheck.external" = ["hotcrp/banal", "hotcrp/LICENSE", "hotcrp/affiliationmatchers.json",
-                        "submission-checker/submission-checker.jar", "submission-checker/LICENSE",
+"peercheck.external" = ["hotcrp/LICENSE", "hotcrp/affiliationmatchers.json",
                         "census-surnames/census_surnames.txt", "publicsuffix/public_suffix_list.dat",
                         "publicsuffix/LICENSE", "snowball/stop.txt", "snowball/LICENSE"]
 

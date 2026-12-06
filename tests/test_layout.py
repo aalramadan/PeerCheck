@@ -1,15 +1,13 @@
-"""Tests of the banal format check: page counts, format rules, and unreadable PDFs."""
+"""Tests of the format check: page counts, format rules, and unreadable PDFs."""
 
 import dataclasses
-import json
 import shutil
-import subprocess
 from pathlib import Path
 
 import pymupdf
 import pytest
 
-from peercheck import profile, tools
+from peercheck import profile
 from peercheck.findings import Severity
 from peercheck.models import Paper
 from peercheck.papers import layout
@@ -17,8 +15,6 @@ from peercheck.papers import layout
 PAPERS = Path(__file__).parent / "fixtures" / "papers"
 LAYOUT = Path(__file__).parent / "fixtures" / "layout"
 MARGINS = Path(__file__).parent / "fixtures" / "margins"
-needs_banal = pytest.mark.skipif(not (shutil.which("perl") and shutil.which("pdftohtml")),
-                                 reason="banal needs perl and pdftohtml")
 
 
 def _inspect(name):
@@ -37,7 +33,6 @@ def _flagged(result):
     return [(f.check, f.severity) for f in result.findings if f.severity is not Severity.INFO]
 
 
-@needs_banal
 def test_references_starting_on_page_ten_with_two_reference_pages_pass():
     result = _inspect("ieee-refs-start-p10.pdf")
     assert (result.layout.total_pages, result.layout.main_pages, result.layout.reference_pages) == (12, 10, 2)
@@ -45,30 +40,25 @@ def test_references_starting_on_page_ten_with_two_reference_pages_pass():
     assert not [f for f in result.findings if f.severity is not Severity.INFO]
 
 
-@needs_banal
 def test_three_reference_only_pages_break_the_limit():
     assert "layout.reference-pages" in _checks(_inspect("ieee-three-reference-pages.pdf"))
 
 
-@needs_banal
 def test_main_text_over_ten_pages_breaks_the_limit():
     assert "layout.main-pages" in _checks(_inspect("ieee-over-page-limit.pdf"))
 
 
-@needs_banal
 def test_a4_one_column_draft_breaks_the_format_rules():
     checks = _checks(_inspect("article-a4-12pt.pdf"))
     assert {"layout.paper-size", "layout.body-font", "layout.columns"} <= checks
     assert "layout.no-references" not in checks
 
 
-@needs_banal
 def test_page_numbers_are_a_warning_under_the_example_profile():
     finding = next(f for f in _inspect("article-a4-12pt.pdf").findings if f.check == "layout.page-numbers")
     assert finding.severity is Severity.WARNING
 
 
-@needs_banal
 def test_unreadable_pdf_gives_a_warning_and_no_layout():
     result = _inspect("corrupt.pdf")
     assert result.layout is None
@@ -106,7 +96,6 @@ def test_blank_page_before_the_references_counts_as_main_text():
     assert layout.measure({"pages": pages, "w": 3000}).main_pages == 3
 
 
-@needs_banal
 def test_ieee_paper_with_a_blank_page_after_the_references_keeps_its_page_count(tmp_path):
     with pymupdf.open(PAPERS / "ieee-refs-start-p10.pdf") as document:
         document.new_page(width=612, height=792)
@@ -126,10 +115,9 @@ def test_body_font_message_gives_the_size_in_points():
     measured = layout.measure({"pages": [{}], "bodyfontsize": 9.3, "w": 900})
     (finding,) = [f for f in layout.evaluate(measured, profile.load("icse-2027").format, "Abstract")
                   if f.check == "layout.body-font"]
-    assert finding.message == "body font 9 pt, minimum 9.8 pt"
+    assert finding.message == "body font 9 pt, minimum 9.5 pt"
 
 
-@needs_banal
 def test_ieeetran_body_and_references_measure_10_and_8_points():
     result = _inspect("ieee-refs-start-p10.pdf")
     assert (result.layout.body_font, result.layout.reference_font) == (10.0, 8.0)
@@ -140,7 +128,7 @@ def test_mupdf_error_in_a_helper_keeps_the_layout_of_banal(tmp_path, monkeypatch
         raise pymupdf.mupdf.FzErrorBase(2, "broken page tree")
 
     pages = [{"headings": ["I. INTRODUCTION"]}, {"headings": ["8 DATA AVAILABILITY"]}, {"type": "bib"}]
-    monkeypatch.setattr(layout, "run_banal", lambda pdf: {"pages": pages, "w": 2700})
+    monkeypatch.setattr(layout.page_measures, "report", lambda pdf: {"pages": pages, "w": 2700})
     monkeypatch.setattr(layout.pymupdf, "open", broken)
     result = layout.inspect(Paper(1, tmp_path / "paper.pdf"), profile.load("fse-2027"))
     assert (result.layout.total_pages, result.layout.main_pages) == (3, 2)
@@ -198,24 +186,20 @@ def test_landscape_pages_read_as_slides():
     assert any("landscape" in f.message for f in findings)
 
 
-@needs_banal
 def test_acmart_review_paper_passes_the_fse_profile():
     result = layout.inspect(Paper(1, PAPERS / "acm-small-review.pdf"), profile.load("fse-2027"))
     assert not [f for f in result.findings if f.severity is not Severity.INFO]
 
 
-@needs_banal
 def test_acmart_paper_breaks_the_ieee_profile():
     checks = {f.check for f in _inspect("acm-small-review.pdf").findings}
     assert {"layout.paper-size", "layout.columns"} <= checks
 
 
-@needs_banal
 def test_nine_point_body_font_breaks_the_lower_limit():
     assert _flagged(_inspect("ieee-9pt-option.pdf")) == [("layout.body-font", Severity.ERROR)]
 
 
-@needs_banal
 def test_squeezed_line_spacing_breaks_the_lower_limit():
     assert _flagged(_inspect("ieee-linespread.pdf")) == [("layout.line-spacing", Severity.ERROR)]
 
@@ -235,7 +219,6 @@ def test_page_turned_for_reading_keeps_the_paper_size():
     assert (turned.mixed_paper_sizes, a4.mixed_paper_sizes) == (False, True)
 
 
-@needs_banal
 def test_pdf_with_a_page_turned_for_reading_has_no_mixed_paper_sizes(tmp_path):
     with pymupdf.open(PAPERS / "ieee-refs-start-p10.pdf") as document:
         document[4].set_rotation(90)
@@ -244,17 +227,17 @@ def test_pdf_with_a_page_turned_for_reading_has_no_mixed_paper_sizes(tmp_path):
     assert "layout.mixed-paper-sizes" not in _checks(result)
 
 
-def test_pdf_of_which_poppler_reads_no_pages_gives_a_warning(monkeypatch):
-    empty = json.dumps({"papersize": [0, 0], "margin": [0, 0, 0, 0], "w": 0, "pages": []})
-    monkeypatch.setattr(tools, "program", lambda name: name)
-    monkeypatch.setattr(layout.subprocess, "run",
-                        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, empty, ""))
+def test_pdf_whose_pages_cannot_be_read_gives_a_warning(monkeypatch):
+    def unreadable(pdf):
+        raise layout.page_measures.UnreadablePdf("MuPDF read no pages of the PDF.")
+
+    monkeypatch.setattr(layout.page_measures, "report", unreadable)
     result = _inspect("ieee-over-page-limit.pdf")
     assert result.layout is None
-    assert [f.check for f in result.findings] == ["layout.error"]
+    assert [(f.check, f.message) for f in result.findings] == [
+        ("layout.error", "The format check could not read the PDF: MuPDF read no pages of the PDF.")]
 
 
-@needs_banal
 def test_copy_protected_pdf_gets_the_page_limit_check(tmp_path):
     with pymupdf.open(PAPERS / "ieee-over-page-limit.pdf") as document:
         document.save(tmp_path / "protected.pdf", encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="secret",
@@ -264,16 +247,14 @@ def test_copy_protected_pdf_gets_the_page_limit_check(tmp_path):
     assert "layout.error" not in checks
 
 
-@needs_banal
-def test_pdf_whose_name_starts_with_a_dash_reaches_banal_as_a_file(tmp_path, monkeypatch):
+def test_pdf_whose_name_starts_with_a_dash_is_read_as_a_file(tmp_path, monkeypatch):
     shutil.copyfile(PAPERS / "ieee-refs-start-p10.pdf", tmp_path / "-paper2.pdf")
     monkeypatch.chdir(tmp_path)
     result = layout.inspect(Paper(2, Path("-paper2.pdf")), profile.load("icse-2027"))
     assert result.layout is not None
 
 
-@needs_banal
-def test_banal_error_names_no_path_or_file_of_the_pdf(tmp_path):
+def test_error_of_an_unreadable_pdf_names_no_path_or_file_of_the_pdf(tmp_path):
     shutil.copyfile(PAPERS / "corrupt.pdf", tmp_path / "icse2027-paper9.pdf")
     (finding,) = layout.inspect(Paper(9, tmp_path / "icse2027-paper9.pdf"), profile.load("icse-2027")).findings
     assert finding.check == "layout.error"
@@ -335,13 +316,11 @@ def test_margins_wider_than_the_template_break_no_rule():
     assert _margin_findings([76, 72, 108, 72]) == []
 
 
-@needs_banal
 def test_wide_text_block_breaks_the_margins_of_the_template():
     result = layout.inspect(Paper(1, MARGINS / "ieee-wide-text.pdf"), profile.load("icse-2027"))
     assert "layout.margins" in _checks(result)
 
 
-@needs_banal
 def test_acmsmall_paper_without_the_review_option_keeps_the_margins_of_the_fse_profile():
     result = layout.inspect(Paper(1, MARGINS / "acm-clean.pdf"), profile.load("fse-2027"))
     assert "layout.margins" not in _checks(result)
@@ -353,12 +332,10 @@ def test_fse_profile_allows_a_running_head_that_banal_counts_as_text_and_nothing
     assert [check for check, _, _ in _margin_findings([84, 42, 36, 19], "fse-2027")] == ["layout.margins"]
 
 
-@needs_banal
 def test_acmart_abstract_without_a_label_counts_as_an_abstract():
     assert "layout.missing-abstract" not in _checks(_inspect_layout("acm-unlabeled-abstract.pdf"))
 
 
-@needs_banal
 def test_acmart_paper_without_an_abstract_is_a_warning():
     assert "layout.missing-abstract" in _checks(_inspect_layout("acm-no-abstract.pdf"))
 
@@ -423,20 +400,18 @@ def test_short_required_heading_is_not_satisfied_by_another_form_of_the_word():
 
 def _without_heading(pdf, heading, monkeypatch):
     """Inspect a PDF under the ICSE 2027 profile as if banal had missed one of its headings."""
-    report = layout.run_banal(pdf)
+    report = layout.page_measures.report(pdf)
     for page in report["pages"]:
         page["headings"] = [name for name in page.get("headings", []) if heading not in name.lower()]
-    monkeypatch.setattr(layout, "run_banal", lambda pdf: report)
+    monkeypatch.setattr(layout.page_measures, "report", lambda pdf: report)
     return layout.inspect(Paper(1, pdf), profile.load("icse-2027"))
 
 
-@needs_banal
 def test_heading_that_banal_missed_is_found_in_the_text_of_the_pdf(monkeypatch):
     result = _without_heading(LAYOUT / "ieee-year-ends-page.pdf", "conclusion", monkeypatch)
     assert "layout.missing-heading" not in _checks(result)
 
 
-@needs_banal
 def test_heading_that_the_pdf_does_not_hold_stays_missing():
     icse = profile.load("icse-2027")
     rules = dataclasses.replace(icse.format, required_headings=("introduction", "threats"))
@@ -445,7 +420,6 @@ def test_heading_that_the_pdf_does_not_hold_stays_missing():
         "no heading containing 'threats'"]
 
 
-@needs_banal
 def test_table_caption_in_capital_letters_is_no_section_heading():
     result = _inspect_layout("ieee-capital-caption.pdf")
     assert [f.message for f in result.findings if f.check == "layout.missing-heading"] == [
@@ -460,7 +434,7 @@ def _inspect_drawn(tmp_path, monkeypatch, draw, pages=1, **measures):
             draw(document.new_page(), number)
         document.save(tmp_path / "paper.pdf")
     report = {"pages": [{"headings": ["I. INTRODUCTION"]}, *[{}] * (pages - 1)], "w": 900 * pages, **measures}
-    monkeypatch.setattr(layout, "run_banal", lambda pdf: report)
+    monkeypatch.setattr(layout.page_measures, "report", lambda pdf: report)
     return layout.inspect(Paper(1, tmp_path / "paper.pdf"), profile.load("icse-2027"))
 
 
@@ -478,14 +452,12 @@ def test_only_a_numbered_line_in_capital_letters_is_a_heading_that_banal_missed(
     assert ("layout.missing-heading" in _checks(result)) is missing
 
 
-@needs_banal
 def test_year_that_ends_a_page_is_no_page_number():
     result = _inspect_layout("ieee-year-ends-page.pdf")
     assert "layout.page-numbers" not in _checks(result)
     assert result.layout.page_number_margin is None
 
 
-@needs_banal
 def test_page_numbers_that_count_up_below_the_text_are_reported():
     result = layout.inspect(Paper(1, MARGINS / "ieee-clean.pdf"), profile.load("icse-2027"))
     assert "layout.page-numbers" in _checks(result)
@@ -526,8 +498,26 @@ def test_page_number_between_dashes_of_a_larger_type_is_reported(tmp_path, monke
     assert "layout.page-numbers" in _checks(_inspect_drawn(tmp_path, monkeypatch, draw, pages=4, nummargin=30))
 
 
-def test_page_numbers_of_banal_stay_for_a_pdf_that_only_banal_reads(tmp_path, monkeypatch):
+def test_page_numbers_of_the_report_stay_for_a_pdf_that_the_second_reading_cannot_open(tmp_path, monkeypatch):
     pdf = tmp_path / "paper.pdf"
     pdf.write_text("no PDF", encoding="utf-8")
-    monkeypatch.setattr(layout, "run_banal", lambda pdf: {"pages": [{}], "w": 900, "nummargin": 30})
+    monkeypatch.setattr(layout.page_measures, "report", lambda pdf: {"pages": [{}], "w": 900, "nummargin": 30})
     assert "layout.page-numbers" in _checks(layout.inspect(Paper(1, pdf), profile.load("icse-2027")))
+
+
+def test_rule_that_comes_from_the_batch_gives_a_warning_that_says_so():
+    venue = profile.load("default").with_format(paper_size=(842.0, 595.0), columns=1,
+                                                from_batch=("columns", "paper_size"))
+    measured = layout.Layout(total_pages=3, main_pages=3, paper_size=(792, 612), columns=2, words=3000)
+    found = {f.check: (f.severity, f.message) for f in layout.evaluate(measured, venue.format, "Abstract")}
+    assert found["layout.paper-size"] == (
+        Severity.WARNING, "paper size 792 x 612 pt, expected 842 x 595 pt, as most papers of the batch have it")
+    assert found["layout.columns"] == (
+        Severity.WARNING, "2 column(s), expected 1, as most papers of the batch have it")
+
+
+def test_rule_that_the_template_sets_stays_an_error():
+    venue = profile.load("default").with_format(paper_size=(842.0, 595.0), columns=1)
+    measured = layout.Layout(total_pages=3, main_pages=3, paper_size=(792, 612), columns=2, words=3000)
+    found = {f.check: f.severity for f in layout.evaluate(measured, venue.format, "Abstract")}
+    assert (found["layout.paper-size"], found["layout.columns"]) == (Severity.ERROR, Severity.ERROR)

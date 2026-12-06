@@ -17,7 +17,7 @@ TOP_KEYS = {"name", "source", "file_pattern", "id_column", "format", "checks"}
 PAPER_SIZES = {"letter": (792.0, 612.0), "a4": (842.0, 595.0)}
 STYLES = ("IEEE", "ACM")
 # The sections that a template may hold under checks. An unknown one is most likely a misspelled key.
-CHECK_NAMES = ("layout", "sigsoft", "anonymity", "hidden_text", "references", "fonts", "margins", "line_numbers",
+CHECK_NAMES = ("layout", "anonymity", "hidden_text", "references", "fonts", "margins", "line_numbers",
                "images", "accessibility", "title", "density", "active_content", "cocodet", "editlens", "duplicates",
                "citations", "short_reviews", "canary", "conflicts")
 # The shipped template that applies when a command names no --template.
@@ -32,6 +32,8 @@ FORMAT_KEYS = {
     "required_headings", "require_abstract", "exempt_sections", "exempt_pages_max",
 }
 # The rules that PeerCheck reads from the batch of PDFs where a template leaves them out.
+# The keys of earlier templates and the keys that took their place. A template may still hold the earlier key.
+RENAMED_CHECKS = {"sigsoft": "anonymity"}
 DETECTED_FORMAT_KEYS = ("style", "paper_size", "columns")
 # A wheel holds the shipped templates in peercheck/templates/, and a source checkout keeps them in templates/ beside src/.
 _PACKAGE = Path(__file__).resolve().parent
@@ -68,6 +70,8 @@ class FormatRules:
     require_abstract: bool
     exempt_sections: tuple[str, ...] = ()
     exempt_pages_max: float | None = None
+    # The rules among style, paper_size, and columns that come from the batch, whose findings are warnings.
+    from_batch: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -165,7 +169,10 @@ def parse(data: Any, key: str) -> Profile:
     checks = (data["checks"] or {}) if "checks" in data else _default_checks()
     if not isinstance(checks, dict):
         raise ProfileError(f"template {key}: checks must be a mapping")
-    _keys(checks, set(CHECK_NAMES), f"template {key}, checks")
+    _keys(checks, {*CHECK_NAMES, *RENAMED_CHECKS}, f"template {key}, checks")
+    for old, new in RENAMED_CHECKS.items():
+        if old in checks:
+            checks = {new: None, **{name: options for name, options in checks.items() if name != old}}
     return Profile(
         key=key,
         name=str(data.get("name") or key),

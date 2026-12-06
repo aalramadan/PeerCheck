@@ -1,32 +1,28 @@
-"""Format check of a submission PDF with banal, the format analyzer of HotCRP.
+"""Format check of a submission PDF on the page measures of PeerCheck, which follow banal, the format analyzer of HotCRP.
 
-banal reports the paper size, the margins, the columns, the fonts, the headings, and a type for each page
-(body, bib, appendix, figure, or blank). This module turns that report into page counts and checks them
-against the format rules of the template. Pages that banal types as bib from the start of the
+The page measures report what banal reports: the paper size, the margins, the columns, the fonts, the headings, and
+a type for each page (body, bib, appendix, figure, or blank). This module turns that report into page counts and
+checks them against the format rules of the template. Pages of the type bib from the start of the
 references on count as reference-only pages, and every other page but a blank one after them counts toward the
 main text, as in the ICSE 2027 rule of 10 pages plus up to 2 pages that contain only references.
 """
 
 from __future__ import annotations
 
-import json
 import re
 import statistics
-import subprocess
-import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pymupdf
 
-from peercheck import tools
 from peercheck.findings import Finding, Severity
 from peercheck.models import Paper
-from peercheck.papers import style_rules
+from peercheck.papers import page_measures, style_rules
+from peercheck.papers.page_measures import READ_ERRORS
 from peercheck.profile import FormatRules, Profile
 
-BANAL_TIMEOUT = 300
 REFERENCES = re.compile(r"^(references|bibliography|r e f e r e n c e s)$")
 NUMBERING = re.compile(r"^\s*(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z])[.)]?\s+", re.IGNORECASE)
 ABSTRACT = re.compile(r"\babstract\b", re.IGNORECASE)
@@ -49,7 +45,6 @@ SECTION_LINE = re.compile(r"[IVXL]+\.\s+[^a-z]+")
 # The characters that banal reads as a page number, such as 2, - 2 -, or 2/4, where the first number counts.
 PAGE_NUMBER = re.compile(r"[- ,.:/]*(\d+)[- ,.:/\d]*")
 SAME_LINE = 2.0
-READ_ERRORS = (OSError, RuntimeError, ValueError, pymupdf.mupdf.FzErrorBase)
 # Fewer words per page than this marks slides, scans, or a draft; banal counts about 900 on an IEEE page.
 MIN_WORDS_PER_PAGE = 150
 # A paper this long with no references section is likely missing its bibliography.
@@ -62,13 +57,9 @@ REPORT_COLUMNS = (
 )
 
 
-class BanalError(RuntimeError):
-    """banal could not read a PDF."""
-
-
 @dataclass
 class Layout:
-    """The page counts and the measures that banal gives for one PDF."""
+    """The page counts and the measures of one PDF."""
 
     total_pages: int = 0
     main_pages: int = 0
@@ -108,33 +99,10 @@ class Layout:
 
 @dataclass
 class LayoutResult:
-    """The layout of one PDF, if banal could read it, and the findings of the format rules."""
+    """The layout of one PDF, if its pages could be read, and the findings of the format rules."""
 
     layout: Layout | None
     findings: list[Finding]
-
-
-def run_banal(pdf: Path) -> dict:
-    """Run banal on a PDF and return its JSON report, or raise BanalError."""
-    with tempfile.TemporaryDirectory(prefix="peercheck-") as folder:
-        source = _readable(pdf, Path(folder))
-        command = [tools.program("perl"), str(tools.banal()), "-json", "-pagenum", "-no-time", str(source)]
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=BANAL_TIMEOUT, check=False)
-        except subprocess.TimeoutExpired as exc:
-            raise BanalError(f"banal timed out after {BANAL_TIMEOUT} s") from exc
-    try:
-        report = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        report = None
-    if result.returncode != 0 or not isinstance(report, dict) or report.get("error"):
-        message = next((line.strip() for line in result.stderr.splitlines() if line.strip()), "no output")
-        # The report leaves out file names, and banal opens its errors with the path of the PDF.
-        raise BanalError(message.replace(f"{source}: ", "").replace(str(source), "the PDF"))
-    if not report.get("pages"):
-        # poppler reads no page of some PDFs that other readers open, such as one with a broken page tree.
-        raise BanalError("poppler read no pages")
-    return report
 
 
 def measure(report: dict, exempt: tuple[str, ...] = ()) -> Layout:
@@ -190,6 +158,8 @@ def evaluate(layout: Layout, rules: FormatRules, first_page_text: str | None) ->
     def add(check: str, severity: Severity, message: str, rule: str = "") -> None:
         if rule in implied:
             severity, message = Severity.WARNING, f"{message}, which the {rules.style} style implies"
+        elif rule in rules.from_batch:
+            severity, message = Severity.WARNING, f"{message}, as most papers of the batch have it"
         findings.append(Finding(f"layout.{check}", severity, message))
 
     if layout.paper_size:
@@ -200,7 +170,8 @@ def evaluate(layout: Layout, rules: FormatRules, first_page_text: str | None) ->
         elif abs(height - expected_height) > rules.paper_size_tolerance or \
                 abs(width - expected_width) > rules.paper_size_tolerance:
             add("paper-size", Severity.ERROR,
-                f"paper size {height:g} x {width:g} pt, expected {expected_height:g} x {expected_width:g} pt")
+                f"paper size {height:g} x {width:g} pt, expected {expected_height:g} x {expected_width:g} pt",
+                "paper_size")
     if layout.mixed_paper_sizes:
         add("mixed-paper-sizes", Severity.WARNING, "pages of different sizes")
     if rules.main_pages is not None and layout.main_pages > rules.main_pages:
@@ -227,7 +198,7 @@ def evaluate(layout: Layout, rules: FormatRules, first_page_text: str | None) ->
             f"reference font {layout.reference_font:g} pt, minimum {rules.reference_font_min:g} pt",
             "reference_font_min")
     if layout.columns and rules.columns and layout.columns != rules.columns:
-        add("columns", Severity.ERROR, f"{layout.columns} column(s), expected {rules.columns}")
+        add("columns", Severity.ERROR, f"{layout.columns} column(s), expected {rules.columns}", "columns")
     # Only a narrower margin gains space for text, therefore a wider one breaks no rule.
     if rules.margins and layout.margins and len(layout.margins) == 4 and any(
             want - got > rules.margin_tolerance for got, want in zip(layout.margins, rules.margins)):
@@ -248,19 +219,20 @@ def evaluate(layout: Layout, rules: FormatRules, first_page_text: str | None) ->
             if not _holds(heading, layout.headings):
                 add("missing-heading", Severity.WARNING, f"no heading containing {heading!r}")
     elif rules.required_headings:
-        add("no-headings", Severity.INFO, "banal found no section headings")
+        add("no-headings", Severity.INFO, "no section headings found")
     if rules.require_abstract and first_page_text is not None and not _has_abstract(first_page_text):
         add("missing-abstract", Severity.WARNING, "no abstract on the first page")
     return findings
 
 
 def inspect(paper: Paper, profile: Profile) -> LayoutResult:
-    """Measure the layout of a paper with banal and check it against the profile."""
+    """Measure the layout of a paper and check it against the profile."""
     rules = profile.format
     try:
-        layout = measure(run_banal(paper.pdf), rules.exempt_sections)
-    except (BanalError, tools.ToolError) as exc:
-        return LayoutResult(None, [Finding("layout.error", Severity.WARNING, f"banal could not read the PDF: {exc}")])
+        layout = measure(page_measures.report(paper.pdf), rules.exempt_sections)
+    except page_measures.UnreadablePdf as exc:
+        return LayoutResult(None, [Finding("layout.error", Severity.WARNING,
+                                           f"The format check could not read the PDF: {exc}")])
     top = rules.margins[0] if rules.margins else 0
     if layout.exempt_start and opens_page(paper.pdf, layout.exempt_start, rules.exempt_sections, top):
         layout.exempt_pages += 1
@@ -282,23 +254,6 @@ def opens_page(pdf: Path, number: int, sections: tuple[str, ...], top: float) ->
     # Running heads sit in the top margin, above the text block of the template.
     body = [block[4] for block in blocks if block[1] >= top - 1 and block[4].strip()]
     return bool(body) and _normalize(body[0].splitlines()[0]).startswith(sections)
-
-
-def _readable(pdf: Path, folder: Path) -> Path:
-    """Return the absolute path of the PDF, or of a copy without encryption in the folder if the PDF is encrypted.
-
-    pdftohtml refuses the text of a PDF whose owner forbids copying, which every viewer opens without a password.
-    """
-    path = pdf.absolute()
-    try:
-        with pymupdf.open(path) as document:
-            if not document.metadata.get("encryption") or document.needs_pass:
-                return path
-            copy = folder / "unencrypted.pdf"
-            document.save(copy, encryption=pymupdf.PDF_ENCRYPT_NONE)
-            return copy
-    except (RuntimeError, pymupdf.mupdf.FzErrorBase):
-        return path
 
 
 def _points(size: float | None) -> float | None:
