@@ -52,7 +52,7 @@ def test_score_of_logits_on_the_gpu_matches_the_score_on_the_cpu():
 
 def test_notes_name_a_cut_text_or_else_a_text_shorter_than_the_training_texts():
     assert editlens._verdict(torch.zeros(4), True, 20).notes == (
-        "text longer than 4 windows of 512 tokens; only the start was read",)
+        "text longer than 512 tokens; only the start was read",)
     assert editlens._verdict(torch.zeros(4), False, 20).notes == (
         "20 words, fewer than the 75 of the shortest training texts",)
 
@@ -90,7 +90,7 @@ def test_words_of_a_text_without_spaces_are_counted_as_editlens_counts_them():
 
 @pytest.mark.usefixtures("small_model")
 def test_detector_labels_each_text_and_skips_empty_ones():
-    verdicts = editlens.Detector(device="cpu").label(["The paper is clear.", " ", "results are strong " * 200])
+    verdicts = editlens.Detector(device="cpu").label(["The paper is clear.", " ", "results are strong " * 100])
     assert verdicts[1] is None and all(0.0 <= v.score <= 1.0 for v in (verdicts[0], verdicts[2]))
     assert verdicts[0].label in ("human", "ai-edited", "ai") and verdicts[2].notes == ()
 
@@ -100,15 +100,28 @@ def test_the_score_of_several_windows_is_their_mean_weighted_by_their_tokens():
     assert editlens._verdict(logits, False, 900, weights=torch.tensor([100.0, 300.0])).score == 0.75
 
 
-@pytest.mark.usefixtures("small_model")
-def test_a_review_is_read_in_up_to_four_windows_of_512_tokens():
+def _label_with_rows(texts):
+    """Label the texts and return the verdicts with the token count of each row that the model read."""
     detector = editlens.Detector(device="cpu")
     rows = []
     detector.model.register_forward_pre_hook(
         lambda module, args, kwargs: rows.extend(kwargs["attention_mask"].sum(dim=1).tolist()), with_kwargs=True)
-    whole, cut = detector.label(["results are strong " * 600, "results are strong " * 700])
-    assert whole.notes == () and cut.notes == ("text longer than 4 windows of 512 tokens; only the start was read",)
-    assert len(rows) == 8 and max(rows) == editlens.MAX_TOKENS
+    return detector.label(texts), rows
+
+
+@pytest.mark.usefixtures("small_model")
+def test_a_review_is_read_in_its_first_512_tokens_only():
+    (whole, cut), rows = _label_with_rows(["results are strong " * 100, "results are strong " * 700])
+    assert whole.notes == () and cut.notes == ("text longer than 512 tokens; only the start was read",)
+    assert len(rows) == 2 and max(rows) == editlens.MAX_TOKENS
+
+
+@pytest.mark.usefixtures("small_model")
+def test_a_review_is_read_in_as_many_windows_of_512_tokens_as_the_setting_gives(monkeypatch):
+    monkeypatch.setattr(editlens, "WINDOWS", 2)
+    (whole, cut), rows = _label_with_rows(["results are strong " * 300, "results are strong " * 700])
+    assert whole.notes == () and cut.notes == ("text longer than 1024 tokens; only the start was read",)
+    assert len(rows) == 4 and max(rows) == editlens.MAX_TOKENS
 
 
 def test_access_check_without_a_token_says_how_to_get_access(monkeypatch):

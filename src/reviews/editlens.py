@@ -4,11 +4,11 @@ EditLens (Thai et al., ICLR 2026, arXiv 2510.03154) scores how much of a text an
 human writing to 1 for AI writing. PeerCheck runs the RoBERTa-large model of the release, a full model that reads up
 to 512 tokens and sorts a text into four buckets. The other model of the release adapts the gated Llama 3.2 base
 model and stays out. As in scripts/inference.py of github.com/pangramlabs/EditLens, the text is lowercased with its
-white space collapsed, and the score is the expected bucket divided by three. A longer review is read in up to four
-windows of 512 tokens, and its bucket shares are the mean of those of its windows, weighted by their tokens. A score
-below 0.0971 reads as Human, a score of 0.997 or more as AI, and a score between them as AI-Edited. Each threshold
-maximizes the F1 score on the released validation split (data/val.csv at commit 05a588f), the calibration of the
-release post. With these thresholds, none of the 6,309 human texts of the five released test sets reads as AI.
+white space collapsed, and the score is the expected bucket divided by three. A review is read in its first 512 tokens
+only, as the thresholds were calibrated. A score below 0.0971 reads as Human, a score of 0.997 or more as AI, and a
+score between them as AI-Edited. Each threshold maximizes the F1 score on the released validation split (data/val.csv
+at commit 05a588f), the calibration of the release post. With these thresholds, none of the 6,309 human texts of the
+five released test sets reads as AI.
 
 On peer reviews, EditLens gives most reviews that AI wrote or polished a score between the two thresholds, which
 reads as AI-Edited. PeerCheck therefore reports the EditLens label beside the label of CoCoDet as a second opinion.
@@ -37,10 +37,11 @@ from peercheck.reviews.short_reviews import count_words
 MODEL_REPO = "pangram/editlens_roberta-large"
 MODEL_REVISION = "f93e1ace74528cfb48f337ab2fe946fb71a728cb"
 MAX_TOKENS = 512
-# The windows of MAX_TOKENS that a review is read in, which covers reviews of about 1,500 words.
-WINDOWS = 4
+# The windows of MAX_TOKENS that a review is read in. Four windows flagged 5 more of 1,014 human reviews than one
+# window did on the benchmark, therefore only the start is read.
+WINDOWS = 1
 # The model and the reading settings under which a verdict is saved, so that a verdict of another setting is not reused.
-MODEL_KEY = f"{MODEL_REPO}@{MODEL_REVISION}, {WINDOWS} windows of {MAX_TOKENS} tokens"
+MODEL_KEY = f"{MODEL_REPO}@{MODEL_REVISION}, {WINDOWS * MAX_TOKENS} tokens"
 BATCH_SIZE = 8
 HUMAN_BELOW = 0.0971
 AI_FROM = 0.997
@@ -133,7 +134,7 @@ def _verdict(logits: torch.Tensor, truncated: bool, words: int, weights: torch.T
     label = "human" if score < HUMAN_BELOW else "ai" if score >= AI_FROM else "ai-edited"
     # A cut text is long whatever its word count, such as a review in Chinese.
     if truncated:
-        notes = (f"text longer than {WINDOWS} windows of {MAX_TOKENS} tokens; only the start was read",)
+        notes = (f"text longer than {WINDOWS * MAX_TOKENS} tokens; only the start was read",)
     elif words < MIN_WORDS:
         notes = (f"{words} words, fewer than the {MIN_WORDS} of the shortest training texts",)
     else:
