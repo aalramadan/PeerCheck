@@ -293,7 +293,7 @@ def run_conflicts(args: argparse.Namespace) -> int:
     total = conflicts.summary(found)
     notes = (conflicts.dblp_notes(authors, committee, index, options) if index is not None
              else ["DBLP was not used, so co-authorship stayed out of the check."])
-    report.write_conflicts_html(page, rows, [total, *notes])
+    report.write_conflicts_html(page, rows, [conflict.reasons for conflict in found], [total, *notes])
     report.write_csv(out, rows)
     print(f"{total} Report: {page} and {out}")
     for note in notes:
@@ -308,11 +308,8 @@ def _coauthor_index(people: list[Person]) -> dblp.DblpIndex | None:
         with dblp_database.Database(reference_setup.dblp_database(tools.cache_dir())) as database:
             return database.index(people)
     except (OSError, tools.ToolError, dblp_database.DatabaseError) as exc:
-        if tools.offline():
-            reason = f"the DBLP database is not set up and {tools.OFFLINE} keeps PeerCheck from downloads ({exc})"
-        else:
-            reason = f"the DBLP database could not be set up ({exc}). The next run of --conflicts tries again"
-        print(f"Co-authorship stays out of the check, since {reason}.", file=sys.stderr)
+        print(f"Co-authorship stays out of the check, since the DBLP database could not be set up ({exc}). The next "
+              "run of --conflicts tries again.", file=sys.stderr)
         return None
 
 

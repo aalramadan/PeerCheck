@@ -216,7 +216,7 @@ def write_csv(out: Path, rows: list[dict]) -> None:
     columns = list(dict.fromkeys(name for row in rows for name in row))
     out.parent.mkdir(parents=True, exist_ok=True)
     # The byte order mark lets Excel open the file as UTF-8.
-    with out.open("w", encoding="utf-8-sig", newline="") as handle:
+    with out.open("w", encoding="utf-8-sig", errors="replace", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(columns or ["No rows"])
         for row in rows:
@@ -293,7 +293,7 @@ def _write_html(out: Path, title: str, columns, records, notes: list[str], run_n
             + "".join(f'<p class="notes">{_e(note)}</p>' for note in notes)
             + f"<script>{HTML_SCRIPT}</script></body></html>")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page, encoding="utf-8")
+    out.write_text(page, encoding="utf-8", errors="replace")
 
 
 def _html_row(cells: list, findings: list[Finding]) -> str:

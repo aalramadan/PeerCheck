@@ -11,8 +11,11 @@ import pytest
 
 from peercheck import cli, conflicts, dblp, dblp_database, tools
 from peercheck.models import Person
+from peercheck.papers import reference_setup
 
 DUMP = Path(__file__).parent / "fixtures" / "dblp" / "dblp.xml"
+# The setup of the database, which the command tests replace with a stand-in.
+SETUP = reference_setup.dblp_database
 MULLER = Person("Jürgen", "Müller", "j.mueller@testville.example", "University of Testville")
 OKAFOR = Person("Robin", "Okafor", "robin@riverside.example", "Riverside Research Lab")
 PEREZ = Person("Ana", "Pérez", "ana@ejemplo.example", "Universidad de Ejemplo")
@@ -768,7 +771,8 @@ class TestCommand:
                 "stopped). The next run of --conflicts tries again.") in capsys.readouterr().err
         assert self._dblp_row(tmp_path) == "not used"
 
-    def test_offline_switch_names_itself_where_the_database_is_missing(self, command, tmp_path, capsys):
+    def test_offline_switch_names_itself_where_the_database_is_missing(self, command, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(cli.reference_setup, "dblp_database", SETUP)
         assert cli.main(command) == 0
         assert "PEERCHECK_OFFLINE keeps PeerCheck from downloads" in capsys.readouterr().err
         assert self._dblp_row(tmp_path) == "not used"

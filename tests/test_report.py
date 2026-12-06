@@ -194,6 +194,14 @@ def test_csv_file_opens_in_excel_as_utf8_and_goes_into_a_new_folder(tmp_path):
     assert out.read_bytes().startswith(b"\xef\xbb\xbf") and _rows(out) == [{"Reviewer": "Jürgen Müller"}]
 
 
+def test_text_that_utf8_cannot_hold_never_stops_the_csv_file_or_the_page(tmp_path):
+    rows = [{"Review ID": "r1", "Reviewer": "half \ud835 of a character"}]
+    report.write_csv(tmp_path / "reviews.csv", rows)
+    report.write_rows_html(tmp_path / "reviews.html", "PeerCheck, Reviews", rows, {}, "Review ID")
+    assert _rows(tmp_path / "reviews.csv") == [{"Review ID": "r1", "Reviewer": "half ? of a character"}]
+    assert "half ? of a character" in (tmp_path / "reviews.html").read_text(encoding="utf-8")
+
+
 def test_csv_file_without_rows_says_so(tmp_path):
     out = tmp_path / "conflicts.csv"
     report.write_csv(out, [])
