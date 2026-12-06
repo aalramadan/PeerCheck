@@ -118,6 +118,67 @@ def test_name_of_a_group_gives_no_author_to_compare_in_an_entry_and_in_a_record(
     assert cited().same_authors([group])
 
 
+@pytest.mark.parametrize("bodies", [
+    ("MADEUP",), ("MadeupTeam",), ("Madeup Robotics",), ("Madeup Research", "Madeup Labs", "MUT"),
+    ("Madeup Team", "Madeup Institute"), ("Madeup Authors",), ("Team Madeup",), ("Madeup AI",), ("Google DeepMind",),
+    ("NVIDIA",), ("OpenAI",), ("Madeup Communication",)])
+def test_entry_whose_authors_are_bodies_and_no_persons_names_no_author_to_compare(bodies):
+    entry = ENTRY.replace("A. Quill and B. Reed", ", ".join(bodies))
+    assert cited(entry, authors=bodies).same_authors(["Hana Novak", "Petra Zeller", "Carla Marsh"], TITLE)
+
+
+@pytest.mark.parametrize("name", ["McQuill", "LeReed", "DeMarsh", "MacOkafor"])
+def test_family_name_with_a_capital_after_a_particle_is_a_person(name):
+    entry = ENTRY.replace("A. Quill and B. Reed", name)
+    assert not cited(entry, authors=(name,)).same_authors(["Hana Novak", "Petra Zeller"], TITLE)
+
+
+@pytest.mark.parametrize("body", ["Madeup Research Labs", "Madeup Institute of Technology", "NVIDIA"])
+def test_body_beside_the_persons_of_a_record_gives_no_author_to_compare(body):
+    assert cited().same_authors([body, "Ada Quill"])
+    assert reference_match.compared_authors([body, "Ada Quill", "Ben Reed"]) == ["Ada Quill", "Ben Reed"]
+
+
+@pytest.mark.parametrize(("name", "record"), [
+    ("Dana Cheng", ["Dana Chen", "Hana Novak", "Petra Zeller"]), ("Hector Fang", ["Hector Fan 0001", "Hana Novak"]),
+    ("Ada Quil", ["Ada Quill"]), ("Dana Cheng", ["Dana Chung", "Petra Zeller"])])
+def test_family_name_one_letter_off_beside_the_same_given_name_is_a_spelling_of_the_cited_author(name, record):
+    entry = ENTRY.replace("A. Quill and B. Reed", f"{name} et al.")
+    assert cited(entry, authors=(name,)).same_authors(record, TITLE)
+
+
+@pytest.mark.parametrize(("name", "record"), [
+    ("D. Cheng", ["Dana Chen", "Hana Novak", "Petra Zeller"]), ("Dana Cheng", ["Hana Chen", "Petra Zeller"]),
+    ("Dana Li", ["Dana Liu", "Petra Zeller"]), ("Dana Cheng", ["Dana Chan", "Petra Zeller"])])
+def test_family_name_one_letter_off_without_the_same_given_name_or_of_two_letters_names_another_author(name, record):
+    entry = ENTRY.replace("A. Quill and B. Reed", f"{name} et al.")
+    assert not cited(entry, authors=(name,)).same_authors(record, TITLE)
+
+
+@pytest.mark.parametrize("name", ["A. Quill (Meadow University)", "A. Quill (Madeup Research)"])
+def test_text_in_parentheses_after_a_cited_name_is_no_part_of_the_name(name):
+    entry = ENTRY.replace("A. Quill and B. Reed", name)
+    assert cited(entry, authors=(name,)).same_authors(["Ada Quill"], TITLE)
+    assert not cited(entry, authors=(name,)).same_authors(["Hana Novak"], TITLE)
+
+
+@pytest.mark.parametrize("entry", [
+    f"{TITLE}. In Proc. Int. Conf. Softw. Eng., 101–112.", f"2021. {TITLE}. In ICSE", f"(2021). {TITLE}. Made-up J.",
+    f"M. 2021. {TITLE}. In ICSE"])
+def test_entry_without_authors_names_no_author_to_compare(entry):
+    assert cited(entry, authors=()).same_authors(["Hana Novak", "Petra Zeller"], TITLE)
+
+
+def test_entry_that_names_persons_of_another_work_stays_apart_from_a_record_that_shares_two_of_its_authors():
+    title = "Automatic root cause analysis via large language models for cloud incidents"
+    names = ("D. Roy", "X. Zhang", "R. Bhave", "C. Bansal", "P. Las-Casas", "R. Fonseca", "S. Rajmohan")
+    entry = f"{', '.join(names[:-1])}, and {names[-1]}, “{title},” in Proc. EuroSys, 2024, pp. 674–688."
+    record = ["Yinfang Chen", "Huaibing Xie", "Minghua Ma", "Yu Kang 0006", "Xin Gao 0017", "Liu Shi", "Yunjie Cao",
+              "Xuedong Gao", "Hao Fan", "Ming Wen 0001", "Jun Zeng 0006", "Supriyo Ghosh", "Xuchao Zhang",
+              "Chaoyun Zhang", "Qingwei Lin", "Saravan Rajmohan", "Dongmei Zhang 0001", "Tianyin Xu"]
+    assert not cited(entry, title, names).same_authors(record, title)
+
+
 def test_people_named_beside_a_group_are_compared_as_the_authors():
     names = ("A. Quill", "The Made-up Collaboration")
     assert cited(authors=names).same_authors(["Ada Quill", "Hana Novak"])

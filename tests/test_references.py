@@ -669,6 +669,30 @@ def test_entry_of_a_book_a_web_page_a_standard_a_thesis_a_report_or_an_upload_na
     assert not references._is_article(cited(entry, title=title))
 
 
+@pytest.mark.parametrize("publisher", [
+    "Chichester: John Wiley & Sons, 2006. DOI: 10.1002/0470023554", "Wiley, 2006, doi: 10.5555/1",
+    "Springer, 2019, doi: 10.5555/1", "Springer-Verlag, Berlin, 2019, doi: 10.5555/1",
+    "MIT Press, 2006. https://doi.org/10.5555/1", "Cambridge University Press, 2009. DOI: 10.5555/1",
+    "Oxford University Press, 2021, doi: 10.5555/1", "O’Reilly Media, 2017, doi: 10.5555/1",
+    "Routledge, 1992. doi:10.5555/1"])
+def test_entry_that_names_a_publisher_of_books_beside_its_title_names_no_article(publisher):
+    assert not references._is_article(cited(f"P. Zeller. {BOOK_TITLE}. {publisher}.", title=BOOK_TITLE))
+
+
+@pytest.mark.parametrize("venue", [
+    "In: Proc. Int. Conf. Softw. Eng., Springer, 2021, pp. 101–112", "Made-up J. Softw., vol. 3, Wiley, 2021",
+    "Made-up Journal, Wiley, 2021, doi: 10.5555/1", "In ICSE, Springer, 2021", "LNCS 12076, Springer, 2021, 1–20"])
+def test_entry_with_a_publisher_of_books_and_a_venue_a_volume_or_pages_names_an_article(venue):
+    assert references._is_article(cited(f"A. Quill, “{TITLE},” {venue}.", title=TITLE))
+
+
+def test_book_whose_title_dblp_holds_under_other_authors_gets_no_author_mismatch_with_the_online_sources(
+        tmp_path, cache, monkeypatch):
+    dblp(cache, (BOOK_TITLE, ["Hana Novak"]))
+    findings = run(tmp_path, cache, monkeypatch, f"P. Zeller. {BOOK_TITLE}. MIT Press, 2006. doi: 10.5555/1.")
+    assert not by_check(findings, "references.author-mismatch")
+
+
 @pytest.mark.parametrize("mark", [
     "3rd ed.", "second edition", "Revised Ed.", "new edition", "ch. 3", "chap. 3", "Chapter 3", "IEEE Std 1012-2016",
     "Standard 1012", "ISO 26262", "RFC 9999", "Master’s thesis", "Ph.D. dissertation", "Tech. Rep. 12",

@@ -116,6 +116,14 @@ UNLISTED = re.compile(
     r"\bch(?:ap(?:ter)?)?\.?\s*\d|\bstd\b|\bstandard\s+\d|(?-i:\bISO\b)|\brfc\s*\d|\bthesis\b|\bdissertation\b|"
     r"\btech(?:nical)?\.?\s+rep(?:ort|\.)|\bzenodo\b|\bfigshare\b|\bdryad\b|\bdataverse\b|\bsoftware\s+heritage\b|"
     r"\bpresented\s+at\b|\bkeynote\b|\binvited\s+talk\b|\btalk\s+at\b|\bblog\b", re.IGNORECASE)
+# A publisher of books after the title of an entry that names no venue, no volume, and no pages marks a book, whose
+# title DBLP may hold only as a review by another author.
+BOOK_PUBLISHER = re.compile(
+    r"\b(?:wiley|springer(?:-verlag)?|mit\s+press|\w+\s+university\s+press|o['’]reilly|routledge|addison[-\s]wesley|"
+    r"prentice[-\s]hall|morgan\s+kaufmann|crc\s+press|mcgraw[-\s]hill|academic\s+press)\b", re.IGNORECASE)
+VENUE_WORDS = re.compile(
+    r"\b(?:journal|j|transactions|trans|proceedings|proc|conference|conf|symposium|symp|workshop|letters|magazine|"
+    r"review|arxiv|corr|preprint|lncs|lecture\s+notes)\b|\bin:?\s+(?-i:[A-Z])", re.IGNORECASE)
 # An entry by Anonymous, or with its authors or its details left out, names a work that the authors hide for the
 # review. Anon before a capital letter is the given name of an author.
 HIDDEN = r"(?:omitted|anonymi[sz]ed|blinded|removed|hidden|redacted|withheld|suppressed)"
@@ -500,12 +508,17 @@ def _is_article(ref: Reference) -> bool:
     """Tell whether a reference names an article or a paper under a title that is long enough to look up.
 
     Its entry bears a mark of a venue, a volume, pages, or an identifier and, outside its title, no mark of a book, a
-    standard, a thesis, a report, an upload to a repository, a talk, or a blog post."""
+    standard, a thesis, a report, an upload to a repository, a talk, a blog post, or a book with its publisher."""
     if not _has_long_title(ref):
         return False
     before, after = _around_title(ref)
     scholarly = SCHOLARLY.search(ref.text) or SHORT_VENUE.match(after)
-    return bool(scholarly) and not UNLISTED.search(f"{before} {after}")
+    return bool(scholarly) and not UNLISTED.search(f"{before} {after}") and not _is_book(after)
+
+
+def _is_book(after: str) -> bool:
+    """Tell whether the entry after a title names a publisher of books and no venue, volume, or pages."""
+    return bool(BOOK_PUBLISHER.search(after)) and not (PUBLISHED.search(after) or VENUE_WORDS.search(after))
 
 
 def _has_long_title(ref: Reference) -> bool:
