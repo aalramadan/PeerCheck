@@ -29,6 +29,8 @@ SIZE_RANGE = 0.5
 # MuPDF keeps 31 characters of a font name with its subset tag of seven, and a text span names the rest.
 NAME_LENGTH = 24
 SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
+# The part of the characters from which a font that is not embedded is a warning. The labels of a figure stay below.
+WARNED_SHARE = 0.01
 # Fonts of code listings, which Type 1 fonts such as NimbusMonL and Inconsolata do not flag as monospaced. Code counts
 # only as a word of the family, as in FiraCode, and never inside Unicode.
 MONOSPACED_NAME = re.compile(r"mono|nimbusmon|courier|consol|typewriter|(?-i:Code)|(?<![a-z])code|menlo"
@@ -164,7 +166,10 @@ def _title_size(spans: list[Span], options: dict) -> list[Finding]:
 
 
 def _embedding(spans: list[Span], kinds: dict[str, str]) -> list[Finding]:
-    """Return a warning for each font that is not embedded and a note for each Type 3 font."""
+    """Return a finding for each font that is not embedded and a note for each Type 3 font.
+
+    A font that is not embedded is a warning from one percent of the characters and a note below, as for the
+    labels of a figure."""
     total = sum(span.characters for span in spans)
     findings = []
     for name, kind in sorted(kinds.items()):
@@ -172,11 +177,13 @@ def _embedding(spans: list[Span], kinds: dict[str, str]) -> list[Finding]:
         # A font that draws no character, such as one listed only in the resources, changes nothing on the page.
         if not drawn:
             continue
-        share = _share(sum(span.characters for span in drawn), total)
+        characters = sum(span.characters for span in drawn)
+        share = _share(characters, total)
         if kind == "type3":
             findings.append(Finding(f"{CHECK}.type3", Severity.INFO, f"Type 3 font {name} ({share})", drawn[0].page))
         else:
-            findings.append(Finding(f"{CHECK}.not-embedded", Severity.WARNING, f"font {name} not embedded ({share})",
+            severity = Severity.WARNING if characters >= WARNED_SHARE * total else Severity.INFO
+            findings.append(Finding(f"{CHECK}.not-embedded", severity, f"font {name} not embedded ({share})",
                                     drawn[0].page))
     findings.sort(key=lambda finding: finding.page)
     return findings

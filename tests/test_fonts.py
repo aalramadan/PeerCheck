@@ -178,11 +178,21 @@ def test_drop_cap_and_rotated_stamp_are_not_taken_for_the_title(tmp_path):
     assert "fonts.title-size" not in {f.check for f in run(pdf, title_size=24)}
 
 
-def test_font_that_is_not_embedded_is_a_warning_with_its_share():
+def test_font_that_is_not_embedded_and_draws_under_one_percent_of_the_text_is_a_note_with_its_share():
     (finding,) = run(FONTS / "ieee-unembedded.pdf")
-    assert (finding.check, finding.severity, finding.page) == ("fonts.not-embedded", Severity.WARNING, 1)
+    assert (finding.check, finding.severity, finding.page) == ("fonts.not-embedded", Severity.INFO, 1)
     assert finding.message.startswith("font Helvetica not embedded (13 of ")
     assert SHARE.search(finding.message)
+
+
+def test_font_that_is_not_embedded_and_draws_one_percent_of_the_text_is_a_warning(tmp_path):
+    body = [("Flaky tests pass and fail on the same code.", 72, 72 + 12 * row, "tiro", 10, 0) for row in range(23)]
+    pdf = write_pdf(tmp_path / "label.pdf", *body, ("Result: 9", 72, 400, "helv", 10, 0))
+    found = {f.message.split(" not embedded")[0]: f.severity for f in run(pdf) if f.check == "fonts.not-embedded"}
+    assert found == {"font Times-Roman": Severity.WARNING, "font Helvetica": Severity.INFO}
+    pdf = write_pdf(tmp_path / "caption.pdf", *body, ("Result: 9 of 10", 72, 400, "helv", 10, 0))
+    found = {f.message.split(" not embedded")[0]: f.severity for f in run(pdf) if f.check == "fonts.not-embedded"}
+    assert found == {"font Times-Roman": Severity.WARNING, "font Helvetica": Severity.WARNING}
 
 
 def test_type3_font_is_an_info_note_with_its_share():
