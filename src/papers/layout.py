@@ -33,7 +33,8 @@ ABSTRACT = re.compile(r"\babstract\b", re.IGNORECASE)
 AFTER_ABSTRACT = re.compile(r"^(?:CCS Concepts|Additional Key Words and Phrases|ACM Reference Format|"
                             r"(?:(?:\d+|I)\.?\s+)?Introduction\s*$)", re.IGNORECASE | re.MULTILINE)
 # The heading of a first section of any name: 1, 1., or I. before its title, or 1 on a line above a title in capitals.
-FIRST_HEADING = re.compile(r"^(?:(?:1\.?|I\.)[ \t]+(?P<title>[^\W\d_][^\n,]*)|1\.?[ \t]*\n(?P<capitals>[^\W\d_][^\n,]*))$",
+# A title holds no digit, unlike a date such as 1 December 2026.
+FIRST_HEADING = re.compile(r"^(?:(?:1\.?|I\.)[ \t]+(?P<title>[^\W\d_][^\n,\d]*)|1\.?[ \t]*\n(?P<capitals>[^\W\d_][^\n,\d]*))$",
                            re.MULTILINE)
 # A numbered line above an abstract that names an institution, as 1 Example University or 4 Example Research.
 AFFILIATION = re.compile(r"universit|institut|laborator|\blabs?\b|college|school|academy|department|\bcent(?:er|re)\b|"

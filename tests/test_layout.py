@@ -432,6 +432,10 @@ def test_page_number_above_the_title_is_no_section_heading():
     assert not _lacks_abstract("1\n" + _first_page(10, 13))
 
 
+def test_date_above_the_title_is_no_section_heading():
+    assert not _lacks_abstract("1 December 2026\n" + _first_page(10, 13))
+
+
 def test_author_blocks_above_the_first_section_are_no_abstract():
     author = ("Jane Example\nDepartment of Computer Science and Engineering\nExample University\n"
               "Example City, Exampleland\njane@example.org\n")
