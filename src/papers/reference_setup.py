@@ -6,8 +6,10 @@ from __future__ import annotations
 import contextlib
 import datetime
 import gzip
+import os
 import shutil
 import sys
+import urllib.error
 import urllib.request
 import zlib
 from collections.abc import Iterator
@@ -24,7 +26,7 @@ from peercheck.progress import Progress
 try:
     import fcntl
 except ImportError:
-    # Windows has no such locks, therefore two setups at once are not told apart there.
+    # Windows has no such locks, therefore each run there writes the parts of its downloads into files of its own.
     fcntl = None
 
 DBLP_URL = "https://dblp.uni-trier.de/xml/dblp.xml.gz"
@@ -47,6 +49,8 @@ OLD_DAYS = 183
 RENEW = "peercheck --setup --refresh"
 # One run at a time downloads the data and builds the database in a cache folder, while it holds this file.
 SETUP_LOCK = "setup.lock"
+# The status of an answer to a range that starts past the end of the file.
+RANGE_PAST_END = 416
 
 
 def database_path(cache: Path) -> Path:
@@ -75,7 +79,7 @@ def install_tools(cache: Path | None = None, retraction_csv: Path | None = None,
         csv_file = cache / "retraction_watch.csv"
         if refresh or not csv_file.is_file():
             if retraction_csv:
-                partial = csv_file.with_name(csv_file.name + ".partial")
+                partial = _partial(csv_file)
                 shutil.copyfile(retraction_csv, partial)
                 partial.replace(csv_file)
             else:
@@ -171,27 +175,38 @@ def _refuse_download(what: str) -> None:
 
 
 def _fetch(url: str, target: Path, attempts: int = DOWNLOAD_ATTEMPTS) -> None:
-    """Download a public file of a published tool or dataset, resuming after a dropped connection.
+    """Download a public file of a published tool or dataset, going on after a dropped connection or a stopped run.
 
+    A part goes on only while the file on the server keeps the ETag or the date of the answer that started the part.
     The file replaces the target only once it is complete and starts as such a file does."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_name(target.name + ".partial")
-    partial.unlink(missing_ok=True)
+    partial = _partial(target)
+    validator_file = partial.with_name(f"{partial.name}.validator")
     expected = None
     for _ in range(attempts):
         done = partial.stat().st_size if partial.exists() else 0
-        headers = {"User-Agent": "PeerCheck"} | ({"Range": f"bytes={done}-"} if done else {})
+        validator = validator_file.read_text(encoding="utf-8") if done and validator_file.is_file() else ""
+        resuming = {"Range": f"bytes={done}-", "If-Range": validator} if validator else {}
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as response:
-                # A server that ignores the range sends the whole file again.
-                resumed = done and response.status == 206
+            request = urllib.request.Request(url, headers={"User-Agent": "PeerCheck", **resuming})
+            with urllib.request.urlopen(request, timeout=120) as response:
+                # A server sends the whole file again where it ignores the range or the file changed.
+                resumed = bool(resuming) and response.status == 206
+                if not resumed:
+                    done = 0
+                    _keep_validator(validator_file, response.headers)
                 length = response.headers.get("Content-Length")
-                expected = (done if resumed else 0) + int(length) if length else None
+                expected = done + int(length) if length else None
                 with partial.open("ab" if resumed else "wb") as handle:
-                    _copy(response, handle, target.name, expected, done if resumed else 0)
+                    _copy(response, handle, target.name, expected, done)
+        except urllib.error.HTTPError as exc:
+            if exc.code == RANGE_PAST_END:
+                partial.unlink(missing_ok=True)
+            continue
         except OSError:
             continue
         if expected is None or partial.stat().st_size >= expected:
+            validator_file.unlink(missing_ok=True)
             if not _looks_complete(partial, target.suffix):
                 partial.unlink()
                 raise tools.ToolError(f"{url} sent a page that is not the expected file; download the file in a "
@@ -199,9 +214,24 @@ def _fetch(url: str, target: Path, attempts: int = DOWNLOAD_ATTEMPTS) -> None:
             partial.replace(target)
             return
     size = partial.stat().st_size if partial.exists() else 0
-    partial.unlink(missing_ok=True)
     raise tools.ToolError(f"the download of {url} stopped after {size} of {expected or 'unknown'} bytes; "
-                          "run the setup again")
+                          "run the setup again, which goes on from there")
+
+
+def _partial(target: Path) -> Path:
+    """Return the file that holds a file of the setup until it is complete, the same in each run that holds the lock."""
+    return target.with_name(f"{target.name}.partial" if fcntl else f"{target.name}.{os.getpid()}.partial")
+
+
+def _keep_validator(path: Path, headers) -> None:
+    """Write beside a part the ETag or the date of the answer that starts it, which a later range asks to match."""
+    etag = headers.get("ETag") or ""
+    # If-Range takes a strong ETag only.
+    validator = etag if etag and not etag.startswith("W/") else headers.get("Last-Modified") or ""
+    if validator:
+        path.write_text(validator, encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)
 
 
 def _copy(response, handle, name: str, expected: int | None, done: int) -> None:
