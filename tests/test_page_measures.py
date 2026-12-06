@@ -61,14 +61,16 @@ def test_report_gives_the_findings_of_banal_under_the_icse_profile():
     assert "layout.body-font" in {finding.check for finding in port}
 
 
-def test_ten_point_body_font_reads_as_banal_reads_it_with_its_bias(tmp_path):
+def test_ten_point_body_font_reads_as_banal_reads_it_and_the_layout_gives_its_true_size(tmp_path):
     with pymupdf.open() as document:
         page = document.new_page(width=612, height=792)
         for line in range(56):
             page.insert_text((72, 72 + 12 * line), LINE, fontname="tiro", fontsize=10)
         document.save(tmp_path / "ten-point.pdf")
-    measured = layout.measure(page_measures.report(tmp_path / "ten-point.pdf"))
-    assert (measured.body_font, measured.leading) == (10.3, 12)
+    report = page_measures.report(tmp_path / "ten-point.pdf")
+    measured = layout.measure(report)
+    assert report["bodyfontsize"] == 10.3
+    assert (measured.body_font, measured.leading) == (10, 12)
 
 
 def test_unreadable_pdf_raises_the_error_of_banal():
