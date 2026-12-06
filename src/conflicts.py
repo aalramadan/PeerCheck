@@ -18,7 +18,10 @@ and of the committee.
   ratio of at least affiliation_min, which absorbs typing errors such as Stutgart. A strong word that
   many institutions share, such as normal or key, joins no two institutions that each hold a name the
   other affiliation lacks. A country, a generic word, a kind of unit, and a legal form, such as
-  laboratory or corporation, are no names.
+  laboratory or corporation, are no names. The parts after the institution that state no kind of
+  institution, such as Menlo Park, USA, are an address and join nothing, while a university named
+  by weak words keeps its next part, such as Berkeley. Where only weak words remain, a part that
+  states the institution, such as Stanford University beside a department, may match alone.
 - The CLOSET scripts (github.com/pchrszon/ec-closet-support, MIT) and the scripts of
   ISCA 2018 and ISCA 2021 (github.com/mdrumond/pc-chair-kit, github.com/hibagus/ISCA-2021-Script)
   flag co-authorship in dblp within a number of years. ec-closet-support counts a joint paper when
@@ -28,10 +31,8 @@ and of the committee.
   registered name on, one label below its public suffix in the Public Suffix List (publicsuffix.org,
   MPL-2.0), which the check reads from external/publicsuffix/, such as ubc.ca for cs.ubc.ca,
   ox.ac.uk for cs.ox.ac.uk, and etri.re.kr for mail.etri.re.kr. Alumni and noreply addresses, such
-  as a@alumni.example.edu, count as webmail. Two different institutional domains part two
-  affiliations that only look alike, such as two universities that share the name of a city. A person
-  with a webmail address takes the institutional domains that other people of the run give with the
-  same affiliation.
+  as a@alumni.example.edu, count as webmail. Two different institutional domains never part two
+  affiliations, since one institution may use several, such as a domain for students and one for staff.
 
 find_conflicts returns one Conflict per paper and PC member with every reason found, the strongest
 kind first in the order of KIND_ORDER and then by paper, and the rows function turns the conflicts
@@ -43,8 +44,9 @@ by more than the name, and two different IDs or ORCID iDs make two people even u
 author whose name several dblp people hold takes the dblp person who wrote with another author of
 the paper, where exactly one did. Any other such person is a possible co-author of a person whom dblp
 knows as one person, where a dblp person of the name wrote with that person within the window and at
-most POSSIBLE_MAX_RECORDS dblp people hold the name. Where
-both bear such a name, dblp_notes counts the pair.
+most POSSIBLE_MAX_RECORDS dblp people hold the name. A name that only a dblp disambiguation page
+holds counts the same way, through the papers of the page. Where both bear such a name, dblp_notes
+counts the pair.
 
 Options (profile key "conflicts"):
 
@@ -200,6 +202,13 @@ NAMELESS_WORDS = SHARED_WORDS | COUNTRY_WORDS | GENERIC_WORDS | UNIT_WORDS
 BASE_KINDS = frozenset(["academy", "college", "institute", "university"])
 # Commas, parentheses, slashes, and spaced dashes part an affiliation, such as a department from its university.
 PART_BREAK = re.compile(r"[,;()\[\]/|]|\s[-\u2013\u2014]\s")
+# The same breaks without parentheses, which part an affiliation into its institution, its units, and its address.
+SEGMENT_BREAK = re.compile(r"[,;/|]|\s[-\u2013\u2014]\s")
+# Words of a unit inside an institution, whose part of an affiliation states no institution.
+DEPARTMENT_WORDS = frozenset([
+    "chair", "departament", "departamento", "departement", "department", "dept", "dipartimento", "division",
+    "facolta", "facultad", "faculdade", "faculte", "faculty", "fakultat", "lehrstuhl", "school",
+])
 # The common domains of OpenReview's conflict code, then further webmail providers and, last, the member addresses
 # of societies.
 WEBMAIL = frozenset([
@@ -254,7 +263,6 @@ def find_conflicts(
     webmail = WEBMAIL | {domain.strip().lower() for domain in ([extra] if isinstance(extra, str) else extra)}
     advisor = int(settings["advisor_papers"] or 0)
     profiles = _Profiles(index, since, webmail)
-    profiles.learn_domains([*committee, *(author for group in authors.values() for author in group)])
     members = [profiles.of(member) for member in dict.fromkeys(committee)]
     places = _Affiliations([member.person.affiliation for member in members], int(settings["affiliation_min"]))
     shown = Progress("Papers compared with the committee", len(authors)) if progress else None
@@ -285,11 +293,15 @@ def find_conflicts(
 
 
 def rows(conflicts: list[Conflict]) -> list[dict[str, str]]:
-    """Return the conflicts as rows for a report, keyed by the names of COLUMNS, each reason after its kind."""
+    """Return the conflicts as rows for a report, keyed by the names of COLUMNS, each reason on a line after its kind.
+
+    Line breaks of the input, such as those of a cell of two lines, become spaces, so that each reason stays one line.
+    """
     return [
         dict(zip(COLUMNS, (
-            str(c.rank), str(c.paper_id), c.member.name, c.member.email, "; ".join(p.name for p in c.others),
-            "; ".join(c.kinds), c.matches, "\n".join(f"{kind}: {reason}" for kind, reason in c.reasons),
+            str(c.rank), str(c.paper_id), _one_line(c.member.name), _one_line(c.member.email),
+            "; ".join(_one_line(p.name) for p in c.others), "; ".join(c.kinds), _one_line(c.matches),
+            "\n".join(f"{kind}: {_one_line(reason)}" for kind, reason in c.reasons),
         )))
         for c in conflicts
     ]
@@ -398,8 +410,6 @@ class _Profile:
     person: Person
     email: str
     domain: str
-    # The institutional domain of the person, or else those that others of the run give with the same affiliation.
-    domains: frozenset[str]
     orcid: str
     pid: str
     sure: bool
@@ -412,8 +422,9 @@ class _Profile:
     works: dict[str, Publication]
     # The works of the window under each name of another author.
     partners: dict[str, list[Publication]]
-    # The person ID of the dblp person of each name of the candidates of an ambiguous name.
+    # The person ID of the dblp person or disambiguation page of each name of an ambiguous name.
     homonyms: dict[str, str]
+    pages: frozenset[str]
 
 
 class _Profiles:
@@ -424,16 +435,6 @@ class _Profiles:
         self.cache: dict[Person, _Profile] = {}
         self.coauthors: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
         self.homonym_works: dict[Person, dict[str, frozenset[str]]] = {}
-        self.affiliation_domains: dict[str, frozenset[str]] = {}
-
-    def learn_domains(self, people: Iterable[Person]) -> None:
-        """Keep the institutional domains that the people give with each affiliation."""
-        found: dict[str, set[str]] = {}
-        for person in people:
-            domain = self._institution(person.email)
-            if domain and fold(person.affiliation):
-                found.setdefault(fold(person.affiliation), set()).add(domain)
-        self.affiliation_domains = {affiliation: frozenset(domains) for affiliation, domains in found.items()}
 
     def of(self, person: Person) -> _Profile:
         """Return the profile of a person, whose dblp person ID is the one the index resolves or else the one given."""
@@ -445,13 +446,12 @@ class _Profiles:
             known = identity is not None and not ambiguous
             names = identity.names if identity is not None else ()
             candidates = identity.candidates if ambiguous else ()
-            domain = self._institution(person.email)
+            # A page beside dblp people of the name holds mostly the papers of others, so only a page alone counts.
+            pages = identity.pages if ambiguous and not candidates else ()
             self.cache[person] = _Profile(
                 person=person,
                 email=person.email.strip().lower(),
-                domain=domain,
-                domains=frozenset([domain]) if domain else self.affiliation_domains.get(fold(person.affiliation),
-                                                                                        frozenset()),
+                domain=self._institution(person.email),
                 orcid=parse_orcid(person.dblp),
                 pid=(identity.pid if known else "") or given,
                 sure=bool(given) or method in SURE_MATCHES,
@@ -460,7 +460,8 @@ class _Profiles:
                 names=names,
                 records=identity.records if ambiguous else 0,
                 candidates=candidates,
-                homonyms={name: pid for pid, held in candidates for name in held},
+                homonyms={name: pid for pid, held in (*candidates, *pages) for name in held},
+                pages=frozenset(pid for pid, _ in pages),
                 **self._dated(self.index.publications_of(person) if known else [], names),
             )
         return self.cache[person]
@@ -486,7 +487,7 @@ class _Profiles:
             return profile
         pid, names = fitting[0]
         return replace(profile, pid=pid, sure=True, method="name and co-authors", names=names, records=0,
-                       candidates=(), homonyms={}, **self._dated(self.index.publications_under(names), names))
+                       candidates=(), homonyms={}, pages=frozenset(), **self._dated(self.index.publications_under(names), names))
 
     def _wrote_with(self, pid: str, names: tuple[str, ...], exact: set[str], loose: set[str]) -> bool:
         if pid not in self.coauthors:
@@ -547,8 +548,7 @@ class _Affiliations:
 
 def _pair(author: _Profile, member: _Profile, since: int, places: _Affiliations, advisor: int) -> list[tuple[str, str]]:
     apart = bool(author.domain and member.domain and author.domain != member.domain)
-    parted = apart or bool(author.domains and member.domains and author.domains.isdisjoint(member.domains))
-    words = "" if parted else places.words(author.person.affiliation, member.person.affiliation)
+    words = places.words(author.person.affiliation, member.person.affiliation)
     same_domain = bool(author.domain) and author.domain == member.domain
     how = _tie(author, member, same_domain, words)
     if how:
@@ -625,6 +625,10 @@ def _match(profile: _Profile) -> str:
     return "not in dblp"
 
 
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
 def _counted(count: int, noun: str, plural: str = "") -> str:
     return f"{count:,} {noun if count == 1 else plural or noun + 's'}"
 
@@ -654,17 +658,24 @@ def _possible_coauthor(author: _Profile, member: _Profile, since: int) -> str:
 
 def _possible_reason(unsure: _Profile, certain: _Profile, fitting: dict[str, tuple[str, list[Publication]]],
                      since: int) -> str:
-    opening = f"{unsure.person.name} bears a name that {_counted(unsure.records, 'dblp person record')} hold"
+    opening = (f"{unsure.person.name} bears a name that {_counted(unsure.records, 'dblp person record')} "
+               f"{'holds' if unsure.records == 1 else 'hold'}")
     papers = {pid: sorted(set(joint), key=lambda p: (-(p.year or 0), p.key)) for pid, (_, joint) in fitting.items()}
     if len(fitting) == 1:
         (pid, (name, _)), joint = next(iter(fitting.items())), next(iter(papers.values()))
         listed = "; ".join(f"{p.title} ({p.year}, dblp {p.key})" for p in joint[:LISTED_PAPERS])
         more = f"; and {len(joint) - LISTED_PAPERS} more" if len(joint) > LISTED_PAPERS else ""
+        if pid in unsure.pages:
+            return (f"{opening}, and {'one of them' if unsure.records > 1 else 'that record'}, the dblp "
+                    f"disambiguation page {pid} ({name}) of several people, lists {_counted(len(joint), 'dblp paper')} "
+                    f"with {certain.person.name} since {since}: {listed}{more}; confirm whether {unsure.person.name} "
+                    f"wrote {'it' if len(joint) == 1 else 'them'}")
         return (f"{opening}, and one of them, dblp {pid} ({name}), wrote {_counted(len(joint), 'dblp paper')} with "
                 f"{certain.person.name} since {since}: {listed}{more}; confirm whether {unsure.person.name} is that "
                 "person")
     each = "; ".join(
-        f"dblp {pid} ({name}), {_counted(len(papers[pid]), 'dblp paper')}, the latest {papers[pid][0].title} "
+        f"{'the dblp disambiguation page' if pid in unsure.pages else 'dblp'} {pid} ({name}), "
+        f"{_counted(len(papers[pid]), 'dblp paper')}, the latest {papers[pid][0].title} "
         f"({papers[pid][0].year}, dblp {papers[pid][0].key})"
         for pid, (name, _) in sorted(fitting.items()))
     return (f"{opening}, and {len(fitting)} of them wrote with {certain.person.name} since {since}: {each}; confirm "
@@ -694,15 +705,29 @@ def _start(profile: _Profile) -> int:
 
 
 def _shared_words(text: str, subject: str, minimum: int) -> str:
-    seen = [_seen(word, text, subject, minimum) for word in _words(text)]
-    strong = sorted(label for label, weak in seen if label and not weak)
+    named = _named_words(text)
+    seen = {word: _seen(word, text, subject, minimum) for word in named}
+    strong = sorted(label for label, weak in seen.values() if label and not weak)
     if strong:
         return " ".join(strong)
-    return " ".join(sorted(label for label, _ in seen)) if seen and all(label for label, _ in seen) else ""
+    # A strong word outside the departments, such as Diego of San Diego, names what the subject lacks.
+    if any(not _weak(word) for words in _named_segments(text) if words.isdisjoint(DEPARTMENT_WORDS) for word in words):
+        return ""
+    # Where only weak words remain, the subject holds all of them or all of a part that states the institution, such
+    # as Stanford University beside a department, and these words hold more than the kinds of institution.
+    if named - SHARED_WORDS and all(label for label, _ in seen.values()):
+        return " ".join(sorted(label for label, _ in seen.values()))
+    for segment in _segments(text):
+        words = _words(segment)
+        if _kinds(words) & BASE_KINDS and words.isdisjoint(DEPARTMENT_WORDS) and words - SHARED_WORDS:
+            labels = [_seen(word, segment, subject, minimum)[0] for word in words]
+            if all(labels):
+                return " ".join(sorted(labels))
+    return ""
 
 
 def _seen(word: str, text: str, subject: str, minimum: int) -> tuple[str, bool]:
-    words, found = _words(text), _words(subject)
+    words, found = _words(text), _named_words(subject)
     rule = _rules().get(word, {})
     weak = _weak(word)
     same = found & {word} or (frozenset() if weak else _similar(word, found, minimum))
@@ -722,7 +747,7 @@ def _seen(word: str, text: str, subject: str, minimum: int) -> tuple[str, bool]:
                 # A weak word seen as one strong word, such as massachusetts as mit, counts as strong.
                 weak = weak and (" " in alternate or _weak(alternate))
                 break
-    return (label, weak) if label and _synced(rule.get("sync", ()), words, found) else ("", weak)
+    return (label, weak) if label and _synced(rule.get("sync", ()), words, _words(subject)) else ("", weak)
 
 
 def _similar(word: str, found: frozenset[str], minimum: int) -> frozenset[str]:
@@ -792,6 +817,32 @@ def _hosts(text: str, held: frozenset[str]) -> tuple[frozenset[str], ...]:
 def _nearest(parts: tuple[frozenset[str], ...], at: int) -> int | None:
     stated = [i for i, part in enumerate(parts) if _kinds(part) & BASE_KINDS]
     return min(stated, key=lambda i: (abs(i - at), i < at), default=None)
+
+
+@functools.cache
+def _named_segments(text: str) -> tuple[frozenset[str], ...]:
+    # The parts up to the institution and those that state one, without the address after it, such as Menlo Park, USA.
+    # A university named by weak words keeps its next part, such as Berkeley of University of California, Berkeley.
+    segments = [_words(segment) for segment in _segments(text)]
+    stated = [i for i, words in enumerate(segments) if _kinds(words) & BASE_KINDS]
+    named = [i for i, words in enumerate(segments) if words.isdisjoint(DEPARTMENT_WORDS)]
+    at = stated[0] if stated else named[0] if named else 0
+    kept = [i for i in range(len(segments)) if i <= at or i in stated]
+    after = stated[-1] + 1 if stated else len(segments)
+    if (after < len(segments) and segments[after].isdisjoint(DEPARTMENT_WORDS)
+            and all(_weak(word) for i in kept for word in segments[i])):
+        kept.append(after)
+    return tuple(segments[i] for i in kept)
+
+
+@functools.cache
+def _named_words(text: str) -> frozenset[str]:
+    return frozenset().union(*_named_segments(text))
+
+
+@functools.cache
+def _segments(text: str) -> tuple[str, ...]:
+    return tuple(segment for segment in SEGMENT_BREAK.split(text) if _words(segment))
 
 
 @functools.cache

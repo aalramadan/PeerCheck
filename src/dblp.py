@@ -19,8 +19,9 @@ A person matches dblp in one of four ways.
   while two plain names stay apart, such as Xue and Xu. A plain name that no person record holds
   also finds the other plain spelling of an umlaut, where ae, oe, ue, or aa stands before a
   consonant, such as Jorg for Joerg. Two names that both hold middle names name one person only
-  where a middle name of one starts as one of the other does, which keeps Mona Reza Farid apart
-  from Mona Amin Farid.
+  where a middle name of one equals one of the other or is its initial, or where the middle names
+  spell one word, which keeps Mona Reza Farid apart from Mona Amin Farid and Jun-Hyuk Kim apart
+  from Jun-Hyung Kim.
 - When several person records match, or a dblp disambiguation page holds the name, the affiliation
   notes of each record are compared with Person.affiliation by the method of ISCA-2021-Script
   (github.com/hibagus/ISCA-2021-Script, filter_affiliation, fuzzy partial ratio of at least 80),
@@ -28,7 +29,8 @@ A person matches dblp in one of four ways.
   partial ratio lets ETH fit the word Netherlands. An affiliation of three letters or fewer, such as
   UW, picks no record. One surviving record resolves the name. Otherwise the identity is ambiguous
   and keeps the names of every matching record, with their number, and each record apart, so that
-  the conflict check can pick the record that the co-authors of a paper point to.
+  the conflict check can pick the record that the co-authors of a paper point to. A disambiguation
+  page stays apart from these records, since it gathers the papers of several people.
 """
 
 from __future__ import annotations
@@ -99,6 +101,8 @@ class Identity:
     method: str = "no match"
     # The person ID and the names of each person record that an ambiguous name matches.
     candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # The person ID and the names of each disambiguation page that an ambiguous name matches.
+    pages: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass
@@ -330,7 +334,14 @@ def resolve(person: Person, found: PersonRecords) -> Identity:
     names = tuple(dict.fromkeys(name for r in ordered for name in r.names))
     # A disambiguation page gathers the papers of several people, so it never stands for one person.
     apart = tuple((r.pid, r.names) for r in ordered if not r.disambiguation)
-    return Identity(names=names, records=len(candidates), ambiguous=True, method="ambiguous name", candidates=apart)
+    pages = tuple((r.pid, r.names) for r in ordered if r.disambiguation)
+    return Identity(names=names, records=len(candidates), ambiguous=True, method="ambiguous name", candidates=apart,
+                    pages=pages)
+
+
+def _same_middle(one: str, other: str) -> bool:
+    """Return True if two middle names are equal or one is the initial of the other."""
+    return one == other or ((len(one) == 1 or len(other) == 1) and one[0] == other[0])
 
 
 def _fits(name: str, keys: tuple[str, ...], record: PersonRecord, spell: Callable[[str], tuple[str, ...]]) -> bool:
@@ -338,7 +349,8 @@ def _fits(name: str, keys: tuple[str, ...], record: PersonRecord, spell: Callabl
     middle = _name_words(base_name(name))[1]
     for other in record.names:
         theirs = _name_words(base_name(other))[1]
-        agree = not middle or not theirs or any(one[0] == word[0] for one in middle for word in theirs)
+        agree = (not middle or not theirs or "".join(middle) == "".join(theirs)
+                 or any(_same_middle(one, word) for one in middle for word in theirs))
         if agree and not set(keys).isdisjoint(spell(other)):
             return True
     return False

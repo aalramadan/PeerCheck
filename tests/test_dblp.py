@@ -201,6 +201,20 @@ class TestIdentity:
             ("Mona Reza Farid",), ("Mona Reza Farid",), ("Mona Amin Farid",), ("Mona Reza Farid", "Mona Amin Farid"),
         ]
 
+    def test_two_spelled_out_middle_names_fit_only_when_equal_or_one_is_the_initial_of_the_other(self, tmp_path):
+        dump = write_dump(
+            tmp_path,
+            '<www key="homepages/18/0001"><author>Jun-Hyung Quell</author></www>'
+            '<www key="homepages/18/0002"><author>Jun H. Quell</author></www>',
+        )
+        identity = build(Person("Jun-Hyuk", "Quell"), dump=dump).identity(Person("Jun-Hyuk", "Quell"))
+        assert (identity.names, identity.records, identity.method) == (("Jun H. Quell",), 1, "first and last name")
+
+    def test_middle_names_written_as_one_word_or_two_fit(self, tmp_path):
+        dump = write_dump(tmp_path, '<www key="homepages/18/0003"><author>Ana Maria Clara Quell</author></www>')
+        identity = build(Person("Ana MariaClara", "Quell"), dump=dump).identity(Person("Ana MariaClara", "Quell"))
+        assert identity.names == ("Ana Maria Clara Quell",)
+
     def test_full_name_that_one_record_holds_exactly_is_that_record_beside_shorter_forms(self, tmp_path):
         dump = write_dump(
             tmp_path,
@@ -246,6 +260,16 @@ class TestIdentity:
     def test_ambiguous_identity_keeps_each_dblp_person_apart(self):
         identity = build(Person("Ana", "Pérez")).identity(Person("Ana", "Pérez"))
         assert identity.candidates == (("22/2001", ("Ana Pérez 0001",)), ("22/2002", ("Ana Pérez 0002",)))
+
+    def test_disambiguation_page_of_an_ambiguous_name_stays_beside_its_people(self):
+        identity = build(Person("Ana", "Pérez")).identity(Person("Ana", "Pérez"))
+        assert (identity.records, identity.pages) == (3, (("22/2000", ("Ana Pérez",)),))
+
+    def test_name_that_only_a_disambiguation_page_holds_keeps_the_page(self, tmp_path):
+        dump = write_dump(tmp_path, '<www key="homepages/16/0000" publtype="disambiguation"><author>Ivo Quell</author></www>')
+        identity = build(Person("Ivo", "Quell"), dump=dump).identity(Person("Ivo", "Quell"))
+        assert (identity.ambiguous, identity.records, identity.candidates, identity.pages) == (
+            True, 1, (), (("16/0000", ("Ivo Quell",)),))
 
     def test_orcid_selects_the_person_record_that_holds_it(self, tmp_path):
         dump = write_dump(

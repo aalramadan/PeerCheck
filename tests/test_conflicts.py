@@ -166,7 +166,7 @@ class TestAffiliations:
         ("Northgate Normal University", "Northgate Normal Univ., School of Computing, Eastfield", "normal northgate"),
         ("East China Normal University, School of Music", "East China Normal University, Department of Astronomy",
          "normal"),
-        ("Northgate University, Key Laboratory of Networks", "Key Laboratory of Networks, Northgate University",
+        ("Key Laboratory of Networks, Northgate University", "Key Lab of Networks, Northgate University",
          "key northgate"),
         ("University of Hong Kong, Key Laboratory of Networks", "University of Hong Kong, Key Laboratory of Compilers",
          "key"),
@@ -196,6 +196,46 @@ class TestAffiliations:
     ])
     def test_a_unit_a_legal_form_a_country_or_a_generic_word_is_no_name_of_an_institution(self, word):
         assert conflicts.affiliation_match(f"Big Data {word}", "Northgate Big Data") == "big"
+
+    @pytest.mark.parametrize("first, second, words", [
+        ("Department of Computer Science, Stanford University", "School of Computing, Stanford University",
+         "stanford university"),
+        ("School of Computing, National University of Singapore",
+         "Department of Mathematics, National University of Singapore", "national singapore university"),
+        ("Department of Computer Science, University of Washington", "School of Computing, University of Washington",
+         "university washington"),
+        ("Stanford University, Stanford, CA, USA", "Department of Computer Science, Stanford University",
+         "stanford university"),
+    ])
+    def test_two_departments_of_a_university_named_by_common_words_match(self, first, second, words):
+        assert conflicts.affiliation_match(first, second) == words
+
+    @pytest.mark.parametrize("first, second", [
+        ("College of Computer Science, Northgate University", "College of Computer Science, Eastfield University"),
+        ("University of California, San Diego", "University of California, Berkeley"),
+        ("Department of Computer Science, Stanford University", "Department of Computer Science, Purdue University"),
+    ])
+    def test_common_words_of_a_department_never_join_two_universities(self, first, second):
+        assert conflicts.affiliation_match(first, second) == ""
+
+    @pytest.mark.parametrize("first, second", [
+        ("University of Northgate, Northgate, Eastshire, China", "Eastshire University, Northgate, Eastshire, China"),
+        ("Northgate Research, Menlo Park, USA", "University of Eastfield, College Park, MD, USA"),
+        ("International Research, Menlo Park, USA", "University of Eastfield, College Park, MD, USA"),
+        ("Westbrook Labs, Northgate, Eastshire", "Northgate University"),
+        ("Department of Physics, Westbrook University, Northgate", "Northgate Normal University, Northgate"),
+    ])
+    def test_a_place_of_an_address_never_joins_two_institutions(self, first, second):
+        assert conflicts.affiliation_match(first, second) == ""
+
+    @pytest.mark.parametrize("first, second, words", [
+        ("Northgate University, School of Music, Eastfield, China", "Northgate University, Westbrook", "northgate"),
+        ("University of Eastfield, Eastfield", "Eastfield University", "eastfield"),
+        ("Department of Physics, Northgate", "Northgate University", "northgate"),
+        ("National University of Northgate (NUN), Westbrook", "NUN, Eastfield", "nun"),
+    ])
+    def test_the_name_of_an_institution_still_matches_beside_an_address(self, first, second, words):
+        assert conflicts.affiliation_match(first, second) == words
 
     def test_a_weak_word_that_many_institutions_share_parts_no_short_form_from_its_long_form(self):
         words = conflicts.affiliation_match("Penn State University", "Pennsylvania State University")
@@ -339,30 +379,25 @@ class TestFindConflicts:
         member = Person("Yara", "Quell", "yq@gmail.com", dblp="0000-0001-0000-0002")
         assert conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS) == []
 
-    def test_different_institutional_domains_part_look_alike_universities(self):
-        author = Person("Ada", "One", "ada@nust.example", "University of Science and Technology of Northgate")
-        member = Person("Bo", "Two", "bo@nuest.example",
-                        "University of Electronic Science and Technology of Northgate")
-        assert conflicts.affiliation_match(author.affiliation, member.affiliation) == "northgate"
-        assert conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS) == []
-        webmail = Person("Bo", "Two", "bo@gmail.com", member.affiliation)
-        assert [c.kinds for c in conflicts.find_conflicts({1: [author]}, [webmail], options=OPTIONS)] == [
-            ("affiliation",)]
+    def test_different_institutional_domains_never_remove_an_affiliation_match(self):
+        author = Person("Ada", "One", "ada@u.northgate.example", "Northgate University")
+        member = Person("Bo", "Two", "bo@comp.ngu.example", "Northgate University (NGU)")
+        found = conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS)
+        assert [c.kinds for c in found] == [("affiliation",)]
 
-    def test_domain_of_a_colleague_parts_a_webmail_member_from_a_look_alike_university(self):
-        author = Person("Ada", "One", "ada@nust.example", "University of Science and Technology of Northgate")
-        webmail = Person("Bo", "Two", "bo@gmail.com", "University of Electronic Science and Technology of Northgate")
-        colleague = Person("Cy", "Three", "cy@nuest.example", webmail.affiliation)
-        found = conflicts.find_conflicts({1: [author], 2: [colleague]}, [webmail], options=OPTIONS)
-        assert [(c.paper_id, c.kinds) for c in found] == [(2, ("affiliation",))]
+    def test_one_person_under_two_institutional_addresses_stays_an_author(self):
+        author = Person("Ada", "One", "ada@u.northgate.example", "Northgate University")
+        member = Person("Ada", "One", "ada@comp.ngu.example", "Northgate University")
+        found = conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS)
+        assert [c.reasons[0] for c in found] == [
+            ("author", "Ada One is an author of the paper (same name and affiliation)")]
 
-    def test_domain_of_a_colleague_keeps_a_webmail_member_at_the_same_university(self):
-        author = Person("Ada", "One", "ada@nust.example", "University of Science and Technology of Northgate")
-        webmail = Person("Bo", "Two", "bo@gmail.com", "Univ. of Science and Technology of Northgate")
-        colleague = Person("Cy", "Three", "cy@cs.nust.example", webmail.affiliation)
-        found = conflicts.find_conflicts({1: [author]}, [webmail, colleague], options=OPTIONS)
-        assert [(c.member.name, c.kinds) for c in found] == [
-            ("Cy Three", ("email domain", "affiliation")), ("Bo Two", ("affiliation",))]
+    def test_domain_of_a_colleague_never_removes_the_affiliation_match_of_a_webmail_author(self):
+        webmail = Person("Ada", "One", "ada@gmail.com", "Northgate University")
+        colleague = Person("Cy", "Three", "cy@u.northgate.example", webmail.affiliation)
+        member = Person("Bo", "Two", "bo@comp.ngu.example", "Northgate University (NGU)")
+        found = conflicts.find_conflicts({1: [webmail], 2: [colleague]}, [member], options=OPTIONS)
+        assert [(c.paper_id, c.kinds) for c in found] == [(1, ("affiliation",)), (2, ("affiliation",))]
 
     def test_each_pair_of_affiliations_is_compared_once(self, monkeypatch):
         calls = []
@@ -386,11 +421,13 @@ class TestFindConflicts:
         assert [(c.others, c.kinds, len(c.reasons)) for c in found] == [((author,), ("email domain", "affiliation"), 2)]
 
 
-def papers_dump(folder: Path, papers: list[tuple[int | None, list[str]]]) -> Path:
-    """Write a dblp dump with one person record per author and one article per year and list of authors."""
+def papers_dump(folder: Path, papers: list[tuple[int | None, list[str]]], pages: tuple[str, ...] = ()) -> Path:
+    """Write a dblp dump with one person record per author, a disambiguation page for the names in pages, and one
+    article per year and list of authors."""
     people = sorted({author for _, authors in papers for author in authors})
-    records = [f'<www key="homepages/{number}"><author>{name}</author><title>Home Page</title></www>'
-               for number, name in enumerate(people)]
+    page = ' publtype="disambiguation"'
+    records = [f'<www key="homepages/{number}"{page if name in pages else ""}><author>{name}</author>'
+               "<title>Home Page</title></www>" for number, name in enumerate(people)]
     records += [f'<article key="journals/x/{number:03}">{"".join(f"<author>{a}</author>" for a in authors)}'
                 f"<title>Synthetic Study {number}.</title>{'' if year is None else f'<year>{year}</year>'}</article>"
                 for number, (year, authors) in enumerate(papers)]
@@ -474,6 +511,35 @@ class TestHomonyms:
         monkeypatch.setattr(conflicts, "POSSIBLE_MAX_RECORDS", 3)
         assert [kinds for _member, kinds, _reasons in self.reasons(tmp_path, papers, [self.AUTHOR], [self.PELL])
                 ] == [("possible co-author",)]
+
+    def test_name_limit_counts_only_the_dblp_people_whose_names_fit(self, tmp_path, monkeypatch):
+        papers = [(2025, ["Jae-Hoon Quellmar 0001", "Orin Pell"]), (2024, ["Jae-Hoon Quellmar 0002"]),
+                  (2024, ["Jae-Hyun Quellmar"]), (2024, ["Jae-Ho Quellmar"])]
+        monkeypatch.setattr(conflicts, "POSSIBLE_MAX_RECORDS", 2)
+        author = Person("Jae-Hoon", "Quellmar", "jae@northgate.example")
+        assert [kinds for _member, kinds, _reasons in self.reasons(tmp_path, papers, [author], [self.PELL])] == [
+            ("possible co-author",)]
+
+    def test_member_whom_only_a_disambiguation_page_holds_may_be_a_coauthor(self, tmp_path):
+        papers = [(2024, ["Dax Morrow", "Ilka Varn"])]
+        index = index_of(papers_dump(tmp_path, papers, pages=("Dax Morrow",)), [self.COAUTHOR, self.MORROW])
+        found = conflicts.find_conflicts({1: [self.COAUTHOR]}, [self.MORROW], index, options=OPTIONS)
+        assert [(c.member.name, c.reasons) for c in found] == [("Dax Morrow", (("possible co-author", (
+            "Dax Morrow bears a name that 1 dblp person record holds, and that record, the dblp disambiguation page 0 "
+            "(Dax Morrow) of several people, lists 1 dblp paper with Ilka Varn since 2023: Synthetic Study 0 (2024, "
+            "dblp journals/x/000); confirm whether Dax Morrow wrote it")),))]
+
+    def test_disambiguation_page_beside_dblp_people_of_the_name_gives_no_possible_coauthor(self, tmp_path):
+        papers = [(2024, ["Dax Morrow", "Ilka Varn"]), (2024, ["Dax Morrow 0001"])]
+        index = index_of(papers_dump(tmp_path, papers, pages=("Dax Morrow",)), [self.COAUTHOR, self.MORROW])
+        assert conflicts.find_conflicts({1: [self.COAUTHOR]}, [self.MORROW], index, options=OPTIONS) == []
+
+    def test_author_whom_only_a_disambiguation_page_holds_is_never_that_page(self, tmp_path):
+        papers = [(2024, ["Tavi Quellmar", "Ilka Varn"]), (2025, ["Tavi Quellmar", "Orin Pell"])]
+        index = index_of(papers_dump(tmp_path, papers, pages=("Tavi Quellmar",)),
+                         [self.AUTHOR, self.COAUTHOR, self.PELL])
+        found = conflicts.find_conflicts({1: [self.AUTHOR, self.COAUTHOR]}, [self.PELL], index, options=OPTIONS)
+        assert [c.kinds for c in found] == [("possible co-author",)]
 
     def test_note_counts_the_people_whose_name_too_many_dblp_people_hold(self, tmp_path, monkeypatch):
         papers = [(2025, ["Tavi Quellmar 0001", "Orin Pell"]), (2024, ["Tavi Quellmar 0002"]),
@@ -612,6 +678,14 @@ class TestRows:
             ("affiliation: Kim Doe (Testville University) and Jürgen Müller (University of Testville) share the words "
             "testville"),
         ]
+
+    def test_line_breaks_of_an_input_cell_fold_to_spaces_in_the_rows(self):
+        author = Person("Ada", "One", affiliation="Department of Computer Science\nNorthgate University")
+        member = Person("Bo", "Two\nThree", affiliation="School of Computing\r\nNorthgate University")
+        row = conflicts.rows(conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS))[0]
+        assert (row["PC member"], row["Reasons"]) == ("Bo Two Three", (
+            "affiliation: Bo Two Three (School of Computing Northgate University) and Ada One (Department of Computer "
+            "Science Northgate University) share the words northgate"))
 
     def test_conflicts_come_strongest_first_and_then_by_paper(self, index):
         ordered = conflicts.find_conflicts(AUTHORS, COMMITTEE, index, options=OPTIONS)
