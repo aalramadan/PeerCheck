@@ -14,6 +14,7 @@ from xml.sax.saxutils import escape
 import pytest
 
 from peercheck import profile as profile_module
+from peercheck import tools
 from peercheck.dblp_database import build
 from peercheck.findings import Severity
 from peercheck.models import Paper
@@ -100,7 +101,7 @@ def indexes(monkeypatch):
         monkeypatch.setitem(open_indexes.TITLE_SEARCHES, source, fake.title_search(source))
     monkeypatch.setattr(open_indexes, "PAUSES", (0.0, 0.0, 0.0))
     monkeypatch.setattr(references, "WORKERS", 1)
-    for name in ("CROSSREF_MAILTO", "OPENALEX_KEY"):
+    for name in ("CROSSREF_MAILTO", "OPENALEX_KEY", tools.OFFLINE):
         monkeypatch.delenv(name, raising=False)
     return fake
 
@@ -1493,3 +1494,12 @@ def test_cache_defaults_to_the_peercheck_cache_folder(monkeypatch, tmp_path):
     assert settings.database == tmp_path / "peercheck" / "dblp" / "dblp.sqlite"
     assert settings.retraction_csv == tmp_path / "peercheck" / "retraction_watch.csv"
     assert settings.index_cache == tmp_path / "peercheck" / "index-lookups.sqlite"
+
+
+def test_offline_switch_keeps_the_reference_check_from_its_online_lookups(monkeypatch):
+    monkeypatch.setenv(tools.OFFLINE, "1")
+    settings = references.settings_from({})
+    assert (settings.online, settings.online_titles) == (False, False)
+    monkeypatch.delenv(tools.OFFLINE)
+    settings = references.settings_from({})
+    assert (settings.online, settings.online_titles) == (True, True)

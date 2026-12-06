@@ -225,6 +225,7 @@ def settings_from(options: dict) -> Settings:
     """Resolve the options of a profile against the cache and the defaults."""
     cache = Path(options.get("cache") or tools.cache_dir()).expanduser()
     online, online_titles = (_switch(options, name) for name in ("online", "online_titles"))
+    online = online and not tools.offline()
     return Settings(
         online=online,
         online_titles=online and online_titles,

@@ -311,7 +311,7 @@ def run_canary(args: argparse.Namespace) -> int:
 
 
 def run_setup(args: argparse.Namespace) -> int:
-    """Download Hallucinator, the DBLP database, and the Retraction Watch list of the reference check."""
+    """Download the DBLP dump and the Retraction Watch list and build the DBLP database ahead of the first run."""
     for path in reference_setup.install_tools(tools.cache_dir(), args.retraction_csv, args.refresh):
         print(f"installed {path}")
     return 0

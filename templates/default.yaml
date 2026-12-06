@@ -58,8 +58,6 @@ checks:
   references:                                       # the reference check, which downloads its data at the first run
     online: true                                    # default true: look up online what the local DBLP copy lacks, false keeps the check offline
     online_titles: true                             # default true: send those titles online, false sends only their DOIs and arXiv IDs
-    timeout: 600                                    # default 600: the seconds before the lookups of one PDF stop, with ten more per reference for the online run
-    # local_corpus: ~/corpus                        # default none: a local corpus of Hallucinator with further known works
   fonts:
     title_tolerance: 1                              # default 1: the allowed difference from title_size in points
     # title_size: 24                                # default none: the title size in points that the venue asks for
