@@ -18,7 +18,10 @@ and of the committee.
   ratio of at least affiliation_min, which absorbs typing errors such as Stutgart. A strong word that
   many institutions share, such as normal or key, joins no two institutions that each hold a name the
   other affiliation lacks. A country, a generic word, a kind of unit, and a legal form, such as
-  laboratory or corporation, are no names.
+  laboratory or corporation, are no names. The parts after the institution that state no kind of
+  institution, such as Menlo Park, USA, are an address and join nothing, while a university named
+  by weak words keeps its next part, such as Berkeley. Where only weak words remain, a part that
+  states the institution, such as Stanford University beside a department, may match alone.
 - The CLOSET scripts (github.com/pchrszon/ec-closet-support, MIT) and the scripts of
   ISCA 2018 and ISCA 2021 (github.com/mdrumond/pc-chair-kit, github.com/hibagus/ISCA-2021-Script)
   flag co-authorship in dblp within a number of years. ec-closet-support counts a joint paper when
@@ -198,6 +201,13 @@ NAMELESS_WORDS = SHARED_WORDS | COUNTRY_WORDS | GENERIC_WORDS | UNIT_WORDS
 BASE_KINDS = frozenset(["academy", "college", "institute", "university"])
 # Commas, parentheses, slashes, and spaced dashes part an affiliation, such as a department from its university.
 PART_BREAK = re.compile(r"[,;()\[\]/|]|\s[-\u2013\u2014]\s")
+# The same breaks without parentheses, which part an affiliation into its institution, its units, and its address.
+SEGMENT_BREAK = re.compile(r"[,;/|]|\s[-\u2013\u2014]\s")
+# Words of a unit inside an institution, whose part of an affiliation states no institution.
+DEPARTMENT_WORDS = frozenset([
+    "chair", "departament", "departamento", "departement", "department", "dept", "dipartimento", "division",
+    "facolta", "facultad", "faculdade", "faculte", "faculty", "fakultat", "lehrstuhl", "school",
+])
 # The common domains of OpenReview's conflict code, then further webmail providers and, last, the member addresses
 # of societies.
 WEBMAIL = frozenset([
@@ -675,15 +685,29 @@ def _start(profile: _Profile) -> int:
 
 
 def _shared_words(text: str, subject: str, minimum: int) -> str:
-    seen = [_seen(word, text, subject, minimum) for word in _words(text)]
-    strong = sorted(label for label, weak in seen if label and not weak)
+    named = _named_words(text)
+    seen = {word: _seen(word, text, subject, minimum) for word in named}
+    strong = sorted(label for label, weak in seen.values() if label and not weak)
     if strong:
         return " ".join(strong)
-    return " ".join(sorted(label for label, _ in seen)) if seen and all(label for label, _ in seen) else ""
+    # A strong word outside the departments, such as Diego of San Diego, names what the subject lacks.
+    if any(not _weak(word) for words in _named_segments(text) if words.isdisjoint(DEPARTMENT_WORDS) for word in words):
+        return ""
+    # Where only weak words remain, the subject holds all of them or all of a part that states the institution, such
+    # as Stanford University beside a department, and these words hold more than the kinds of institution.
+    if named - SHARED_WORDS and all(label for label, _ in seen.values()):
+        return " ".join(sorted(label for label, _ in seen.values()))
+    for segment in _segments(text):
+        words = _words(segment)
+        if _kinds(words) & BASE_KINDS and words.isdisjoint(DEPARTMENT_WORDS) and words - SHARED_WORDS:
+            labels = [_seen(word, segment, subject, minimum)[0] for word in words]
+            if all(labels):
+                return " ".join(sorted(labels))
+    return ""
 
 
 def _seen(word: str, text: str, subject: str, minimum: int) -> tuple[str, bool]:
-    words, found = _words(text), _words(subject)
+    words, found = _words(text), _named_words(subject)
     rule = _rules().get(word, {})
     weak = _weak(word)
     same = found & {word} or (frozenset() if weak else _similar(word, found, minimum))
@@ -703,7 +727,7 @@ def _seen(word: str, text: str, subject: str, minimum: int) -> tuple[str, bool]:
                 # A weak word seen as one strong word, such as massachusetts as mit, counts as strong.
                 weak = weak and (" " in alternate or _weak(alternate))
                 break
-    return (label, weak) if label and _synced(rule.get("sync", ()), words, found) else ("", weak)
+    return (label, weak) if label and _synced(rule.get("sync", ()), words, _words(subject)) else ("", weak)
 
 
 def _similar(word: str, found: frozenset[str], minimum: int) -> frozenset[str]:
@@ -773,6 +797,32 @@ def _hosts(text: str, held: frozenset[str]) -> tuple[frozenset[str], ...]:
 def _nearest(parts: tuple[frozenset[str], ...], at: int) -> int | None:
     stated = [i for i, part in enumerate(parts) if _kinds(part) & BASE_KINDS]
     return min(stated, key=lambda i: (abs(i - at), i < at), default=None)
+
+
+@functools.cache
+def _named_segments(text: str) -> tuple[frozenset[str], ...]:
+    # The parts up to the institution and those that state one, without the address after it, such as Menlo Park, USA.
+    # A university named by weak words keeps its next part, such as Berkeley of University of California, Berkeley.
+    segments = [_words(segment) for segment in _segments(text)]
+    stated = [i for i, words in enumerate(segments) if _kinds(words) & BASE_KINDS]
+    named = [i for i, words in enumerate(segments) if words.isdisjoint(DEPARTMENT_WORDS)]
+    at = stated[0] if stated else named[0] if named else 0
+    kept = [i for i in range(len(segments)) if i <= at or i in stated]
+    after = stated[-1] + 1 if stated else len(segments)
+    if (after < len(segments) and segments[after].isdisjoint(DEPARTMENT_WORDS)
+            and all(_weak(word) for i in kept for word in segments[i])):
+        kept.append(after)
+    return tuple(segments[i] for i in kept)
+
+
+@functools.cache
+def _named_words(text: str) -> frozenset[str]:
+    return frozenset().union(*_named_segments(text))
+
+
+@functools.cache
+def _segments(text: str) -> tuple[str, ...]:
+    return tuple(segment for segment in SEGMENT_BREAK.split(text) if _words(segment))
 
 
 @functools.cache

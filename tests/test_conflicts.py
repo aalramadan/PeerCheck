@@ -166,7 +166,7 @@ class TestAffiliations:
         ("Northgate Normal University", "Northgate Normal Univ., School of Computing, Eastfield", "normal northgate"),
         ("East China Normal University, School of Music", "East China Normal University, Department of Astronomy",
          "normal"),
-        ("Northgate University, Key Laboratory of Networks", "Key Laboratory of Networks, Northgate University",
+        ("Key Laboratory of Networks, Northgate University", "Key Lab of Networks, Northgate University",
          "key northgate"),
         ("University of Hong Kong, Key Laboratory of Networks", "University of Hong Kong, Key Laboratory of Compilers",
          "key"),
@@ -196,6 +196,46 @@ class TestAffiliations:
     ])
     def test_a_unit_a_legal_form_a_country_or_a_generic_word_is_no_name_of_an_institution(self, word):
         assert conflicts.affiliation_match(f"Big Data {word}", "Northgate Big Data") == "big"
+
+    @pytest.mark.parametrize("first, second, words", [
+        ("Department of Computer Science, Stanford University", "School of Computing, Stanford University",
+         "stanford university"),
+        ("School of Computing, National University of Singapore",
+         "Department of Mathematics, National University of Singapore", "national singapore university"),
+        ("Department of Computer Science, University of Washington", "School of Computing, University of Washington",
+         "university washington"),
+        ("Stanford University, Stanford, CA, USA", "Department of Computer Science, Stanford University",
+         "stanford university"),
+    ])
+    def test_two_departments_of_a_university_named_by_common_words_match(self, first, second, words):
+        assert conflicts.affiliation_match(first, second) == words
+
+    @pytest.mark.parametrize("first, second", [
+        ("College of Computer Science, Northgate University", "College of Computer Science, Eastfield University"),
+        ("University of California, San Diego", "University of California, Berkeley"),
+        ("Department of Computer Science, Stanford University", "Department of Computer Science, Purdue University"),
+    ])
+    def test_common_words_of_a_department_never_join_two_universities(self, first, second):
+        assert conflicts.affiliation_match(first, second) == ""
+
+    @pytest.mark.parametrize("first, second", [
+        ("University of Northgate, Northgate, Eastshire, China", "Eastshire University, Northgate, Eastshire, China"),
+        ("Northgate Research, Menlo Park, USA", "University of Eastfield, College Park, MD, USA"),
+        ("International Research, Menlo Park, USA", "University of Eastfield, College Park, MD, USA"),
+        ("Westbrook Labs, Northgate, Eastshire", "Northgate University"),
+        ("Department of Physics, Westbrook University, Northgate", "Northgate Normal University, Northgate"),
+    ])
+    def test_a_place_of_an_address_never_joins_two_institutions(self, first, second):
+        assert conflicts.affiliation_match(first, second) == ""
+
+    @pytest.mark.parametrize("first, second, words", [
+        ("Northgate University, School of Music, Eastfield, China", "Northgate University, Westbrook", "northgate"),
+        ("University of Eastfield, Eastfield", "Eastfield University", "eastfield"),
+        ("Department of Physics, Northgate", "Northgate University", "northgate"),
+        ("National University of Northgate (NUN), Westbrook", "NUN, Eastfield", "nun"),
+    ])
+    def test_the_name_of_an_institution_still_matches_beside_an_address(self, first, second, words):
+        assert conflicts.affiliation_match(first, second) == words
 
     def test_a_weak_word_that_many_institutions_share_parts_no_short_form_from_its_long_form(self):
         words = conflicts.affiliation_match("Penn State University", "Pennsylvania State University")
