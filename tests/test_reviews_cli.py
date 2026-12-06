@@ -19,6 +19,7 @@ REVIEWS = FIXTURES / "easychair" / "reviews.csv"
 def _venue(tmp_path: Path, editlens_on: bool = False, canary_on: bool = True, cocodet_on: bool = False) -> str:
     """Write a template whose only keys are the canary check and the detectors asked for."""
     path = tmp_path / "venue.yaml"
+    path.parent.mkdir(exist_ok=True)
     path.write_text("name: Test\nsource: https://example.org\nformat:\n  style: IEEE\n  paper_size: [792, 612]\n"
                     "  columns: 2\n  main_pages: 10\n  reference_pages: 2\nchecks:\n"
                     + ("  canary:\n" if canary_on else "") + ("  cocodet:\n" if cocodet_on else "")
@@ -133,6 +134,18 @@ def test_a_second_run_labels_no_review_that_the_first_run_labeled(tmp_path, monk
     assert cli.main([str(REVIEWS), "--template", venue, "--out", str(out)]) == 0
     assert labeled == [] and _rows(out) == first
     assert out.with_suffix(".resume.jsonl").is_file()
+
+
+def test_a_run_without_editlens_keeps_the_saved_editlens_verdicts(tmp_path, monkeypatch):
+    labeled: list[str] = []
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in(labeled))
+    out = tmp_path / "reviews.csv"
+    with_lens = _venue(tmp_path / "with", editlens_on=True, canary_on=False)
+    assert cli.main([str(REVIEWS), "--template", with_lens, "--out", str(out)]) == 0
+    assert cli.main([str(REVIEWS), "--template", _venue(tmp_path, canary_on=False), "--out", str(out)]) == 0
+    labeled.clear()
+    assert cli.main([str(REVIEWS), "--template", with_lens, "--out", str(out)]) == 0
+    assert labeled == []
 
 
 def test_a_detector_whose_key_the_template_leaves_out_does_not_run(tmp_path, monkeypatch):
