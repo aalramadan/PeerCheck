@@ -293,11 +293,40 @@ def test_review_csv_column_without_any_value_counts_as_no_score(tmp_path):
     assert review.scores == {"Overall evaluation": "2"}
 
 
-def test_review_csv_without_a_paper_column_is_refused(tmp_path):
+def test_review_csv_without_a_paper_column_is_refused_with_the_columns_it_has(tmp_path):
     path = tmp_path / "reviews.csv"
     path.write_text("title,Overall merit\nA paper,3\n")
-    with pytest.raises(inputs.InputError, match="column paper"):
+    with pytest.raises(inputs.InputError, match="no column of paper numbers.*Its columns are title, Overall merit"):
         inputs.read_reviews(path)
+
+
+@pytest.mark.parametrize("header", ["Submission #,Review ID,Comments for authors", "SUBMISSION,Review #,Comments for authors",
+                                    "Paper ID,review number,Comments for authors"])
+def test_review_columns_under_their_common_names_in_any_case_are_read(tmp_path, header):
+    path = tmp_path / "reviews.csv"
+    path.write_text(f"{header}\n12,A,The evaluation lacks a baseline.\n")
+    (review,) = inputs.read_reviews(path)
+    assert (review.review_id, review.paper_id, review.author_text) == ("12A", 12, "The evaluation lacks a baseline.")
+
+
+def test_reviewer_columns_under_their_common_names_name_the_reviewer(tmp_path):
+    path = tmp_path / "reviews.csv"
+    path.write_text("Paper,Review,Reviewer Name,Reviewer Email,Comments for authors\n"
+                    "12,A,Jane Roe,jane@example.org,The evaluation lacks a baseline.\n")
+    (review,) = inputs.read_reviews(path)
+    assert (review.reviewer.last, review.reviewer.email) == ("Roe", "jane@example.org")
+    assert review.author_text == "The evaluation lacks a baseline."
+
+
+def test_a_score_column_with_one_long_value_stays_a_score_and_names_its_review(tmp_path, capsys):
+    rows = [f"{paper},A,{paper % 5 - 2},The paper {paper} is fine." for paper in range(1, 41)]
+    rows[16] = '17,A,"2, but the authors should first fix the evaluation before anyone can judge it",The paper is fine.'
+    path = tmp_path / "reviews.csv"
+    path.write_text("paper,review,Overall evaluation,Comments for authors\n" + "\n".join(rows) + "\n")
+    reviews = inputs.read_reviews(path)
+    assert [r.author_text for r in reviews[15:18]] == ["The paper 16 is fine.", "The paper is fine.", "The paper 18 is fine."]
+    assert reviews[16].scores["Overall evaluation"].startswith("2, but")
+    assert "The value of review 17A in the column Overall evaluation is no score" in capsys.readouterr().err
 
 
 def test_hotcrp_review_numbers_are_kept_apart_from_the_paper_number(tmp_path):
@@ -349,11 +378,36 @@ def test_review_export_skips_rows_without_values(tmp_path):
     assert [review.review_id for review in inputs.read_reviews(path)] == ["12A"]
 
 
-def test_review_csv_without_a_review_column_is_refused(tmp_path):
+def test_a_column_of_short_answers_with_one_question_stays_text(tmp_path):
+    rows = [f"{paper},A,No" for paper in range(1, 41)]
+    rows[16] = "17,A,Does the tool run on Windows?"
     path = tmp_path / "reviews.csv"
-    path.write_text("paper,title,Comments for authors\n12,A Paper,The evaluation lacks a baseline.\n")
-    with pytest.raises(inputs.InputError, match="column review"):
-        inputs.read_reviews(path)
+    path.write_text("paper,review,Questions for authors\n" + "\n".join(rows) + "\n")
+    reviews = inputs.read_reviews(path)
+    assert reviews[16].author_text == "Does the tool run on Windows?" and reviews[16].scores == {}
+
+
+def test_reviews_without_a_review_column_are_lettered_in_order_for_each_paper(tmp_path):
+    path = tmp_path / "reviews.csv"
+    path.write_text("paper,title,Comments for authors\n12,A Paper,The evaluation lacks a baseline.\n"
+                    "13,B Paper,The study is sound.\n12,A Paper,The writing is clear.\n")
+    assert [review.review_id for review in inputs.read_reviews(path)] == ["12A", "13A", "12B"]
+
+
+def test_a_missing_closing_quote_that_merges_two_reviews_is_reported(tmp_path, capsys):
+    path = tmp_path / "reviews.csv"
+    path.write_text('paper,review,Overall evaluation,Comments for authors\n3,A,1,"The paper is fine.\n'
+                    '4,A,2,"The evaluation lacks a baseline, and the data are old."\n5,A,1,"Accept."\n')
+    assert [review.review_id for review in inputs.read_reviews(path)] == ["3A", "5A"]
+    assert "the text of review 3A holds a line that starts like a row of its own" in capsys.readouterr().err
+
+
+def test_a_line_of_numbers_inside_a_review_is_no_sign_of_a_missing_quote(tmp_path, capsys):
+    path = tmp_path / "reviews.csv"
+    path.write_text('paper,review,Overall evaluation,Comments for authors\n'
+                    '3,A,1,"The tool fails on three projects:\n2, 7, and 9."\n')
+    inputs.read_reviews(path)
+    assert capsys.readouterr().err == ""
 
 
 def test_review_text_in_the_review_column_is_reported(tmp_path, capsys):

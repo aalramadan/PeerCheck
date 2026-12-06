@@ -7,6 +7,7 @@ import csv
 import io
 import re
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from itertools import chain, repeat
 from pathlib import Path
@@ -29,11 +30,21 @@ OPTIONAL_COLUMNS = ("email", "affiliation", "dblp")
 # and fields that name the committee before any author, such as Comments for PC but not Comments for authors and PC.
 COMMITTEE_ONLY = re.compile(r"confidential|private|"
                             r"^(?:(?!authors?\b).)*\b(?:program committee|pc|chairs?|ac|area chair)\b", re.IGNORECASE)
-# The fixed columns of a HotCRP review CSV export; every other column is a field of the review form.
-HOTCRP_COLUMNS = ("paper", "title", "review", "reviewername", "email")
+# The fixed columns of a review file under the names of the HotCRP review export and their common other names, in
+# any case; every other column is a field of the review form.
+REVIEW_COLUMNS = {
+    "paper": HEADER_ALIASES["paper"],
+    "review": ("review", "review id", "review #", "review number", "review no.", "review ordinal"),
+    "title": ("title", "paper title", "submission title"),
+    "reviewername": ("reviewername", "reviewer", "reviewer name", "member name", "pc member"),
+    "email": ("email", "reviewer email", "e-mail", "member email"),
+}
+# The share of the values of a field that are scores, at or above which the field counts as a score.
+SCORE_SHARE = 0.95
 # A score, a number with an optional sign or a letter, with an optional description after a period, such as -2 or
 # "3. Weak accept". A short sentence, such as "No questions.", stays text.
 SCORE_VALUE = re.compile(r"[-+]?[0-9A-Za-z]{1,2}(\. [^\n]{0,60})?")
+NUMBER_SCORE = re.compile(r"[-+]?[0-9]")
 EXCEL_SUFFIXES = (".xlsx", ".xlsm", ".xls")
 # A paper ID as a spreadsheet may write it, such as 7, #7, 7.0, or 1,234 and 1 234 with a thousands separator.
 PAPER_ID = re.compile(r"#?(\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\.0+)?")
@@ -166,10 +177,11 @@ def read_people(path: Path, with_paper: bool) -> dict[int, list[Person]] | list[
 def read_reviews(path: Path) -> list[Review]:
     """Read the reviews of a CSV file, one review per row, in the form of the review export of HotCRP.
 
-    The columns paper and review (the review ID, such as A or 12A) are required, and the columns title,
-    reviewername, and email, where the reviewer may be named, are optional. Every other column is a field of the
-    review form. A field whose values are all short scores, such as 3 or B, counts as a score. Any other field counts
-    as text, and the text fields meant for the program committee stay out of the text for the authors.
+    The column of the paper numbers, such as paper or Submission #, is required. The review column (the review ID,
+    such as A or 12A) is optional, and without it the reviews of each paper are lettered A, B, C in their order. The
+    columns title, reviewername, and email, where the reviewer may be named, are optional. Every other column is a field
+    of the review form. A field whose values are nearly all short scores, such as 3 or B, counts as a score. Any other
+    field counts as text, and the text fields meant for the program committee stay out of the text for the authors.
     """
     if path.is_dir():
         raise InputError(f"{path} is a folder; --reviews takes the CSV file of the reviews")
@@ -178,20 +190,20 @@ def read_reviews(path: Path) -> list[Review]:
         raise InputError(f"{path.name} is no CSV file; --reviews takes the CSV file of the reviews, whose columns the "
                          "README shows")
     lines = [line for line in _csv_rows(path) if any(line)]
-    # The fixed columns may be capitalized, such as Paper, while the fields keep their names for the report.
-    header = [name.lower() if name.lower() in HOTCRP_COLUMNS else name for name in lines[0]] if lines else []
-    missing = [name for name in ("paper", "review") if name not in header]
-    if missing:
-        raise InputError(f"{path.name} is no review export: it lacks the column {' and the column '.join(missing)}")
+    header = _review_header(lines)
+    if lines and "paper" not in header:
+        raise InputError(f"{path.name} has no column of paper numbers, such as paper or Submission #. Its columns are "
+                         f"{', '.join(name for name in lines[0] if name)}.")
     rows = [_keyed_row(header, line) for line in lines[1:]]
-    fields = [name for name in rows[0] if name not in HOTCRP_COLUMNS] if rows else []
-    scores = [name for name in fields if any(row[name] for row in rows)
-              and all(SCORE_VALUE.fullmatch(row[name]) for row in rows if row[name])]
+    fields = [name for name in header if name and name not in REVIEW_COLUMNS]
+    scores = [name for name in fields if _is_score(row[name] for row in rows)]
+    letters: Counter[str] = Counter()
     reviews = []
     for number, row in enumerate(rows, start=1):
+        letters[row["paper"]] += 1
         texts = {name: _clean(row[name]) for name in fields if name not in scores}
         reviews.append(Review(
-            review_id=_review_id(row["paper"], row["review"], number),
+            review_id=_review_id(row["paper"], row.get("review") or _letters(letters[row["paper"]]), number),
             paper_id=_paper_id(row["paper"]),
             title=row.get("title", ""),
             source=path.name,
@@ -200,10 +212,71 @@ def read_reviews(path: Path) -> list[Review]:
             author_text="\n\n".join(value for name, value in texts.items() if value and not COMMITTEE_ONLY.search(name)),
             reviewer=_named_person(row.get("reviewername", ""), row.get("email", "")),
         ))
-    if not any(review.author_text for review in reviews) and any(len(row["review"].split()) > 1 for row in rows):
+    for name in scores:
+        for review in reviews:
+            if review.scores[name] and not SCORE_VALUE.fullmatch(review.scores[name]):
+                print(f"{path.name}: The value of review {review.review_id} in the column {name} is no score, while "
+                      "nearly all others are. It stays out of the review text.", file=sys.stderr)
+    _report_merged_rows(path, reviews, len(header))
+    if not any(review.author_text for review in reviews) and any(len(row.get("review", "").split()) > 1 for row in rows):
         print(f"{path.name}: the column review holds text, while it is meant for the review ID, such as A; put the "
               "text in a column of its own, such as Comments for authors", file=sys.stderr)
     return reviews
+
+
+def _review_header(lines: list[list[str]]) -> list[str]:
+    """Return the header of a review file with each fixed column under its HotCRP name and the fields as written."""
+    names = lines[0] if lines else []
+    lowered = [name.strip().lower() for name in names]
+    header = list(names)
+    taken: set[int] = set()
+    for key, aliases in REVIEW_COLUMNS.items():
+        places = [place for place, name in enumerate(lowered) if name in aliases and place not in taken]
+        # A title column may be named Paper beside the column of the numbers, such as # in an export of EasyChair.
+        places.sort(key=lambda place: (key == "paper" and sum(
+            _paper_id(line[place] if place < len(line) else "") is None for line in lines[1:]),
+            aliases.index(lowered[place])))
+        if places:
+            header[places[0]] = key
+            taken.add(places[0])
+    return header
+
+
+def _is_score(values) -> bool:
+    filled = [value for value in values if value]
+    scores = [value for value in filled if SCORE_VALUE.fullmatch(value)]
+    if not filled or len(scores) == len(filled):
+        return bool(filled)
+    # Beside a value of another form, only numbers count, since short answers such as No also look like scores.
+    return len(scores) >= SCORE_SHARE * len(filled) and all(NUMBER_SCORE.match(value) for value in scores)
+
+
+def _letters(number: int) -> str:
+    """Return the letters of the review of a paper in that place, such as A for 1 and AA for 27."""
+    letters = ""
+    while number:
+        number, rest = divmod(number - 1, 26)
+        letters = chr(ord("A") + rest) + letters
+    return letters
+
+
+def _report_merged_rows(path: Path, reviews: list[Review], columns: int) -> None:
+    # A text cell whose closing quote is missing takes in the rows below it up to the next quote.
+    for review in reviews:
+        for value in review.fields.values():
+            line = next((line for line in value.splitlines()[1:] if _starts_a_row(line, columns)), None)
+            if line is not None:
+                print(f"{path.name}: the text of review {review.review_id} holds a line that starts like a row of its "
+                      f"own, {line[:40]!r}. A closing quote may be missing, which merges two rows into one review.",
+                      file=sys.stderr)
+                break
+
+
+def _starts_a_row(line: str, columns: int) -> bool:
+    cells = next(csv.reader([line], delimiter=max(",;\t", key=line.count)))
+    # A spreadsheet writes no space after a delimiter, unlike a sentence such as "2, 7, and 9."
+    return (len(cells) >= min(columns, 3) and _paper_id(cells[0]) is not None and len(cells[1].split()) <= 1
+            and not cells[1][:1].isspace())
 
 
 def id_column(rows: list[dict[str, str]], override: str | None = None) -> str | None:
