@@ -1193,6 +1193,26 @@ def test_openalex_record_under_half_of_a_title_confirms_a_reference_with_one_wro
     assert not by_check(findings, "references.not-found")
 
 
+def test_answers_for_parts_of_titles_are_read_once_for_all_references():
+    class CountedAnswers(list):
+        reads = 0
+
+        def __iter__(self):
+            CountedAnswers.reads += 1
+            return super().__iter__()
+
+    class EmptyIndex:
+        def works(self, source, questions, progress=None):
+            return CountedAnswers([] for _question in questions)
+
+    refs = [references.Reference(number=number, title=f"A made-up study of topic {number} in eight words",
+                                 text=f"A. Quill. A made-up study of topic {number} in eight words. In Proc. ICSE, 2020.",
+                                 status="not_found", authors=("A. Quill",)) for number in range(20)]
+    answers = references._confirmed_by_title(refs, EmptyIndex(), "OpenAlex", references._is_reported, halves=True)
+    assert CountedAnswers.reads == 2
+    assert all(answer.status == "not_found" and answer.answered == ("OpenAlex",) for answer in answers)
+
+
 def test_title_of_five_to_seven_words_goes_to_openalex_also_as_its_first_and_its_last_four_words(tmp_path, cache,
                                                                                                 monkeypatch, indexes):
     title = "A made-up title on stable patches"

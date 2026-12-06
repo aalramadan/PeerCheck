@@ -669,8 +669,11 @@ def _confirmed_by_title(refs: list[Reference], lookups: IndexLookups, source: st
     parts = [(index, part) for index in again for part in _halves(refs[index].title)]
     found = _works(lookups, source, [_question(refs[index], part) for index, part in parts],
                    f"Looking up parts of titles in {source}")
+    by_reference: dict[int, list] = collections.defaultdict(list)
+    for (index, _part), works in zip(parts, found):
+        by_reference[index].append(works)
     for index in again:
-        answered = [works for (place, _part), works in zip(parts, found) if place == index]
+        answered = by_reference[index]
         answers[index] = (_asked(refs[index], source) if None in answered else
                           _index_answer(answers[index], [work for works in answered for work in works], source))
     return answers
