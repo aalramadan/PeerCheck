@@ -114,12 +114,14 @@ def test_code_listing_in_a_monospaced_font_is_no_main_text(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["NimbusMonL-Regu", "Inconsolatazi4-Regular", "SFTT0800", "LMMono10-Regular",
-                                  "SourceCodePro-Regular", "DejaVuSansMono"])
+                                  "SourceCodePro-Regular", "DejaVuSansMono", "FiraCode-Regular", "CodeNewRoman",
+                                  "source-code-pro"])
 def test_fonts_of_code_listings_count_as_monospaced_by_name(name):
     assert fonts.MONOSPACED_NAME.search(name)
 
 
-@pytest.mark.parametrize("name", ["NimbusRomNo9L-Regu", "LinLibertineT", "TimesNewRomanPSMT", "CMR10"])
+@pytest.mark.parametrize("name", ["NimbusRomNo9L-Regu", "LinLibertineT", "TimesNewRomanPSMT", "CMR10",
+                                  "ArialUnicodeMS", "LucidaSansUnicode", "Arial-Unicode-Bold"])
 def test_fonts_of_prose_do_not_count_as_monospaced(name):
     assert not fonts.MONOSPACED_NAME.search(name)
 
