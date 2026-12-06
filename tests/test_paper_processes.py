@@ -80,7 +80,11 @@ def _gone(pid: int) -> bool:
     except ProcessLookupError:
         return True
     state = Path(f"/proc/{pid}/stat")
-    return state.is_file() and state.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0] == "Z"
+    try:
+        return state.is_file() and state.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        # The process ended between the signal above and the read of its state.
+        return True
 
 
 def _all_gone(pids, seconds: float = 20) -> bool:
