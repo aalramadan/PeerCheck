@@ -22,6 +22,7 @@ or professional setting", therefore an EditLens label is only a note in the repo
 
 from __future__ import annotations
 
+import inspect
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,17 +32,15 @@ from huggingface_hub import get_token, snapshot_download
 from huggingface_hub.errors import GatedRepoError
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
+from peercheck.papers.saved_results import digest
 from peercheck.reviews.cocodet import batches
 from peercheck.reviews.short_reviews import count_words
 
 MODEL_REPO = "pangram/editlens_roberta-large"
 MODEL_REVISION = "f93e1ace74528cfb48f337ab2fe946fb71a728cb"
+# A review is read in its first MAX_TOKENS only. Four windows of 512 tokens flagged 5 more of 1,014 human reviews than
+# one window did on the benchmark.
 MAX_TOKENS = 512
-# The windows of MAX_TOKENS that a review is read in. Four windows flagged 5 more of 1,014 human reviews than one
-# window did on the benchmark, therefore only the start is read.
-WINDOWS = 1
-# The model and the reading settings under which a verdict is saved, so that a verdict of another setting is not reused.
-MODEL_KEY = f"{MODEL_REPO}@{MODEL_REVISION}, {WINDOWS * MAX_TOKENS} tokens"
 BATCH_SIZE = 8
 HUMAN_BELOW = 0.0971
 AI_FROM = 0.997
@@ -64,6 +63,13 @@ class Verdict:
     label: str
     score: float
     notes: tuple[str, ...] = ()
+
+
+def verdict_key() -> str:
+    """Return the key of a saved verdict, which names the model, the reading settings, the thresholds, and a digest of
+    the label rule, so that a verdict of other settings is labeled again."""
+    return (f"{MODEL_REPO}@{MODEL_REVISION}, {MAX_TOKENS} tokens, human below {HUMAN_BELOW}, AI from {AI_FROM}, "
+            f"rule {digest(inspect.getsource(_verdict), MIN_WORDS)}")
 
 
 def has_token() -> bool:
@@ -99,20 +105,12 @@ class Detector:
     def label(self, texts: list[str]) -> list[Verdict | None]:
         """Label each text; an empty text gets None."""
         normalized = [normalize(t) for t in texts]
-        windows: dict[int, list[tuple[torch.Tensor, int]]] = {}
-        cut: dict[int, bool] = {}
-        for indexes, encoded, longer in batches(self.tokenizer, normalized, MAX_TOKENS, BATCH_SIZE, WINDOWS):
-            with torch.inference_mode():
-                logits = self.model(**encoded.to(self.device)).logits.cpu()
-            tokens = encoded["attention_mask"].sum(dim=1).tolist()
-            for row, index in enumerate(indexes):
-                windows.setdefault(index, []).append((logits[row], tokens[row]))
-                cut[index] = longer[row]
         verdicts: list[Verdict | None] = [None] * len(texts)
-        for index, parts in windows.items():
-            verdicts[index] = _verdict(torch.stack([part for part, _ in parts]), truncated=cut[index],
-                                       words=count_words(normalized[index]),
-                                       weights=torch.tensor([float(count) for _, count in parts]))
+        for indexes, encoded, cut in batches(self.tokenizer, normalized, MAX_TOKENS, BATCH_SIZE):
+            with torch.inference_mode():
+                logits = self.model(**encoded.to(self.device)).logits
+            for row, index in enumerate(indexes):
+                verdicts[index] = _verdict(logits[row], truncated=cut[row], words=count_words(normalized[index]))
         return verdicts
 
 
@@ -121,20 +119,17 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").lower()).strip()
 
 
-def _verdict(logits: torch.Tensor, truncated: bool, words: int, weights: torch.Tensor | None = None) -> Verdict:
-    """Return the verdict of the logits of one window, or of the rows of logits of several windows with the token count
-    of each window as its weight."""
+def _verdict(logits: torch.Tensor, truncated: bool, words: int) -> Verdict:
+    """Return the verdict of the logits of the four buckets of one text."""
     # The score is computed on the CPU, since the logits stay on the device of the model, such as a GPU.
-    rows = torch.softmax(logits.float().cpu().reshape(-1, logits.shape[-1]), dim=1)
-    weights = torch.ones(len(rows)) if weights is None else weights.float().cpu()
-    probabilities = (rows * weights[:, None]).sum(dim=0) / weights.sum()
+    probabilities = torch.softmax(logits.float().cpu(), dim=0)
     expected = float(probabilities @ torch.arange(len(probabilities), dtype=torch.float32)) / (len(probabilities) - 1)
     # The label follows the score as the report shows it, rounded to four places.
     score = round(expected, 4)
     label = "human" if score < HUMAN_BELOW else "ai" if score >= AI_FROM else "ai-edited"
     # A cut text is long whatever its word count, such as a review in Chinese.
     if truncated:
-        notes = (f"text longer than {WINDOWS * MAX_TOKENS} tokens; only the start was read",)
+        notes = (f"text longer than {MAX_TOKENS} tokens; only the start was read",)
     elif words < MIN_WORDS:
         notes = (f"{words} words, fewer than the {MIN_WORDS} of the shortest training texts",)
     else:

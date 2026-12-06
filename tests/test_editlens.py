@@ -62,6 +62,14 @@ def test_label_follows_the_score_that_the_report_shows():
     assert editlens._verdict(_logits_with_score(0.09707, 0), False, 100) == editlens.Verdict("ai-edited", 0.0971)
 
 
+def test_the_key_of_a_saved_verdict_changes_with_the_thresholds_and_the_label_rule(monkeypatch):
+    key = editlens.verdict_key()
+    monkeypatch.setattr(editlens, "HUMAN_BELOW", 0.2)
+    raised = editlens.verdict_key()
+    monkeypatch.setattr(editlens, "_verdict", lambda logits, truncated, words: editlens.Verdict("ai", 1.0))
+    assert len({key, raised, editlens.verdict_key()}) == 3
+
+
 def test_text_is_lowercased_with_its_white_space_collapsed():
     assert editlens.normalize("  The PAPER\n\nis   Clear ") == "the paper is clear"
 
@@ -95,11 +103,6 @@ def test_detector_labels_each_text_and_skips_empty_ones():
     assert verdicts[0].label in ("human", "ai-edited", "ai") and verdicts[2].notes == ()
 
 
-def test_the_score_of_several_windows_is_their_mean_weighted_by_their_tokens():
-    logits = torch.tensor([[30.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 30.0]])
-    assert editlens._verdict(logits, False, 900, weights=torch.tensor([100.0, 300.0])).score == 0.75
-
-
 def _label_with_rows(texts):
     """Label the texts and return the verdicts with the token count of each row that the model read."""
     detector = editlens.Detector(device="cpu")
@@ -114,14 +117,6 @@ def test_a_review_is_read_in_its_first_512_tokens_only():
     (whole, cut), rows = _label_with_rows(["results are strong " * 100, "results are strong " * 700])
     assert whole.notes == () and cut.notes == ("text longer than 512 tokens; only the start was read",)
     assert len(rows) == 2 and max(rows) == editlens.MAX_TOKENS
-
-
-@pytest.mark.usefixtures("small_model")
-def test_a_review_is_read_in_as_many_windows_of_512_tokens_as_the_setting_gives(monkeypatch):
-    monkeypatch.setattr(editlens, "WINDOWS", 2)
-    (whole, cut), rows = _label_with_rows(["results are strong " * 300, "results are strong " * 700])
-    assert whole.notes == () and cut.notes == ("text longer than 1024 tokens; only the start was read",)
-    assert len(rows) == 4 and max(rows) == editlens.MAX_TOKENS
 
 
 def test_access_check_without_a_token_says_how_to_get_access(monkeypatch):

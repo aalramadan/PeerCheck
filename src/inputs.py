@@ -41,9 +41,16 @@ REVIEW_COLUMNS = {
 }
 # The share of the values of a field that are scores, at or above which the field counts as a score.
 SCORE_SHARE = 0.95
-# A score, a number with an optional sign or a letter, with an optional description after a period, such as -2 or
-# "3. Weak accept". A short sentence, such as "No questions.", stays text.
-SCORE_VALUE = re.compile(r"[-+]?[0-9A-Za-z]{1,2}(\. [^\n]{0,60})?")
+# The words of a score without a number, such as Weak Accept or Borderline.
+LABEL_SCORE = re.compile(r"(?:(?:strong|weak|clear|borderline)\s+)?(?:accept|reject)|borderline|neutral", re.IGNORECASE)
+_NUMBER = r"[-+]?\d+(?:\.\d+)?"
+# A score in the forms of the common exports: a number or one or two letters, such as -2, 3.5, or B, with an optional
+# description, such as "3. Weak accept", "6: marginally above the acceptance threshold", "2 (accept)", or "3 good",
+# or the words of a score. A short sentence, such as "No questions." or "2 questions remain.", stays text.
+SCORE_VALUE = re.compile(
+    rf"(?:[-+]?[0-9A-Za-z]{{1,2}}|{_NUMBER})(?:\. [^\n]{{0,60}})?"
+    rf"|{_NUMBER}(?::\s*[^\n]{{1,250}}|\s*\([^\n()]{{1,60}}\)|\s+[A-Za-z][A-Za-z ,]{{0,40}})"
+    rf"|{LABEL_SCORE.pattern}", re.IGNORECASE)
 NUMBER_SCORE = re.compile(r"[-+]?[0-9]")
 EXCEL_SUFFIXES = (".xlsx", ".xlsm", ".xls")
 # A paper ID as a spreadsheet may write it, such as 7, #7, 7.0, or 1,234 and 1 234 with a thousands separator.
@@ -277,8 +284,10 @@ def _is_score(values) -> bool:
     scores = [value for value in filled if SCORE_VALUE.fullmatch(value)]
     if not filled or len(scores) == len(filled):
         return bool(filled)
-    # Beside a value of another form, only numbers count, since short answers such as No also look like scores.
-    return len(scores) >= SCORE_SHARE * len(filled) and all(NUMBER_SCORE.match(value) for value in scores)
+    # Beside a value of another form, only numbers and the words of a score count, since short answers such as No
+    # also look like scores.
+    return len(scores) >= SCORE_SHARE * len(filled) and all(
+        NUMBER_SCORE.match(value) or LABEL_SCORE.fullmatch(value) for value in scores)
 
 
 def _letters(number: int) -> str:

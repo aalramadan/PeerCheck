@@ -28,8 +28,10 @@ class SavedResults:
     A stage names the kind of its result in its first word, such as references or the detector of a verdict. One run
     at a time holds the file, and a second run on the same report stops with an OSError."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, keep_all: bool = False):
         self.path = path
+        # A file that runs of several inputs share, such as the verdicts of the page, keeps the results of each input.
+        self.keep_all = keep_all
         self._records: dict[tuple[int, str], tuple[str, object]] = {}
         self._used: set[tuple[int, str]] = set()
         self._lock = threading.Lock()
@@ -62,10 +64,11 @@ class SavedResults:
     def close(self) -> None:
         """Rewrite the file without the results of removed PDFs and reviews.
 
-        Of each kind of result that this run read or saved, only the results that it used stay. A kind that the run
-        left out stays whole, such as the references of a run without the reference check."""
+        Of each kind of result that this run read or saved, only the results that it used stay, unless the file keeps
+        all. A kind that the run left out stays whole, such as the references of a run without the reference check."""
         kinds = {_kind(stage) for _paper, stage in self._used}
-        kept = sorted(place for place in self._records if place in self._used or _kind(place[1]) not in kinds)
+        kept = sorted(place for place in self._records
+                      if self.keep_all or place in self._used or _kind(place[1]) not in kinds)
         partial = self.path.with_name(self.path.name + ".partial")
         partial.write_text("".join(self._line(*place) + "\n" for place in kept), encoding="utf-8")
         if fcntl is None:

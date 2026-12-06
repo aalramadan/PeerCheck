@@ -106,6 +106,12 @@ def test_verdict_names_the_labels_and_sources():
     assert "longer than 2048 tokens" in verdict.notes[0]
 
 
+def test_the_key_of_a_saved_verdict_changes_with_the_label_rule(monkeypatch):
+    key = cocodet.verdict_key()
+    monkeypatch.setattr(cocodet, "_verdict", lambda main, content, style, fine, truncated: None)
+    assert cocodet.verdict_key() != key and cocodet.MODEL_REVISION in key
+
+
 def test_white_space_is_collapsed_as_in_the_original_suite():
     assert cocodet.normalize(" A  review\n\nwith\tgaps ") == "A review with gaps"
 
@@ -147,11 +153,11 @@ def test_access_check_downloads_the_weights_the_configuration_and_the_tokenizer(
     assert calls == ["weights", "config", "tokenizer"]
 
 
-def test_batches_give_each_text_one_row_per_window_up_to_the_windows_asked_for(small_detector):
-    texts = ["the paper " * 20, "the paper", "clear " * 50]
-    rows = [(index, cut) for indexes, _, cuts in cocodet.batches(small_detector.tokenizer, texts, 16, 4, windows=3)
+def test_batches_give_each_text_one_row_and_mark_a_text_that_the_cut_shortened(small_detector):
+    texts = ["the paper " * 8, "the paper", "clear " * 50]
+    rows = [(index, cut) for indexes, _, cuts in cocodet.batches(small_detector.tokenizer, texts, 16, 4)
             for index, cut in zip(indexes, cuts)]
-    assert sorted(rows) == [(0, False), (0, False), (0, False), (1, False), (2, True), (2, True), (2, True)]
+    assert sorted(rows) == [(0, False), (1, False), (2, True)]
 
 
 def test_verdicts_follow_the_order_of_the_input_whatever_the_lengths(small_detector):

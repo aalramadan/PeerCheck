@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from peercheck import profile as profiles
+from peercheck.reviews.cli import LASTING_VERDICTS
 
 PAGE = Path(__file__).with_name("gui.html")
 # The page answers only requests addressed to these names, on any port, since docker run -p and SSH tunnels forward
@@ -112,7 +113,8 @@ def upload_path(folder: Path, field: str, name: str) -> Path:
 class Run:
     """One run of peercheck in the background: its process group, its log, its reports, and how it ended."""
 
-    def __init__(self, run_id: str, kind: str, log: Path, csv: Path, program: list[str], arguments: list[str]):
+    def __init__(self, run_id: str, kind: str, log: Path, csv: Path, program: list[str], arguments: list[str],
+                 environment: dict[str, str]):
         self.id, self.kind, self.log = run_id, kind, log
         self.files = {"report.html": csv.with_suffix(".html"), "report.csv": csv, "log.txt": log}
         # A report from an earlier run in the same folder is no report of this run.
@@ -125,7 +127,8 @@ class Run:
         with log.open("wb") as handle:
             self.process = subprocess.Popen([*program, *arguments], cwd=csv.parent, stdin=subprocess.DEVNULL,
                                             stdout=handle, stderr=subprocess.STDOUT,
-                                            env={**os.environ, "PYTHONUNBUFFERED": "1"}, **_own_group())
+                                            env={**os.environ, "PYTHONUNBUFFERED": "1", **environment},
+                                            **_own_group())
         threading.Thread(target=self._wait, daemon=True).start()
 
     @property
@@ -265,8 +268,10 @@ class Server(ThreadingHTTPServer):
             if folder.name in self.started:
                 raise RequestError("this run has started already; upload the files of a new run")
             csv.parent.mkdir(parents=True, exist_ok=True)
+            # The verdicts of a reviews run whose report goes with the page stay in the cache for a later start.
+            environment = {LASTING_VERDICTS: "1"} if kind == "reviews" and csv.parent == folder else {}
             self.latest = self.started[folder.name] = Run(folder.name, kind, folder / "log.txt", csv, self.program,
-                                                          arguments)
+                                                          arguments, environment)
         return self.latest.state()
 
     def stop(self) -> dict:

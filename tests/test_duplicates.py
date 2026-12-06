@@ -152,6 +152,33 @@ class TestThresholds:
              "1 paragraph is shared by 8 reviews, likely text of the review form or a template")}
         assert found["1A"][0].evidence == "paragraph 1 here, also in reviews 2A, 3A, 4A, 5A, 6A, 7A, 8A"
 
+    def test_a_paragraph_in_six_of_three_hundred_reviews_warns_on_each_copy(self):
+        reviews = [review(f"{number}A", TEMPLATE if number <= 6 else f"Review {number}.", number)
+                   for number in range(1, 301)]
+        found = duplicates.check_reviews(reviews, {})
+        assert [(f.check, f.severity) for f in found["1A"]] == [("duplicates.near-duplicate", Severity.WARNING)]
+        assert found["1A"][0].message == "1 paragraph nearly duplicates text of reviews 2A, 3A, 4A, 5A, and 6A"
+
+    @pytest.mark.parametrize(("count", "check"), [(60, "duplicates.shared-paragraph"), (61, "duplicates.near-duplicate")])
+    def test_a_paragraph_counts_as_form_text_from_a_tenth_of_the_reviews_on(self, count, check):
+        reviews = [review(f"{number}A", TEMPLATE if number <= 6 else f"Review {number}.", number)
+                   for number in range(1, count + 1)]
+        assert [f.check for f in duplicates.check_reviews(reviews, {})["1A"]] == [check]
+
+    def test_a_large_group_of_copies_lists_the_first_reviews_and_counts_the_rest(self):
+        reviews = [review(f"{number}A", TEMPLATE if number <= 15 else f"Review {number}.", number)
+                   for number in range(1, 301)]
+        assert duplicates.check_reviews(reviews, {})["1A"][0].message == (
+            "1 paragraph nearly duplicates text of reviews 2A, 3A, 4A, 5A, 6A, 7A, 8A, 9A, 10A, 11A, and 4 more")
+
+    def test_copies_that_all_come_from_one_reviewer_say_so(self):
+        roe = Person("Jane", "Roe", "jane.roe@example.org")
+        few = duplicates.check_reviews([review(f"{n}A", TEMPLATE, n, roe) for n in range(1, 4)], {})
+        many = duplicates.check_reviews([review(f"{n}A", TEMPLATE, n, roe) for n in range(1, 7)], {})
+        assert few["1A"][0].message == "1 paragraph nearly duplicates text of reviews 2A and 3A, all by the same reviewer"
+        assert many["1A"][0].message == ("1 paragraph is shared by 6 reviews, all by the same reviewer, likely a "
+                                         "template of that reviewer")
+
     def test_reviews_that_share_text_only_through_a_third_review_form_one_group(self):
         first = TEMPLATE
         middle = TEMPLATE.replace("generally well written", "mostly clear").replace("enough depth", "detail")

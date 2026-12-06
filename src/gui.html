@@ -214,6 +214,9 @@ const endings = {
   stopped: run => 'The run was stopped.' + (run.folder && run.kind === 'papers'
     ? ' The results of the papers checked so far stay in the report folder, and a new run with this folder checks'
       + ' only the rest.'
+    : run.kind === 'reviews'
+    ? ' The verdicts of the reviews labeled so far are saved, and a new start'
+      + (run.folder ? ' with this report folder' : '') + ' goes on from them.'
     : ''),
   failed: () => 'The check stopped with an error. The log below gives the reason.',
 };

@@ -13,6 +13,7 @@ reports each verdict as a lead for a manual check.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,8 @@ import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
 from torch import nn
 from transformers import AutoConfig, AutoModel, AutoTokenizer
+
+from peercheck.papers.saved_results import digest
 
 MODEL_REPO = "khaaaaaan/CoCoDet"
 MODEL_FILE = "CoCoDet.bin"
@@ -33,8 +36,6 @@ BASE_REVISION = "8949b909ec900327062f0ebf497f51aef5e6f0c8"
 MAX_TOKENS = 2048
 SCALE = 30.0
 BATCH_SIZE = 8
-# The model and the reading settings under which a verdict is saved, so that a verdict of another setting is not reused.
-MODEL_KEY = f"{MODEL_REPO}@{MODEL_REVISION}, {MAX_TOKENS} tokens"
 MAIN_LABELS = ("human", "mix", "ai")
 CONTENT_LABELS = ("human", "qwen25", "qwen3", "llama", "gemini", "gpt4o", "claude", "deepseek")
 STYLE_LABELS = ("human", "qwen", "llama", "gemini", "gpt4o", "claude", "deepseek")
@@ -90,6 +91,12 @@ class CoCoDetModel(nn.Module):
                 self.fine_grained_classifier(pooled))
 
 
+def verdict_key() -> str:
+    """Return the key of a saved verdict, which names the model, the reading settings, and a digest of the label rule,
+    so that a verdict of other settings is labeled again."""
+    return f"{MODEL_REPO}@{MODEL_REVISION}, {MAX_TOKENS} tokens, rule {digest(inspect.getsource(_verdict))}"
+
+
 def weights() -> Path:
     """Download the CoCoDet weights at the pinned revision and verify their SHA-256."""
     path = Path(hf_hub_download(MODEL_REPO, MODEL_FILE, revision=MODEL_REVISION))
@@ -138,10 +145,10 @@ class Detector:
         return verdicts
 
 
-def batches(tokenizer, texts: list[str], max_tokens: int, size: int, windows: int = 1):
+def batches(tokenizer, texts: list[str], max_tokens: int, size: int):
     """Yield the indexes of the nonempty texts in batches of size rows with similar token counts, each with its
-    padded encoding and whether each text runs on past its windows. A text gives one row for each of its first
-    windows of max_tokens, therefore an index repeats for a text of several windows. Each text is tokenized once."""
+    padded encoding of the first max_tokens of each text and whether the cut left out the rest of a text. Each text
+    is tokenized once."""
     kept = [i for i, text in enumerate(texts) if text]
     if not kept:
         return
@@ -151,14 +158,13 @@ def batches(tokenizer, texts: list[str], max_tokens: int, size: int, windows: in
     rows: dict[int, list[int]] = {}
     for row, sample in enumerate(encoded["overflow_to_sample_mapping"]):
         rows.setdefault(sample, []).append(row)
-    order = sorted(((sample, row) for sample, owned in rows.items() for row in owned[:windows]),
-                   key=lambda place: len(encoded["input_ids"][place[1]]))
+    order = sorted(rows, key=lambda sample: len(encoded["input_ids"][rows[sample][0]]))
     names = [name for name in tokenizer.model_input_names if name in encoded]
     for start in range(0, len(order), size):
         batch = order[start:start + size]
-        padded = tokenizer.pad({name: [encoded[name][row] for _, row in batch] for name in names},
+        padded = tokenizer.pad({name: [encoded[name][rows[sample][0]] for sample in batch] for name in names},
                                return_tensors="pt")
-        yield [kept[sample] for sample, _ in batch], padded, [len(rows[sample]) > windows for sample, _ in batch]
+        yield [kept[sample] for sample in batch], padded, [len(rows[sample]) > 1 for sample in batch]
 
 
 def normalize(text: str) -> str:

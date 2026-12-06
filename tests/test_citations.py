@@ -268,6 +268,20 @@ class TestSelfCitation:
         message = checks(found["X"], "citations.self-citation-request")[0].message
         assert message.endswith("The name Ana Pérez matches 3 dblp person records; confirm the person.")
 
+    def test_a_doi_of_a_namesake_of_the_reviewer_is_a_note_outside_the_count_of_requests(self):
+        wang = Person("Wei", "Wang", "wei.wang@example.edu")
+        identity = dblp.Identity(names=("Wei Wang 0001", "Wei Wang 0002"), records=2, ambiguous=True,
+                                 method="ambiguous name")
+        work = dblp.Publication("journals/tse/X21", 2021, "Deep Learning for Code Search at Scale",
+                                "10.1109/tse.2021.1", ("Ana Lopez", "Wei Wang 0002"))
+        index = dblp.DblpIndex(publications={work.key: work}, identities={dblp.person_key(wang): identity})
+        found = citations.check_reviews([review("Please cite doi 10.1109/TSE.2021.1.", reviewer=wang)],
+                                        {"dblp_index": index})
+        (note,) = checks(found["X"], "citations.self-citation-request")
+        assert note.severity is Severity.INFO and "asks for own works" not in note.evidence
+        assert note.message == ("The review may ask for 1 work by its own reviewer Wei Wang. The name Wei Wang matches "
+                                "2 dblp person records; confirm the person.")
+
     def test_unrelated_works_give_no_self_citation_finding(self, found):
         assert checks(found["3A"], "citations.self-citation-request") == []
 

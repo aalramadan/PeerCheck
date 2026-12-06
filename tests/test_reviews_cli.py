@@ -2,9 +2,14 @@
 need no model, the saved verdicts, and the canary column."""
 
 import csv
+import os
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from peercheck import canary, dblp_database, tools
 from peercheck import profile as profiles
@@ -19,6 +24,7 @@ REVIEWS = FIXTURES / "easychair" / "reviews.csv"
 def _venue(tmp_path: Path, editlens_on: bool = False, canary_on: bool = True, cocodet_on: bool = False) -> str:
     """Write a template whose only keys are the canary check and the detectors asked for."""
     path = tmp_path / "venue.yaml"
+    path.parent.mkdir(exist_ok=True)
     path.write_text("name: Test\nsource: https://example.org\nformat:\n  style: IEEE\n  paper_size: [792, 612]\n"
                     "  columns: 2\n  main_pages: 10\n  reference_pages: 2\nchecks:\n"
                     + ("  canary:\n" if canary_on else "") + ("  cocodet:\n" if cocodet_on else "")
@@ -39,19 +45,26 @@ class StandInError(RuntimeError):
     """The error of a stand-in detector that cannot reach its model."""
 
 
-def stand_in(labeled: list, gated: bool = False) -> SimpleNamespace:
+class ReadError(Exception):
+    """A network error that derives from Exception alone, as those of the HTTP client of the Hugging Face Hub."""
+
+
+def stand_in(labeled: list, gated: bool = False, broken: bool = False) -> SimpleNamespace:
     """Return a stand-in EditLens module that labels every text ai-edited and keeps the texts it labeled."""
 
     def prepare():
         if gated:
             raise StandInError("EditLens is gated.")
+        if broken:
+            raise ReadError("connection reset by peer")
 
     class Detector:
         def label(self, texts):
             labeled.extend(texts)
             return [LensVerdict("ai-edited", 0.5) for _ in texts]
 
-    return SimpleNamespace(MODEL_KEY="stand-in@1", prepare=prepare, Detector=Detector, Verdict=LensVerdict)
+    return SimpleNamespace(verdict_key=lambda: "stand-in@1", prepare=prepare, Detector=Detector, Verdict=LensVerdict,
+                           ModelError=StandInError)
 
 
 def _rows(path: Path) -> list[dict]:
@@ -95,6 +108,35 @@ def test_a_detector_that_cannot_run_leaves_its_columns_empty_and_the_report_is_w
     assert [(row["EditLens Label"], row["EditLens Score"]) for row in _rows(out)] == [("", ""), ("", "")]
 
 
+def test_a_download_that_breaks_off_leaves_one_note_and_the_report_is_written(tmp_path, monkeypatch):
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in([], broken=True))
+    out = tmp_path / "reviews.csv"
+    venue = Path(_venue(tmp_path, editlens_on=True, canary_on=False))
+    venue.write_text(venue.read_text(encoding="utf-8") + "  short_reviews:\n", encoding="utf-8")
+    assert cli.main([str(REVIEWS), "--template", str(venue), "--out", str(out)]) == 0
+    page = out.with_suffix(".html").read_text(encoding="utf-8")
+    assert page.count("EditLens did not run") == 1 and "(ReadError: connection reset by peer)." in page
+    assert [_checks(row) for row in _rows(out)] == [[], ["short_reviews.few-sentences"]]
+
+
+def test_the_review_process_offline_loads_no_model_that_the_cache_lacks(tmp_path):
+    pytest.importorskip("transformers")
+    out = tmp_path / "reviews.csv"
+    empty = tmp_path / "huggingface"
+    empty.mkdir()
+    # An endpoint that refuses every connection, so that a request fails at once instead of reaching the network.
+    environment = {key: value for key, value in os.environ.items() if key not in ("HF_HUB_OFFLINE", "HF_HOME")}
+    environment |= {tools.OFFLINE: "1", "HF_HOME": str(empty), "HF_ENDPOINT": "http://127.0.0.1:9",
+                    "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    venue = _venue(tmp_path, cocodet_on=True, canary_on=False)
+    done = subprocess.run([sys.executable, "-m", "peercheck.reviews", "--template", venue, "--out", str(out), "--",
+                           str(REVIEWS)], env=environment, capture_output=True, text=True, timeout=600, check=False)
+    assert done.returncode == 0, done.stderr
+    assert ("CoCoDet did not run, since its model is not downloaded and PEERCHECK_OFFLINE keeps PeerCheck from "
+            "downloads.") in out.with_suffix(".html").read_text(encoding="utf-8")
+    assert list(empty.iterdir()) == []
+
+
 def test_a_detector_that_runs_fills_its_columns(tmp_path, monkeypatch):
     monkeypatch.setattr(labeling, "load", lambda name: stand_in([]))
     out = tmp_path / "reviews.csv"
@@ -115,6 +157,36 @@ def test_a_second_run_labels_no_review_that_the_first_run_labeled(tmp_path, monk
     assert cli.main([str(REVIEWS), "--template", venue, "--out", str(out)]) == 0
     assert labeled == [] and _rows(out) == first
     assert out.with_suffix(".resume.jsonl").is_file()
+
+
+def test_a_run_without_editlens_keeps_the_saved_editlens_verdicts(tmp_path, monkeypatch):
+    labeled: list[str] = []
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in(labeled))
+    out = tmp_path / "reviews.csv"
+    with_lens = _venue(tmp_path / "with", editlens_on=True, canary_on=False)
+    assert cli.main([str(REVIEWS), "--template", with_lens, "--out", str(out)]) == 0
+    assert cli.main([str(REVIEWS), "--template", _venue(tmp_path, canary_on=False), "--out", str(out)]) == 0
+    labeled.clear()
+    assert cli.main([str(REVIEWS), "--template", with_lens, "--out", str(out)]) == 0
+    assert labeled == []
+
+
+def test_lasting_verdicts_stay_in_the_cache_for_later_runs_of_any_reviews(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv(cli.LASTING_VERDICTS, "1")
+    labeled: list[str] = []
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in(labeled))
+    other = tmp_path / "other.csv"
+    other.write_text("paper,review,Comments for authors\n3,A,A made-up review of another paper.\n", encoding="utf-8")
+    venue = _venue(tmp_path, editlens_on=True, canary_on=False)
+    for number, reviews in enumerate((REVIEWS, other, REVIEWS)):
+        labeled.clear()
+        out = tmp_path / str(number) / "reviews.csv"
+        assert cli.main([str(reviews), "--template", venue, "--out", str(out)]) == 0
+        assert not out.with_suffix(cli.SAVED_SUFFIX).exists()
+    assert labeled == []
+    kept = cli.lasting_verdicts().read_text(encoding="utf-8")
+    assert len(kept.splitlines()) == 3 and "made-up review" not in kept
 
 
 def test_a_detector_whose_key_the_template_leaves_out_does_not_run(tmp_path, monkeypatch):
@@ -283,3 +355,15 @@ def test_review_check_reads_a_hotcrp_export_and_shows_its_overall_merit(tmp_path
     assert [row["Review ID"] for row in rows] == ["12A", "12B"]
     assert [row["Overall Evaluation"] for row in rows] == ["3", "2"]
 
+
+
+def test_review_check_shows_the_rating_and_the_confidence_of_an_export_with_described_scores(tmp_path):
+    reviews, out = tmp_path / "reviews.csv", tmp_path / "report.csv"
+    reviews.write_text("paper,review,Rating,Confidence,Comments for authors\n"
+                       "7,A,6: marginally above the acceptance threshold,4: You are confident,The paper is unclear.\n"
+                       "8,A,3: reject,2: You are willing to defend your assessment,The study is sound.\n",
+                       encoding="utf-8")
+    assert cli.main([str(reviews), "--template", _venue(tmp_path), "--out", str(out)]) == 0
+    assert [(row["Overall Evaluation"], row["Reviewer's Confidence"], row["Words for Authors"]) for row in _rows(out)] == [
+        ("6: marginally above the acceptance threshold", "4: You are confident", "4"),
+        ("3: reject", "2: You are willing to defend your assessment", "4")]
