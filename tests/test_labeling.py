@@ -16,6 +16,10 @@ class StandInError(RuntimeError):
     """The error of a stand-in detector, as ModelError of a real one."""
 
 
+class LostConnection(Exception):
+    """A network error that derives from Exception alone, as those of the HTTP client of the Hugging Face Hub."""
+
+
 @dataclass(frozen=True)
 class StandInVerdict:
     """A verdict with a label, a score, and notes, as those of the real detectors."""
@@ -26,14 +30,16 @@ class StandInVerdict:
 
 
 def stand_in(calls: list, fail_access: bool = False, fail_after: int | None = None, model: str = "stand-in@1",
-             stop: type[BaseException] = StandInError):
+             stop: type[BaseException] = StandInError, access_error: BaseException | None = None):
     """Return a stand-in detector module that labels a text by its length and records each step in calls, raising
-    stop once it labeled fail_after texts."""
+    stop once it labeled fail_after texts and access_error when it checks its access."""
 
     def prepare():
         calls.append("prepare")
         if fail_access:
             raise StandInError("The stand-in model is gated.")
+        if access_error is not None:
+            raise access_error
 
     class Detector:
         def __init__(self):
@@ -45,7 +51,8 @@ def stand_in(calls: list, fail_access: bool = False, fail_after: int | None = No
             calls.append(list(texts))
             return [StandInVerdict("ai" if len(text) > 20 else "human", len(text) / 100, ("short",)) for text in texts]
 
-    return SimpleNamespace(MODEL_KEY=model, prepare=prepare, Detector=Detector, Verdict=StandInVerdict)
+    return SimpleNamespace(MODEL_KEY=model, prepare=prepare, Detector=Detector, Verdict=StandInVerdict,
+                           ModelError=StandInError)
 
 
 def labeled(calls: list) -> list[str]:
@@ -149,6 +156,35 @@ def test_a_detector_without_its_python_package_gives_a_note(monkeypatch):
     assert verdicts == {}
     assert notes == [("CoCoDet did not run, since the Python package torch is not installed. pip install . "
                       "installs it with PeerCheck.")]
+
+
+def test_a_download_that_breaks_off_gives_a_note_and_the_other_detector_runs(detectors):
+    calls: list = []
+    detectors["cocodet"] = stand_in([], access_error=LostConnection("connection reset by peer"))
+    detectors["editlens"] = stand_in(calls)
+    verdicts, notes = labeling.label_reviews(["First review."], ("cocodet", "editlens"), _none())
+    assert list(verdicts) == ["editlens"] and labeled(calls) == ["First review."]
+    assert notes == [("CoCoDet did not run, since its model could not be downloaded or loaded "
+                      "(LostConnection: connection reset by peer).")]
+
+
+def test_a_detector_whose_module_fails_to_load_gives_a_note(monkeypatch):
+    def broken(name):
+        raise OSError("libtorch_cpu.so: cannot open shared object file")
+
+    monkeypatch.setattr(labeling, "load", broken)
+    verdicts, notes = labeling.label_reviews(["First review."], ("editlens",), _none())
+    assert verdicts == {}
+    assert notes == [("EditLens did not run, since its Python packages could not be loaded "
+                      "(OSError: libtorch_cpu.so: cannot open shared object file).")]
+
+
+def test_a_detector_that_fails_midway_with_any_error_keeps_its_verdicts(detectors, monkeypatch):
+    monkeypatch.setattr(labeling, "CHUNK", 1)
+    detectors["cocodet"] = stand_in([], fail_after=1, stop=LostConnection)
+    verdicts, notes = labeling.label_reviews(["First review.", "Second review."], ("cocodet",), _none())
+    assert sum(1 for verdict in verdicts["cocodet"] if verdict) == 1
+    assert notes == ["CoCoDet stopped after 1 of 2 reviews, with this error: out of memory"]
 
 
 def test_a_detector_that_fails_midway_keeps_its_verdicts_and_notes_the_stop(detectors, monkeypatch):

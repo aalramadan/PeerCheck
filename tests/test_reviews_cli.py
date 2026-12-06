@@ -39,19 +39,26 @@ class StandInError(RuntimeError):
     """The error of a stand-in detector that cannot reach its model."""
 
 
-def stand_in(labeled: list, gated: bool = False) -> SimpleNamespace:
+class ReadError(Exception):
+    """A network error that derives from Exception alone, as those of the HTTP client of the Hugging Face Hub."""
+
+
+def stand_in(labeled: list, gated: bool = False, broken: bool = False) -> SimpleNamespace:
     """Return a stand-in EditLens module that labels every text ai-edited and keeps the texts it labeled."""
 
     def prepare():
         if gated:
             raise StandInError("EditLens is gated.")
+        if broken:
+            raise ReadError("connection reset by peer")
 
     class Detector:
         def label(self, texts):
             labeled.extend(texts)
             return [LensVerdict("ai-edited", 0.5) for _ in texts]
 
-    return SimpleNamespace(MODEL_KEY="stand-in@1", prepare=prepare, Detector=Detector, Verdict=LensVerdict)
+    return SimpleNamespace(MODEL_KEY="stand-in@1", prepare=prepare, Detector=Detector, Verdict=LensVerdict,
+                           ModelError=StandInError)
 
 
 def _rows(path: Path) -> list[dict]:
@@ -93,6 +100,17 @@ def test_a_detector_that_cannot_run_leaves_its_columns_empty_and_the_report_is_w
     page = out.with_suffix(".html").read_text(encoding="utf-8")
     assert "EditLens did not run. EditLens is gated." in page and "Detectors: none." in page
     assert [(row["EditLens Label"], row["EditLens Score"]) for row in _rows(out)] == [("", ""), ("", "")]
+
+
+def test_a_download_that_breaks_off_leaves_one_note_and_the_report_is_written(tmp_path, monkeypatch):
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in([], broken=True))
+    out = tmp_path / "reviews.csv"
+    venue = Path(_venue(tmp_path, editlens_on=True, canary_on=False))
+    venue.write_text(venue.read_text(encoding="utf-8") + "  short_reviews:\n", encoding="utf-8")
+    assert cli.main([str(REVIEWS), "--template", str(venue), "--out", str(out)]) == 0
+    page = out.with_suffix(".html").read_text(encoding="utf-8")
+    assert page.count("EditLens did not run") == 1 and "(ReadError: connection reset by peer)." in page
+    assert [_checks(row) for row in _rows(out)] == [[], ["short_reviews.few-sentences"]]
 
 
 def test_a_detector_that_runs_fills_its_columns(tmp_path, monkeypatch):
