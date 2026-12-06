@@ -44,7 +44,7 @@ def served(monkeypatch):
 
 def with_dump(cache: Path, dump: bytes = DUMP) -> Path:
     """Put a gzipped dump and its DTD into the cache and return the path of the dump."""
-    path, dtd, _index = dblp.files(cache)
+    path, dtd = dblp.files(cache)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gzip.compress(dump))
     dtd.write_bytes(DTD)

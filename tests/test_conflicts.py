@@ -667,11 +667,6 @@ class TestCommand:
         assert asked == [tools.cache_dir()]
         assert self._dblp_row(tmp_path) == "used"
 
-    def test_conflict_check_saves_no_coauthor_index(self, command, tmp_path, monkeypatch):
-        self._database(tmp_path, monkeypatch)
-        assert cli.main(command) == 0
-        assert not dblp.files(tools.cache_dir())[2].exists()
-
     def test_failed_setup_of_the_database_leaves_coauthorship_out_of_the_run(self, command, tmp_path, monkeypatch,
                                                                               capsys):
         monkeypatch.delenv(cli.tools.OFFLINE)

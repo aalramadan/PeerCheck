@@ -81,7 +81,7 @@ def dblp_database(cache: Path, refresh: bool = False) -> Path:
     target = database_path(cache)
     if not refresh and _is_usable(target):
         return target
-    dump, dtd, _index = dblp.files(cache)
+    dump, dtd = dblp.files(cache)
     for url, path in ((DBLP_URL, dump), (DBLP_DTD_URL, dtd)):
         if refresh or not path.is_file():
             _refuse_download("the DBLP dump")

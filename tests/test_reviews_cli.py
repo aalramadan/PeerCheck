@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from peercheck import canary, dblp, tools
+from peercheck import canary, dblp_database, tools
 from peercheck import profile as profiles
 from peercheck.findings import Finding, Severity
-from peercheck.models import Person, Review
+from peercheck.models import Review
 from peercheck.reviews import cli, labeling
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -187,29 +187,36 @@ def test_the_page_limit_of_the_template_reaches_the_citation_check(tmp_path, mon
     assert "more than one per page of a 2-page paper" in row["Findings"]
 
 
-def test_the_saved_coauthor_index_reaches_the_citation_check(tmp_path, monkeypatch):
+def _citation_run(tmp_path, monkeypatch, database):
+    """Run the citation check on the fixture reviews with the given way to the DBLP database and return the report."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    saved = dblp.files(tools.cache_dir())[2]
-    saved.parent.mkdir(parents=True)
-    reviewer = Person("Jürgen", "Müller", "j.mueller@testville.example")
-    dblp.build_index(FIXTURES / "dblp" / "dblp.xml", [reviewer]).save(saved)
+    monkeypatch.setattr(cli.reference_setup, "dblp_database", database)
     out = tmp_path / "report.csv"
     venue = Path(_venue(tmp_path, canary_on=False))
     venue.write_text(venue.read_text(encoding="utf-8") + "  citations:\n", encoding="utf-8")
     assert cli.main([str(FIXTURES / "reviews" / "reviews.csv"), "--template", str(venue), "--out", str(out)]) == 0
+    return out
+
+
+def test_works_of_the_reviewers_in_the_dblp_database_reach_the_citation_check(tmp_path, monkeypatch):
+    def built(cache):
+        dblp_database.build(FIXTURES / "dblp" / "dblp.xml", tmp_path / "dblp.sqlite")
+        return tmp_path / "dblp.sqlite"
+
+    out = _citation_run(tmp_path, monkeypatch, built)
     assert _checks(_rows(out)[0]) == ["citations.requests", "citations.self-citation-request"]
-    assert ("Self-citation requests were checked for the 1 of 5 reviewers that the co-author index of peercheck "
-            "--conflicts knows.") in out.with_suffix(".html").read_text(encoding="utf-8")
+    page = out.with_suffix(".html").read_text(encoding="utf-8")
+    assert "Self-citation requests were checked for the 4 of 5 reviewers that DBLP knows by name." in page
 
 
-def test_self_citation_requests_without_a_saved_coauthor_index_are_noted_as_not_checked(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    out = tmp_path / "report.csv"
-    venue = Path(_venue(tmp_path, canary_on=False))
-    venue.write_text(venue.read_text(encoding="utf-8") + "  citations:\n", encoding="utf-8")
-    assert cli.main([str(FIXTURES / "reviews" / "reviews.csv"), "--template", str(venue), "--out", str(out)]) == 0
-    assert "Self-citation requests were not checked" in out.with_suffix(".html").read_text(encoding="utf-8")
-    assert "Self-citation requests were not checked" in capsys.readouterr().err
+def test_self_citation_requests_without_the_dblp_database_are_noted_as_not_checked(tmp_path, monkeypatch, capsys):
+    def refused(cache):
+        raise tools.ToolError("the DBLP dump is not downloaded")
+
+    out = _citation_run(tmp_path, monkeypatch, refused)
+    note = ("Self-citation requests were not checked, since the DBLP database could not be set up (the DBLP dump is "
+            "not downloaded).")
+    assert note in out.with_suffix(".html").read_text(encoding="utf-8") and note in capsys.readouterr().err
 
 
 def test_the_default_template_holds_the_key_of_every_review_check():

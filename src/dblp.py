@@ -33,11 +33,8 @@ A person matches dblp in one of four ways.
 
 from __future__ import annotations
 
-import gzip
-import json
 import re
 import unicodedata
-import zlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from itertools import product
@@ -58,8 +55,6 @@ AFFILIATION_MIN = 80
 SHORT_AFFILIATION = 3
 # Crossrefs of merged person records that resolve follows at most, which ends a loop of them.
 MAX_REDIRECTS = 5
-# An index of an earlier version resolved the names by other rules or kept no homonym apart, so it misses everyone.
-INDEX_VERSION = 3
 PEOPLE = ("www", "person")
 HOMEPAGES = "homepages/"
 _HOMONYM = re.compile(r"\s+\d{4}$")
@@ -114,7 +109,6 @@ class DblpIndex:
     identities: dict[str, Identity] = field(default_factory=dict)
     names: dict[str, list[str]] = field(default_factory=dict)
     source: str = ""
-    version: int = INDEX_VERSION
     _by_name: dict[str, list[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
     _by_doi: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
 
@@ -151,44 +145,15 @@ class DblpIndex:
         key = self._by_doi.get(doi.strip().lower())
         return self.publications[key] if key else None
 
-    def missing(self, people: Iterable[Person]) -> list[Person]:
-        """Return the people the index holds no identity for, who are all of them under an older format."""
-        return [person for person in people if self.version != INDEX_VERSION or self.identity(person) is None]
+    def known(self, people: Iterable[Person]) -> list[Person]:
+        """Return the people whom the index gives at least one dblp name."""
+        return [person for person in people if (found := self.identity(person)) is not None and found.names]
 
 
-def load_index(path: Path) -> DblpIndex:
-    """Read an index that an earlier version of --conflicts saved, and raise ValueError for a damaged file."""
-    try:
-        with gzip.open(path, "rt", encoding="utf-8") as handle:
-            data = json.load(handle)
-        version = data.get("version")
-        if version not in (1, 2, INDEX_VERSION):
-            raise ValueError(f"{path} holds a dblp index of another version; build it again")
-        return DblpIndex(
-            publications={
-                row[0]: Publication(row[0], row[1], row[2], row[3], tuple(row[4])) for row in data["publications"]
-            },
-            identities={key: _identity(row) for key, row in data["identities"].items()},
-            names=data["names"],
-            source=data["source"],
-            version=version,
-        )
-    except (EOFError, zlib.error, gzip.BadGzipFile, UnicodeDecodeError, json.JSONDecodeError, AttributeError,
-            KeyError, IndexError, TypeError) as exc:
-        raise ValueError(f"the saved dblp index {path} is damaged ({exc}); build it again") from exc
-
-
-def _identity(row: list) -> Identity:
-    """Return the identity of a row of a saved index, whose candidates an index before version 3 lacks."""
-    names, pid, records, ambiguous, method, *rest = row
-    candidates = tuple((one, tuple(held)) for one, held in rest[0]) if rest else ()
-    return Identity(tuple(names), pid, records, ambiguous, method, candidates)
-
-
-def files(cache: Path) -> tuple[Path, Path, Path]:
-    """Return the dump, its DTD, and the co-author index of an earlier version of --conflicts, in the cache."""
+def files(cache: Path) -> tuple[Path, Path]:
+    """Return the places of the dump and of its DTD in the cache."""
     folder = cache / "dblp"
-    return folder / "dblp.xml.gz", folder / "dblp.dtd", folder / "coauthors.json.gz"
+    return folder / "dblp.xml.gz", folder / "dblp.dtd"
 
 
 def fold(text: str) -> str:

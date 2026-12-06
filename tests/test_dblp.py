@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
-import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -313,47 +311,7 @@ class TestIndex:
     def test_index_keeps_only_publications_of_the_people(self):
         assert "conf/msr/Other25" not in build(Person("Jürgen", "Müller")).publications
 
-    def test_missing_lists_the_people_the_index_was_not_built_for(self):
-        index = build(Person("Jürgen", "Müller"))
-        assert index.missing([Person("Jürgen", "Müller"), Person("Lena", "Brandt")]) == [Person("Lena", "Brandt")]
-
-    def test_cut_off_index_file_raises_an_error_that_asks_for_a_new_build(self, tmp_path):
-        path = tmp_path / "index.json.gz"
-        path.write_bytes(gzip.compress(b'{"version": 3, "source": "dblp.xml.gz", "publications": []}')[:40])
-        with pytest.raises(ValueError, match="damaged"):
-            dblp.load_index(path)
-
-    def test_index_of_the_third_version_loads_with_the_candidates_of_an_ambiguous_name(self, tmp_path):
-        person = Person("Ana", "Pérez")
-        data = {"version": 3, "source": "dblp.xml", "publications": [["journals/x/1", 2024, "T", "", ["Ana Pérez 0001"]]],
-                "names": {"ana perez": ["name:ana perez|"]},
-                "identities": {"name:ana perez|": [["Ana Pérez 0001", "Ana Pérez 0002"], "", 2, True, "ambiguous name",
-                                                   [["22/2001", ["Ana Pérez 0001"]], ["22/2002", ["Ana Pérez 0002"]]]]}}
-        with gzip.open(tmp_path / "index.json.gz", "wt", encoding="utf-8") as handle:
-            json.dump(data, handle)
-        loaded = dblp.load_index(tmp_path / "index.json.gz")
-        assert loaded.identity(person).candidates == (("22/2001", ("Ana Pérez 0001",)), ("22/2002", ("Ana Pérez 0002",)))
-        assert keys(loaded, person) == ["journals/x/1"]
-        assert loaded.missing([person]) == []
-
-    def test_index_of_the_second_version_loads_and_counts_everyone_as_missing(self, tmp_path):
-        person = Person("Jürgen", "Müller")
-        data = {"version": 2, "source": "dblp.xml", "publications": [],
-                "names": {"jurgen muller": ["name:jurgen muller|"]},
-                "identities": {"name:jurgen muller|": [["Jürgen Müller"], "11/1001", 1, False, "name"]}}
-        with gzip.open(tmp_path / "index.json.gz", "wt", encoding="utf-8") as handle:
-            json.dump(data, handle)
-        loaded = dblp.load_index(tmp_path / "index.json.gz")
-        assert loaded.identity(person).names == ("Jürgen Müller",)
-        assert loaded.missing([person]) == [person]
-
-    def test_index_of_the_first_version_loads_and_counts_everyone_as_missing(self, tmp_path):
-        person = Person("Jürgen", "Müller")
-        data = {"version": 1, "source": "dblp.xml", "publications": [],
-                "names": {"jurgen muller": ["name:jurgen muller|"]},
-                "identities": {"name:jurgen muller|": [["Jürgen Müller"], "11/1001", 1, False, "name"]}}
-        with gzip.open(tmp_path / "index.json.gz", "wt", encoding="utf-8") as handle:
-            json.dump(data, handle)
-        loaded = dblp.load_index(tmp_path / "index.json.gz")
-        assert loaded.identity(person).names == ("Jürgen Müller",)
-        assert loaded.missing([person]) == [person]
+    def test_known_lists_the_people_whom_the_index_gives_a_dblp_name(self):
+        index = build(Person("Jürgen", "Müller"), Person("Nobody", "Unheard"))
+        people = [Person("Jürgen", "Müller"), Person("Nobody", "Unheard"), Person("Lena", "Brandt")]
+        assert index.known(people) == [Person("Jürgen", "Müller")]

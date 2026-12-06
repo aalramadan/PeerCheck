@@ -16,10 +16,11 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from peercheck import canary, dblp, inputs, report, tools
+from peercheck import canary, dblp, dblp_database, inputs, report, tools
 from peercheck import profile as profiles
 from peercheck.findings import Finding, Severity, needs_review
 from peercheck.models import Review
+from peercheck.papers import reference_setup
 from peercheck.papers.saved_results import SavedResults
 from peercheck.reviews import citations, duplicates, labeling, short_reviews
 
@@ -158,18 +159,20 @@ def _key_coverage(reviews: list[Review], key: dict[int, str]) -> str:
 
 
 def _panel_index(reviews: list[Review]) -> tuple[dblp.DblpIndex | None, list[str]]:
-    """Return the co-author index that --conflicts saved, which lets the citation check match requests with works of
-    the reviewers, and a note on how many reviewers it knows."""
-    _dump, _dtd, saved = dblp.files(tools.cache_dir())
-    if not saved.is_file():
-        note = ("Self-citation requests were not checked, since no co-author index is saved. peercheck --conflicts "
-                "with the committee file saves one.")
+    """Return the works of the reviewers from the DBLP database, which the first run downloads and builds, and a
+    note on how many reviewers DBLP knows. The index lets the citation check match requests with these works."""
+    people = citations.reviewers(reviews)
+    if not people:
+        return None, []
+    try:
+        with dblp_database.Database(reference_setup.dblp_database(tools.cache_dir())) as database:
+            index = database.index(people)
+    except (OSError, tools.ToolError, dblp_database.DatabaseError) as exc:
+        note = f"Self-citation requests were not checked, since the DBLP database could not be set up ({exc})."
         print(note, file=sys.stderr)
         return None, [note]
-    index = dblp.load_index(saved)
     known, total = citations.known_reviewers(reviews, index)
-    note = (f"Self-citation requests were checked for the {known} of {total} reviewers that the co-author index of "
-            "peercheck --conflicts knows.")
+    note = f"Self-citation requests were checked for the {known} of {total} reviewers that DBLP knows by name."
     if known < total:
         print(note, file=sys.stderr)
     return index, [note]

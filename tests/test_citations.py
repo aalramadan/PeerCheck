@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from peercheck import dblp
+from peercheck import dblp, dblp_database
 from peercheck.findings import Severity
 from peercheck.inputs import read_reviews
 from peercheck.models import Person, Review
@@ -29,8 +29,11 @@ def reviews() -> list[Review]:
 
 
 @pytest.fixture(scope="module")
-def index() -> dblp.DblpIndex:
-    return dblp.build_index(FIXTURES / "dblp" / "dblp.xml", REVIEWERS + [Person("Ana", "Pérez")])
+def index(tmp_path_factory) -> dblp.DblpIndex:
+    target = tmp_path_factory.mktemp("dblp") / "dblp.sqlite"
+    dblp_database.build(FIXTURES / "dblp" / "dblp.xml", target)
+    with dblp_database.Database(target) as database:
+        return database.index(REVIEWERS + [Person("Ana", "Pérez")])
 
 
 @pytest.fixture(scope="module")
@@ -259,10 +262,6 @@ class TestSelfCitation:
         plain = citations.check_reviews(reviews, {})
         assert all(f.check != "citations.self-citation-request" for found in plain.values() for f in found)
 
-    def test_index_option_accepts_the_path_of_a_saved_index(self, reviews, index, tmp_path, found):
-        index.save(tmp_path / "index.json.gz")
-        assert citations.check_reviews(reviews, {"dblp_index": str(tmp_path / "index.json.gz")}) == found
-
     def test_ambiguous_reviewer_name_asks_for_a_check(self, index):
         reviewer = Person("Ana", "Pérez")
         found = citations.check_reviews([review("See arXiv:2401.01234.", reviewer=reviewer)], {"dblp_index": index})
@@ -406,7 +405,7 @@ class TestSelfCitation:
         assert [f.severity for f in checks(doi["X"], "citations.self-citation-request")] == [Severity.WARNING]
 
     def test_reviewers_that_the_index_knows_are_counted(self, reviews, index):
-        assert citations.known_reviewers(reviews, index) == (5, 5)
+        assert citations.known_reviewers(reviews, index) == (4, 5)
         assert citations.known_reviewers(reviews, one_work_each((MULLER, 2024, RANKING))) == (1, 5)
 
     def test_reviewers_named_in_a_non_latin_script_stay_apart(self):

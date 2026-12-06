@@ -30,8 +30,8 @@ surname often does.
 
 Options (profile key "citations"):
 
-- dblp_index: a DblpIndex, or the path of a file that DblpIndex.save wrote. Without an index the
-  check skips the self-citation part.
+- dblp_index: the DblpIndex of the reviewers, which the review run reads from the DBLP database. Without
+  an index the check skips the self-citation part.
 - pages (10): the page count of the papers, one number for all or a mapping from paper ID to pages.
   The default is the main page limit of the ICSE 2027 research track.
 - title_min (90): the rapidfuzz partial ratio at or above which a publication title counts as
@@ -44,11 +44,10 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
-from pathlib import Path
 
 from rapidfuzz import fuzz
 
-from peercheck.dblp import DblpIndex, Publication, base_name, fold, load_index
+from peercheck.dblp import DblpIndex, Publication, base_name, fold
 from peercheck.findings import Finding, Severity, excerpt
 from peercheck.models import Person, Review
 
@@ -128,8 +127,6 @@ def check_reviews(reviews: list[Review], options: dict) -> dict[str, list[Findin
     """Return the citation findings of each review, keyed by review ID."""
     settings = {**DEFAULTS, **(options or {})}
     index = settings["dblp_index"]
-    if isinstance(index, (str, Path)):
-        index = load_index(Path(index))
     findings: dict[str, list[Finding]] = {review.review_id: [] for review in reviews}
     requests = []
     for review in reviews:
@@ -164,8 +161,13 @@ def check_reviews(reviews: list[Review], options: dict) -> dict[str, list[Findin
 
 def known_reviewers(reviews: list[Review], index: DblpIndex) -> tuple[int, int]:
     """Return how many of the reviewers of the reviews the dblp index knows, and how many there are."""
-    people = {_key(review.reviewer): review.reviewer for review in reviews if review.reviewer is not None}
-    return len(people) - len(index.missing(people.values())), len(people)
+    people = reviewers(reviews)
+    return len(index.known(people)), len(people)
+
+
+def reviewers(reviews: list[Review]) -> list[Person]:
+    """Return each reviewer that the reviews name, once."""
+    return list({_key(review.reviewer): review.reviewer for review in reviews if review.reviewer is not None}.values())
 
 
 def extract(text: str) -> list[Item]:
