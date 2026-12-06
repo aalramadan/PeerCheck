@@ -35,6 +35,7 @@ MAX_ASCENT = 1.05
 MIN_DESCENT = -0.4
 DEFAULT_ASCENT = 0.95
 DEFAULT_DESCENT = -0.35
+DEFAULT_FAMILY = "Times"
 # banal skips text this light, such as a watermark, and keeps the light gray of code listings.
 LIGHT_TEXT = 220
 FILLED, STROKED, INVISIBLE = 0, 1, 3
@@ -90,6 +91,7 @@ class Run:
 
 @dataclass
 class _Font:
+    family: str = DEFAULT_FAMILY
     ascent: float = DEFAULT_ASCENT
     descent: float = DEFAULT_DESCENT
     scale: float = 1.0
@@ -237,7 +239,7 @@ def _fonts(page: pymupdf.Page) -> dict[str, _Font]:
         if name in fonts:
             continue
         builtin = next((value for family, value in BASE14.items() if family.fullmatch(base.replace(" ", ""))), None)
-        font = _Font(*(builtin or (DEFAULT_ASCENT, DEFAULT_DESCENT)))
+        font = _Font(_family(base or DEFAULT_FAMILY), *(builtin or (DEFAULT_ASCENT, DEFAULT_DESCENT)))
         fonts[name] = font
         if kind == "Type3":
             font.scale = _type3_scale(document, xref)
@@ -253,6 +255,8 @@ def _fonts(page: pymupdf.Page) -> dict[str, _Font]:
                 entry = document.xref_object(int(entry.split()[0]), compressed=True)
             descendant = REFERENCE.search(entry)
             source = int(descendant.group(1)) if descendant else xref
+            # MuPDF names a composite font after its descendant, poppler after the font itself.
+            fonts.setdefault(document.xref_get_key(source, "BaseFont")[1].lstrip("/"), font)
         value = _number(document.xref_get_key(source, "FontDescriptor/Ascent"))
         if value and abs(value) < 3000:
             font.ascent = abs(value) / 1000
@@ -316,7 +320,7 @@ def _strings(trace: list[dict], spans: list[tuple[str, float, list]], fonts: dic
         size = vertical * ZOOM * metrics.scale
         color = tuple(int(int(component * 65535) / 65535 * 255) for component in span["color"])
         opacity = int(span["opacity"] * 255.999) / 255
-        font = (_family(name), int(size + 0.5), color, opacity)
+        font = (metrics.family if name in fonts else _family(name), int(size + 0.5), color, opacity)
         dx, dy = span["dir"]
         if rotation:
             dx, dy = pymupdf.Point(dx, dy) * rotation - pymupdf.Point(0, 0) * rotation
