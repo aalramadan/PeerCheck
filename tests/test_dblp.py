@@ -256,6 +256,16 @@ class TestIdentity:
         identity = build(Person("Ana", "Pérez")).identity(Person("Ana", "Pérez"))
         assert identity.candidates == (("22/2001", ("Ana Pérez 0001",)), ("22/2002", ("Ana Pérez 0002",)))
 
+    def test_disambiguation_page_of_an_ambiguous_name_stays_beside_its_people(self):
+        identity = build(Person("Ana", "Pérez")).identity(Person("Ana", "Pérez"))
+        assert (identity.records, identity.pages) == (3, (("22/2000", ("Ana Pérez",)),))
+
+    def test_name_that_only_a_disambiguation_page_holds_keeps_the_page(self, tmp_path):
+        dump = write_dump(tmp_path, '<www key="homepages/16/0000" publtype="disambiguation"><author>Ivo Quell</author></www>')
+        identity = build(Person("Ivo", "Quell"), dump=dump).identity(Person("Ivo", "Quell"))
+        assert (identity.ambiguous, identity.records, identity.candidates, identity.pages) == (
+            True, 1, (), (("16/0000", ("Ivo Quell",)),))
+
     def test_orcid_selects_the_person_record_that_holds_it(self, tmp_path):
         dump = write_dump(
             tmp_path,

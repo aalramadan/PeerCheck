@@ -417,8 +417,9 @@ class _Profile:
     works: dict[str, Publication]
     # The works of the window under each name of another author.
     partners: dict[str, list[Publication]]
-    # The person ID of the dblp person of each name of the candidates of an ambiguous name.
+    # The person ID of the dblp person or disambiguation page of each name of an ambiguous name.
     homonyms: dict[str, str]
+    pages: frozenset[str]
 
 
 class _Profiles:
@@ -440,6 +441,7 @@ class _Profiles:
             known = identity is not None and not ambiguous
             names = identity.names if identity is not None else ()
             candidates = identity.candidates if ambiguous else ()
+            pages = identity.pages if ambiguous else ()
             self.cache[person] = _Profile(
                 person=person,
                 email=person.email.strip().lower(),
@@ -452,7 +454,8 @@ class _Profiles:
                 names=names,
                 records=identity.records if ambiguous else 0,
                 candidates=candidates,
-                homonyms={name: pid for pid, held in candidates for name in held},
+                homonyms={name: pid for pid, held in (*candidates, *pages) for name in held},
+                pages=frozenset(pid for pid, _ in pages),
                 **self._dated(self.index.publications_of(person) if known else [], names),
             )
         return self.cache[person]
@@ -478,7 +481,7 @@ class _Profiles:
             return profile
         pid, names = fitting[0]
         return replace(profile, pid=pid, sure=True, method="name and co-authors", names=names, records=0,
-                       candidates=(), homonyms={}, **self._dated(self.index.publications_under(names), names))
+                       candidates=(), homonyms={}, pages=frozenset(), **self._dated(self.index.publications_under(names), names))
 
     def _wrote_with(self, pid: str, names: tuple[str, ...], exact: set[str], loose: set[str]) -> bool:
         if pid not in self.coauthors:
@@ -645,17 +648,24 @@ def _possible_coauthor(author: _Profile, member: _Profile, since: int) -> str:
 
 def _possible_reason(unsure: _Profile, certain: _Profile, fitting: dict[str, tuple[str, list[Publication]]],
                      since: int) -> str:
-    opening = f"{unsure.person.name} bears a name that {_counted(unsure.records, 'dblp person record')} hold"
+    opening = (f"{unsure.person.name} bears a name that {_counted(unsure.records, 'dblp person record')} "
+               f"{'holds' if unsure.records == 1 else 'hold'}")
     papers = {pid: sorted(set(joint), key=lambda p: (-(p.year or 0), p.key)) for pid, (_, joint) in fitting.items()}
     if len(fitting) == 1:
         (pid, (name, _)), joint = next(iter(fitting.items())), next(iter(papers.values()))
         listed = "; ".join(f"{p.title} ({p.year}, dblp {p.key})" for p in joint[:LISTED_PAPERS])
         more = f"; and {len(joint) - LISTED_PAPERS} more" if len(joint) > LISTED_PAPERS else ""
+        if pid in unsure.pages:
+            return (f"{opening}, and {'one of them' if unsure.records > 1 else 'that record'}, the dblp "
+                    f"disambiguation page {pid} ({name}) of several people, lists {_counted(len(joint), 'dblp paper')} "
+                    f"with {certain.person.name} since {since}: {listed}{more}; confirm whether {unsure.person.name} "
+                    f"wrote {'it' if len(joint) == 1 else 'them'}")
         return (f"{opening}, and one of them, dblp {pid} ({name}), wrote {_counted(len(joint), 'dblp paper')} with "
                 f"{certain.person.name} since {since}: {listed}{more}; confirm whether {unsure.person.name} is that "
                 "person")
     each = "; ".join(
-        f"dblp {pid} ({name}), {_counted(len(papers[pid]), 'dblp paper')}, the latest {papers[pid][0].title} "
+        f"{'the dblp disambiguation page' if pid in unsure.pages else 'dblp'} {pid} ({name}), "
+        f"{_counted(len(papers[pid]), 'dblp paper')}, the latest {papers[pid][0].title} "
         f"({papers[pid][0].year}, dblp {papers[pid][0].key})"
         for pid, (name, _) in sorted(fitting.items()))
     return (f"{opening}, and {len(fitting)} of them wrote with {certain.person.name} since {since}: {each}; confirm "

@@ -421,11 +421,13 @@ class TestFindConflicts:
         assert [(c.others, c.kinds, len(c.reasons)) for c in found] == [((author,), ("email domain", "affiliation"), 2)]
 
 
-def papers_dump(folder: Path, papers: list[tuple[int | None, list[str]]]) -> Path:
-    """Write a dblp dump with one person record per author and one article per year and list of authors."""
+def papers_dump(folder: Path, papers: list[tuple[int | None, list[str]]], pages: tuple[str, ...] = ()) -> Path:
+    """Write a dblp dump with one person record per author, a disambiguation page for the names in pages, and one
+    article per year and list of authors."""
     people = sorted({author for _, authors in papers for author in authors})
-    records = [f'<www key="homepages/{number}"><author>{name}</author><title>Home Page</title></www>'
-               for number, name in enumerate(people)]
+    page = ' publtype="disambiguation"'
+    records = [f'<www key="homepages/{number}"{page if name in pages else ""}><author>{name}</author>'
+               "<title>Home Page</title></www>" for number, name in enumerate(people)]
     records += [f'<article key="journals/x/{number:03}">{"".join(f"<author>{a}</author>" for a in authors)}'
                 f"<title>Synthetic Study {number}.</title>{'' if year is None else f'<year>{year}</year>'}</article>"
                 for number, (year, authors) in enumerate(papers)]
@@ -517,6 +519,22 @@ class TestHomonyms:
         author = Person("Jae-Hoon", "Quellmar", "jae@northgate.example")
         assert [kinds for _member, kinds, _reasons in self.reasons(tmp_path, papers, [author], [self.PELL])] == [
             ("possible co-author",)]
+
+    def test_member_whom_only_a_disambiguation_page_holds_may_be_a_coauthor(self, tmp_path):
+        papers = [(2024, ["Dax Morrow", "Ilka Varn"])]
+        index = index_of(papers_dump(tmp_path, papers, pages=("Dax Morrow",)), [self.COAUTHOR, self.MORROW])
+        found = conflicts.find_conflicts({1: [self.COAUTHOR]}, [self.MORROW], index, options=OPTIONS)
+        assert [(c.member.name, c.reasons) for c in found] == [("Dax Morrow", (("possible co-author", (
+            "Dax Morrow bears a name that 1 dblp person record holds, and that record, the dblp disambiguation page 0 "
+            "(Dax Morrow) of several people, lists 1 dblp paper with Ilka Varn since 2023: Synthetic Study 0 (2024, "
+            "dblp journals/x/000); confirm whether Dax Morrow wrote it")),))]
+
+    def test_author_whom_only_a_disambiguation_page_holds_is_never_that_page(self, tmp_path):
+        papers = [(2024, ["Tavi Quellmar", "Ilka Varn"]), (2025, ["Tavi Quellmar", "Orin Pell"])]
+        index = index_of(papers_dump(tmp_path, papers, pages=("Tavi Quellmar",)),
+                         [self.AUTHOR, self.COAUTHOR, self.PELL])
+        found = conflicts.find_conflicts({1: [self.AUTHOR, self.COAUTHOR]}, [self.PELL], index, options=OPTIONS)
+        assert [c.kinds for c in found] == [("possible co-author",)]
 
     def test_note_counts_the_people_whose_name_too_many_dblp_people_hold(self, tmp_path, monkeypatch):
         papers = [(2025, ["Tavi Quellmar 0001", "Orin Pell"]), (2024, ["Tavi Quellmar 0002"]),

@@ -28,7 +28,8 @@ A person matches dblp in one of four ways.
   partial ratio lets ETH fit the word Netherlands. An affiliation of three letters or fewer, such as
   UW, picks no record. One surviving record resolves the name. Otherwise the identity is ambiguous
   and keeps the names of every matching record, with their number, and each record apart, so that
-  the conflict check can pick the record that the co-authors of a paper point to.
+  the conflict check can pick the record that the co-authors of a paper point to. A disambiguation
+  page stays apart from these records, since it gathers the papers of several people.
 """
 
 from __future__ import annotations
@@ -99,6 +100,8 @@ class Identity:
     method: str = "no match"
     # The person ID and the names of each person record that an ambiguous name matches.
     candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # The person ID and the names of each disambiguation page that an ambiguous name matches.
+    pages: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass
@@ -330,7 +333,9 @@ def resolve(person: Person, found: PersonRecords) -> Identity:
     names = tuple(dict.fromkeys(name for r in ordered for name in r.names))
     # A disambiguation page gathers the papers of several people, so it never stands for one person.
     apart = tuple((r.pid, r.names) for r in ordered if not r.disambiguation)
-    return Identity(names=names, records=len(candidates), ambiguous=True, method="ambiguous name", candidates=apart)
+    pages = tuple((r.pid, r.names) for r in ordered if r.disambiguation)
+    return Identity(names=names, records=len(candidates), ambiguous=True, method="ambiguous name", candidates=apart,
+                    pages=pages)
 
 
 def _same_middle(one: str, other: str) -> bool:
