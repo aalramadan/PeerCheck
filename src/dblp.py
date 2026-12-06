@@ -19,8 +19,9 @@ A person matches dblp in one of four ways.
   while two plain names stay apart, such as Xue and Xu. A plain name that no person record holds
   also finds the other plain spelling of an umlaut, where ae, oe, ue, or aa stands before a
   consonant, such as Jorg for Joerg. Two names that both hold middle names name one person only
-  where a middle name of one equals one of the other or is its initial, which keeps Mona Reza Farid
-  apart from Mona Amin Farid and Jun-Hyuk Kim apart from Jun-Hyung Kim.
+  where a middle name of one equals one of the other or is its initial, or where the middle names
+  spell one word, which keeps Mona Reza Farid apart from Mona Amin Farid and Jun-Hyuk Kim apart
+  from Jun-Hyung Kim.
 - When several person records match, or a dblp disambiguation page holds the name, the affiliation
   notes of each record are compared with Person.affiliation by the method of ISCA-2021-Script
   (github.com/hibagus/ISCA-2021-Script, filter_affiliation, fuzzy partial ratio of at least 80),
@@ -348,7 +349,8 @@ def _fits(name: str, keys: tuple[str, ...], record: PersonRecord, spell: Callabl
     middle = _name_words(base_name(name))[1]
     for other in record.names:
         theirs = _name_words(base_name(other))[1]
-        agree = not middle or not theirs or any(_same_middle(one, word) for one in middle for word in theirs)
+        agree = (not middle or not theirs or "".join(middle) == "".join(theirs)
+                 or any(_same_middle(one, word) for one in middle for word in theirs))
         if agree and not set(keys).isdisjoint(spell(other)):
             return True
     return False

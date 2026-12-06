@@ -210,6 +210,11 @@ class TestIdentity:
         identity = build(Person("Jun-Hyuk", "Quell"), dump=dump).identity(Person("Jun-Hyuk", "Quell"))
         assert (identity.names, identity.records, identity.method) == (("Jun H. Quell",), 1, "first and last name")
 
+    def test_middle_names_written_as_one_word_or_two_fit(self, tmp_path):
+        dump = write_dump(tmp_path, '<www key="homepages/18/0003"><author>Ana Maria Clara Quell</author></www>')
+        identity = build(Person("Ana MariaClara", "Quell"), dump=dump).identity(Person("Ana MariaClara", "Quell"))
+        assert identity.names == ("Ana Maria Clara Quell",)
+
     def test_full_name_that_one_record_holds_exactly_is_that_record_beside_shorter_forms(self, tmp_path):
         dump = write_dump(
             tmp_path,
