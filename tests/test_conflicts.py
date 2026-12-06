@@ -349,6 +349,21 @@ class TestFindConflicts:
         assert [c.kinds for c in conflicts.find_conflicts({1: [author]}, [webmail], options=OPTIONS)] == [
             ("affiliation",)]
 
+    def test_domain_of_a_colleague_parts_a_webmail_member_from_a_look_alike_university(self):
+        author = Person("Ada", "One", "ada@nust.example", "University of Science and Technology of Northgate")
+        webmail = Person("Bo", "Two", "bo@gmail.com", "University of Electronic Science and Technology of Northgate")
+        colleague = Person("Cy", "Three", "cy@nuest.example", webmail.affiliation)
+        found = conflicts.find_conflicts({1: [author], 2: [colleague]}, [webmail], options=OPTIONS)
+        assert [(c.paper_id, c.kinds) for c in found] == [(2, ("affiliation",))]
+
+    def test_domain_of_a_colleague_keeps_a_webmail_member_at_the_same_university(self):
+        author = Person("Ada", "One", "ada@nust.example", "University of Science and Technology of Northgate")
+        webmail = Person("Bo", "Two", "bo@gmail.com", "Univ. of Science and Technology of Northgate")
+        colleague = Person("Cy", "Three", "cy@cs.nust.example", webmail.affiliation)
+        found = conflicts.find_conflicts({1: [author]}, [webmail, colleague], options=OPTIONS)
+        assert [(c.member.name, c.kinds) for c in found] == [
+            ("Cy Three", ("email domain", "affiliation")), ("Bo Two", ("affiliation",))]
+
     def test_each_pair_of_affiliations_is_compared_once(self, monkeypatch):
         calls = []
         original = conflicts.affiliation_match

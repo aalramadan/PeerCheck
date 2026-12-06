@@ -29,7 +29,9 @@ and of the committee.
   MPL-2.0), which the check reads from external/publicsuffix/, such as ubc.ca for cs.ubc.ca,
   ox.ac.uk for cs.ox.ac.uk, and etri.re.kr for mail.etri.re.kr. Alumni and noreply addresses, such
   as a@alumni.example.edu, count as webmail. Two different institutional domains part two
-  affiliations that only look alike, such as two universities that share the name of a city.
+  affiliations that only look alike, such as two universities that share the name of a city. A person
+  with a webmail address takes the institutional domains that other people of the run give with the
+  same affiliation.
 
 find_conflicts returns one Conflict per paper and PC member with every reason found, the strongest
 kind first in the order of KIND_ORDER and then by paper, and the rows function turns the conflicts
@@ -248,6 +250,7 @@ def find_conflicts(
     webmail = WEBMAIL | {domain.strip().lower() for domain in ([extra] if isinstance(extra, str) else extra)}
     advisor = int(settings["advisor_papers"] or 0)
     profiles = _Profiles(index, since, webmail)
+    profiles.learn_domains([*committee, *(author for group in authors.values() for author in group)])
     members = [profiles.of(member) for member in dict.fromkeys(committee)]
     places = _Affiliations([member.person.affiliation for member in members], int(settings["affiliation_min"]))
     shown = Progress("Papers compared with the committee", len(authors)) if progress else None
@@ -386,6 +389,8 @@ class _Profile:
     person: Person
     email: str
     domain: str
+    # The institutional domain of the person, or else those that others of the run give with the same affiliation.
+    domains: frozenset[str]
     orcid: str
     pid: str
     sure: bool
@@ -410,6 +415,16 @@ class _Profiles:
         self.cache: dict[Person, _Profile] = {}
         self.coauthors: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
         self.homonym_works: dict[Person, dict[str, frozenset[str]]] = {}
+        self.affiliation_domains: dict[str, frozenset[str]] = {}
+
+    def learn_domains(self, people: Iterable[Person]) -> None:
+        """Keep the institutional domains that the people give with each affiliation."""
+        found: dict[str, set[str]] = {}
+        for person in people:
+            domain = self._institution(person.email)
+            if domain and fold(person.affiliation):
+                found.setdefault(fold(person.affiliation), set()).add(domain)
+        self.affiliation_domains = {affiliation: frozenset(domains) for affiliation, domains in found.items()}
 
     def of(self, person: Person) -> _Profile:
         """Return the profile of a person, whose dblp person ID is the one the index resolves or else the one given."""
@@ -421,10 +436,13 @@ class _Profiles:
             known = identity is not None and not ambiguous
             names = identity.names if identity is not None else ()
             candidates = identity.candidates if ambiguous else ()
+            domain = self._institution(person.email)
             self.cache[person] = _Profile(
                 person=person,
                 email=person.email.strip().lower(),
-                domain=self._institution(person.email),
+                domain=domain,
+                domains=frozenset([domain]) if domain else self.affiliation_domains.get(fold(person.affiliation),
+                                                                                        frozenset()),
                 orcid=parse_orcid(person.dblp),
                 pid=(identity.pid if known else "") or given,
                 sure=bool(given) or method in SURE_MATCHES,
@@ -520,7 +538,8 @@ class _Affiliations:
 
 def _pair(author: _Profile, member: _Profile, since: int, places: _Affiliations, advisor: int) -> list[tuple[str, str]]:
     apart = bool(author.domain and member.domain and author.domain != member.domain)
-    words = "" if apart else places.words(author.person.affiliation, member.person.affiliation)
+    parted = apart or bool(author.domains and member.domains and author.domains.isdisjoint(member.domains))
+    words = "" if parted else places.words(author.person.affiliation, member.person.affiliation)
     same_domain = bool(author.domain) and author.domain == member.domain
     how = _tie(author, member, same_domain, words)
     if how:
