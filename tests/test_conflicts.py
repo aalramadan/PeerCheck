@@ -339,30 +339,25 @@ class TestFindConflicts:
         member = Person("Yara", "Quell", "yq@gmail.com", dblp="0000-0001-0000-0002")
         assert conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS) == []
 
-    def test_different_institutional_domains_part_look_alike_universities(self):
-        author = Person("Ada", "One", "ada@nust.example", "University of Science and Technology of Northgate")
-        member = Person("Bo", "Two", "bo@nuest.example",
-                        "University of Electronic Science and Technology of Northgate")
-        assert conflicts.affiliation_match(author.affiliation, member.affiliation) == "northgate"
-        assert conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS) == []
-        webmail = Person("Bo", "Two", "bo@gmail.com", member.affiliation)
-        assert [c.kinds for c in conflicts.find_conflicts({1: [author]}, [webmail], options=OPTIONS)] == [
-            ("affiliation",)]
+    def test_different_institutional_domains_never_remove_an_affiliation_match(self):
+        author = Person("Ada", "One", "ada@u.northgate.example", "Northgate University")
+        member = Person("Bo", "Two", "bo@comp.ngu.example", "Northgate University (NGU)")
+        found = conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS)
+        assert [c.kinds for c in found] == [("affiliation",)]
 
-    def test_domain_of_a_colleague_parts_a_webmail_member_from_a_look_alike_university(self):
-        author = Person("Ada", "One", "ada@nust.example", "University of Science and Technology of Northgate")
-        webmail = Person("Bo", "Two", "bo@gmail.com", "University of Electronic Science and Technology of Northgate")
-        colleague = Person("Cy", "Three", "cy@nuest.example", webmail.affiliation)
-        found = conflicts.find_conflicts({1: [author], 2: [colleague]}, [webmail], options=OPTIONS)
-        assert [(c.paper_id, c.kinds) for c in found] == [(2, ("affiliation",))]
+    def test_one_person_under_two_institutional_addresses_stays_an_author(self):
+        author = Person("Ada", "One", "ada@u.northgate.example", "Northgate University")
+        member = Person("Ada", "One", "ada@comp.ngu.example", "Northgate University")
+        found = conflicts.find_conflicts({1: [author]}, [member], options=OPTIONS)
+        assert [c.reasons[0] for c in found] == [
+            ("author", "Ada One is an author of the paper (same name and affiliation)")]
 
-    def test_domain_of_a_colleague_keeps_a_webmail_member_at_the_same_university(self):
-        author = Person("Ada", "One", "ada@nust.example", "University of Science and Technology of Northgate")
-        webmail = Person("Bo", "Two", "bo@gmail.com", "Univ. of Science and Technology of Northgate")
-        colleague = Person("Cy", "Three", "cy@cs.nust.example", webmail.affiliation)
-        found = conflicts.find_conflicts({1: [author]}, [webmail, colleague], options=OPTIONS)
-        assert [(c.member.name, c.kinds) for c in found] == [
-            ("Cy Three", ("email domain", "affiliation")), ("Bo Two", ("affiliation",))]
+    def test_domain_of_a_colleague_never_removes_the_affiliation_match_of_a_webmail_author(self):
+        webmail = Person("Ada", "One", "ada@gmail.com", "Northgate University")
+        colleague = Person("Cy", "Three", "cy@u.northgate.example", webmail.affiliation)
+        member = Person("Bo", "Two", "bo@comp.ngu.example", "Northgate University (NGU)")
+        found = conflicts.find_conflicts({1: [webmail], 2: [colleague]}, [member], options=OPTIONS)
+        assert [(c.paper_id, c.kinds) for c in found] == [(1, ("affiliation",)), (2, ("affiliation",))]
 
     def test_each_pair_of_affiliations_is_compared_once(self, monkeypatch):
         calls = []
