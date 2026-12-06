@@ -8,11 +8,16 @@ on:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    # The oldest Python that pyproject.toml allows and a current one.
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       # The tests of the image check compare its numbers with those of pdfimages of poppler.
       - name: Install poppler
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
