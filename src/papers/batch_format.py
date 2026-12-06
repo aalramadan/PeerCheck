@@ -63,13 +63,17 @@ def read(pdf: Path) -> PaperFormat:
 
 
 def majority(formats: list[PaperFormat], names: tuple[str, ...]) -> dict[str, object]:
-    """Return the value of each named rule that enough of the papers which show one agree on."""
+    """Return the value of each named rule that enough of the readable papers agree on.
+
+    A readable paper without a value, such as one in the fonts of no known template, counts against the value of
+    the others."""
+    readable = [paper for paper in formats if paper.paper_size is not None]
     rules = {}
     for name in names:
-        values = [getattr(paper, name) for paper in formats if getattr(paper, name) is not None]
+        values = [getattr(paper, name) for paper in readable if getattr(paper, name) is not None]
         if values:
             value, count = Counter(values).most_common(1)[0]
-            if count >= AGREEMENT * len(values):
+            if count >= AGREEMENT * len(readable):
                 rules[name] = value
     return rules
 

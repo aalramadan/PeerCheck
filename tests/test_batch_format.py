@@ -49,3 +49,17 @@ def test_sample_spreads_at_most_sixty_papers_over_the_batch():
     picked = batch_format.sample(list(range(1000)))
     assert len(picked) <= batch_format.SAMPLE and picked[0] == 0 and picked[-1] > 900
     assert batch_format.sample([]) == []
+
+
+def test_paper_in_no_known_template_counts_against_the_style_of_the_others():
+    letter = (792.0, 612.0)
+    known = [batch_format.PaperFormat("IEEE", letter, 2)] * 4
+    other = [batch_format.PaperFormat(None, letter, 2)] * 3
+    assert batch_format.majority(known + other, ("style", "paper_size")) == {"paper_size": letter}
+    assert batch_format.majority(known + other[:2], ("style",)) == {"style": "IEEE"}
+
+
+def test_unreadable_paper_counts_for_no_rule_of_the_batch():
+    readable = [batch_format.PaperFormat("ACM", (720.0, 486.0), 1)] * 2
+    assert batch_format.majority(readable + [batch_format.PaperFormat()] * 5, ("style", "columns")) == {
+        "style": "ACM", "columns": 1}
