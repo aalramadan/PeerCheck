@@ -33,7 +33,6 @@ from pdfguard.classify import (
     _squash,
     classify,
     is_hidden_prose,
-    is_short_fragment,
     looks_like_directive,
     looks_like_instruction,
 )
@@ -80,10 +79,10 @@ CLAUSE_STATEMENT = re.compile(MODEL_NAME + "[^.,;:!?]{0,40}" + OBLIGATION, re.IG
 # Drawing tools leave cropped, covered, and switched-off text in a figure. Text that its own color, size, render
 # mode, or opacity hides stays a finding there, since a hidden prompt takes the same forms.
 NO_LEFTOVER = ("white-text", "background-color", "tiny-text", "render-mode", "transparent")
-# The share of capitalized words from which a short fragment reads as a label, as for prose in pdfguardrail.
+# The fewest words of a hidden command. A label of a figure, such as Output Audio, holds fewer.
+COMMAND_WORDS = 3
+# The share of capitalized words from which a text reads as a label, as for prose in pdfguardrail.
 LABEL_SHARE = 0.6
-# The longest short fragment of pdfguardrail (pdfguard/classify.py), in characters without punctuation.
-FRAGMENT_CHARACTERS = 60
 # A span of fewer characters holds text of a passage only as a whole.
 SHARED_CHARACTERS = 8
 # The share of the words of a metadata value that the pages show in one place before the value counts as shown.
@@ -778,9 +777,9 @@ def _uncovered(extra: list[GuardFinding], found: list[GuardFinding]) -> list[Gua
 def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ...]) -> list[Finding]:
     """Turn the hidden passages into findings: an error for each instruction, a warning for each passage that reads
     as a command, one warning for the other passages of one rule on one page, and one INFO finding each for the
-    fragments and for a canary mark."""
+    fragments, for the metadata text without an instruction, and for a canary mark."""
     findings: list[Finding | tuple[str, str, int | None]] = []
-    fragments, canaries = [], []
+    fragments, canaries, metadata = [], [], []
     passages: dict[tuple[str, str, int | None], list[GuardFinding]] = {}
     for item in found:
         rule = _rule(item)
@@ -808,6 +807,9 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
             findings.append(Finding(f"{CHECK}.{rule}", Severity.WARNING, message, page, text))
         elif item.label == "harmless":
             fragments.append((page, text))
+        elif item.source in ("metadata", "xmp") and item.label == "unknown" and not item.decoded:
+            # Tools fill these fields, as with the schema texts of XMP and the proceedings line of acmart.
+            metadata.append(text)
         else:
             if (rule, method, page) not in passages:
                 passages[rule, method, page] = []
@@ -820,6 +822,11 @@ def _findings(found: list[GuardFinding], min_size: float, phrases: tuple[str, ..
     if canaries:
         message = "The PDF already carries a canary mark, the hidden instruction that peercheck --canary writes."
         findings.append(Finding(f"{CHECK}.canary", Severity.INFO, message, canaries[0][0], canaries[0][1]))
+    if metadata:
+        noun = "passage" if len(metadata) == 1 else "passages"
+        message = f"{len(metadata)} {noun} of the document metadata that the pages do not show, without an instruction"
+        findings.append(Finding(f"{CHECK}.metadata", Severity.INFO, message, None,
+                                _excerpt(" | ".join(sorted(metadata)))))
     if fragments:
         noun = "fragment" if len(fragments) == 1 else "fragments"
         message = (f"{len(fragments)} hidden {noun} without an instruction, such as symbols, figure labels, "
@@ -868,25 +875,26 @@ def _is_instruction(found: GuardFinding, phrases: tuple[str, ...], statement: re
 
 
 def _reads_as_command(found: GuardFinding) -> bool:
-    """Return True if pdfguardrail takes the hidden text for a command by its form alone: an imperative at its start,
-    a task phrase, or a short fragment that names a model or says "you" and does not read as a label.
+    """Return True if the hidden text has the form of a command: an imperative at its start or a task phrase of
+    pdfguardrail, in a text of at least three words.
 
-    Figures hold such text, as in "Do you have a pet?" of a chat on a screenshot, therefore it gives no error.
+    Figures hold such text, as in "Reply to Alice" of a chat on a screenshot, therefore it gives no error. A label,
+    such as "Output Audio" or "State Decision State Decision", and a fragment that only names a model or says "you",
+    such as "Do you have a pet?", read as no command.
     """
     return found.label == "injection" and any(
-        looks_like_directive(text, short=_is_short_sentence(text)) for text in _plain_texts(found))
+        not _is_label(text) and looks_like_directive(text, short=False) for text in _plain_texts(found))
+
+
+def _is_label(text: str) -> bool:
+    """Return True for a text of one or two words or of mostly capitalized words."""
+    words = re.findall(r"[^\W\d_]{2,}", text)
+    capitalized = sum(word[0].isupper() for word in words)
+    return len(words) < COMMAND_WORDS or capitalized >= LABEL_SHARE * len(words)
 
 
 def _plain_texts(found: GuardFinding) -> set[str]:
     return {INVISIBLE_RE.sub("", text) for text in (found.decoded or found.text, found.text)}
-
-
-def _is_short_sentence(text: str) -> bool:
-    """Return True for a short fragment, as pdfguardrail counts it, with fewer capitalized words than a label has."""
-    plain = _norm(text)
-    words = re.findall(r"[^\W\d_]{2,}", text)
-    capitalized = sum(word[0].isupper() for word in words)
-    return is_short_fragment(plain) and len(plain) <= FRAGMENT_CHARACTERS and capitalized < LABEL_SHARE * len(words)
 
 
 def _rule(found: GuardFinding) -> str:
