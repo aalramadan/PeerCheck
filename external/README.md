@@ -4,7 +4,7 @@
   and license of each copy and what PeerCheck does with the copy.
 - PeerCheck's own code lives in `src/` at the root of the repository. Where PeerCheck runs its own version of a
   tool, the table names that file, such as `src/reviews/cocodet.py`.
-- The four folders with a `PORT.md` are `coconuts/`, `editlens/`, `hallucinator/`, and `submission-checker/`. The
+- The four folders with a `PORT.md` are `coconuts/`, `editlens/`, `hotcrp/`, and `submission-checker/`. The
   `PORT.md` says what PeerCheck changed or how it uses the tool.
 - `NOTICE.md` at the root of the repository lists every license.
 
@@ -14,40 +14,42 @@
 | `census-surnames/` | U.S. Census Bureau, Frequently Occurring Surnames from the 2010 Census | 2010 census | public domain | reads the 9,999 most common surnames for the made-up citations of the canary check |
 | `coconuts/` | github.com/icip-cas/CoCoNUTS | commit `25df608` | MIT, per the CoCoDet model card | keeps `infer.py`, the original of CoCoDet, and runs its own version in `src/reviews/cocodet.py` |
 | `editlens/` | github.com/pangramlabs/EditLens | commit `05a588f` | CC BY-NC-SA 4.0 | keeps the code of Open Pangram, the release of EditLens, without its data and runs its own version in `src/reviews/editlens.py` |
-| `hallucinator/` | github.com/gianlucasb/hallucinator | release v0.2.4 | AGPL-3.0-or-later | keeps the Rust source of the reference checker, whose built program `peercheck --setup` downloads |
-| `hotcrp/` | github.com/kohler/hotcrp | commit `4c1ef77` | GPL-2.0-or-later for `banal`, Click license for the rest | runs `banal` in the format check and reads the affiliation word lists of `affiliationmatchers.json` in the conflict check |
+| `hotcrp/` | github.com/kohler/hotcrp | commit `4c1ef77` | GPL-2.0-or-later for `banal`, Click license for the rest | keeps `banal`, the format analyzer, whose Python port `src/papers/page_measures.py` the format check runs, and reads the affiliation word lists of `affiliationmatchers.json` in the conflict check |
 | `mubanal/` | github.com/kohler/mubanal | commit `f185559` | AGPL-3.0 | keeps `src/extract.cc` and `src/mubanal.hh` of the PDF analyzer that HotCRP reads, whose nine categories of active content `src/papers/active_content.py` follows with a scan of its own in pikepdf |
 | `openreview-py/` | github.com/openreview/openreview-py | commit `9e8ba8e` | MIT | copies the webmail list of `openreview/tools.py` into `src/conflicts.py` |
 | `phantomlint/` | github.com/tobycmurray/phantom-lint | commit `7f62001` | BSD-3-Clause | copies the warning phrases of PhantomLint into `src/papers/hidden_text.py` |
 | `publicsuffix/` | publicsuffix.org, the Public Suffix List | version `2026-11-06_09-01-47_UTC`, commit `94ec5df` | MPL-2.0 | reads the public suffixes, such as `ac.uk` and `re.kr`, to find the domain of the organization behind each email address in the conflict check |
 | `snowball/` | github.com/snowballstem/snowball-website, the English stop word list of Snowball | commit `dc14fb4` | BSD-3-Clause | reads the 174 English stop words of `stop.txt` as the common words of the text check in `src/papers/unreadable_text.py` |
-| `submission-checker/` | github.com/acmsigsoft/submission-checker | release v0.4.3, commit `3ffa1eb` | Apache-2.0 | runs the jar, built from the revised source in this folder, in the anonymity and template check; `src/papers/line_numbers.py` follows the line count of `PdfChecker.java`, which finds the line numbers of the review version of acmart |
+| `submission-checker/` | github.com/acmsigsoft/submission-checker | release v0.4.3, commit `3ffa1eb` | Apache-2.0 | keeps the revised source of the checker, whose Python port `src/papers/anonymity.py` the anonymity and template check runs; `src/papers/line_numbers.py` follows the line count of `PdfChecker.java`, which finds the line numbers of the review version of acmart |
 | `verapdf/` | github.com/veraPDF/veraPDF-validation-profiles | commit `fc5a92f` | CC BY 4.0 | keeps `PDFUA-1.xml`, the PDF/UA-1 profile of veraPDF, whose rules 6.2-1, 7.1-9, 7.1-11, 7.2-29, and 7.3-1 the accessibility check in `src/papers/accessibility.py` follows |
 
 ## Checks
 
 | Command | Check (template key) | Finds | Built on |
 |---|---|---|---|
-| `papers` | Format (`layout`) | page size, columns, margins, font size, line spacing, page limits (without exempt sections such as Data Availability), page numbers, and missing sections; template fonts, title size, and fonts that are not embedded; content that runs into the margins; and papers far denser than the rest of the batch | the format checker of HotCRP, a submission and review system, and checks of PeerCheck with PyMuPDF, with the Times fonts of aclpubcheck, the format checker of ACL |
+| `papers` | Format (`layout`) | page size, columns, margins, font size, line spacing, page limits (without exempt sections such as Data Availability), page numbers, and missing sections; template fonts, title size, and fonts that are not embedded; content that runs into the margins; and papers far denser than the rest of the batch | a Python port of the format checker of HotCRP, a submission and review system, and checks of PeerCheck with PyMuPDF, with the Times fonts of aclpubcheck, the format checker of ACL |
 | `papers` | File and text (`layout`) | locked, damaged, or unreadable files; garbled or scanned text that the other checks cannot read; broken references such as Section ?? or the error text of Word; a title that differs from the submissions file; missing line numbers at a venue that asks for them; images too large or too coarse and a file above the size limit of the venue; and notes on accessibility when a profile asks for them | checks of PeerCheck with PyMuPDF and pikepdf, with the title comparison of aclpubcheck, the line count of the SIGSOFT checker, the English stop words of Snowball, and five rules of the PDF/UA-1 profile of veraPDF |
-| `papers` | Anonymity and template (`sigsoft`) | author names, email addresses, affiliations, links that reveal the authors, an ORCID iD or a funding statement on the first page, author names and home folders hidden in the metadata, images, attachments, comments, and earlier saved versions of the PDF, and a template other than that of the venue | a revised copy of the submission checker of ACM SIGSOFT, a special interest group of the ACM, and a scan of the PDF objects by PeerCheck |
+| `papers` | Anonymity and template (`anonymity`) | author names, email addresses, affiliations, links that reveal the authors, an ORCID iD or a funding statement on the first page, author names and home folders hidden in the metadata, images, attachments, comments, and earlier saved versions of the PDF, and a template other than that of the venue | a Python port of the revised submission checker of ACM SIGSOFT, a special interest group of the ACM, and a scan of the PDF objects by PeerCheck |
 | `papers` | Hidden text (`hidden_text`) | white, invisible, or tiny text, replacement text that differs from the visible text, text that only sets a clipping path, invisible Unicode characters, prompts hidden for AI tools, and active content such as scripts and actions that run on opening | the PDF libraries pdfguardrail and PyMuPDF, the phrases of PhantomLint, a scanner for hidden prompts, and the nine categories of mubanal, the PDF analyzer of HotCRP |
-| `papers` | References (`references`) | references that no bibliographic database holds, references whose database record names other authors or whose DOI or arXiv ID belongs to another work, and retracted references | Hallucinator, a reference checker, with an offline copy of DBLP, the open bibliography of computer science, online lookups in CrossRef, DataCite, PubMed, the ACL Anthology, OpenAlex, and OpenReview, and the Retraction Watch data |
+| `papers` | References (`references`) | references that no bibliographic database holds, references whose database record names other authors or whose DOI or arXiv ID belongs to another work, and retracted references | a reference check of PeerCheck that follows the approach of Hallucinator, a reference checker, with an offline copy of DBLP, the open bibliography of computer science, online lookups in CrossRef, DataCite, OpenAlex, and OpenReview, and the Retraction Watch data |
 | `reviews` | AI detection (`cocodet`, `editlens`) | potentially AI-generated reviews, with the label of each detector on its own | CoCoDet, trained on peer reviews, and EditLens, trained on AI-edited text |
 | `reviews` | Planted citation (`canary`) | reviews that cite the made-up work hidden in their paper | the method of Rao et al. that ICML 2026 used |
-| `reviews` | Copied text (`duplicates`) | paragraphs that reviews share, with at least half of their short character sequences alike | MinHash, a fast search for similar text, from the datasketch library |
-| `reviews` | Citation requests (`citations`) | works that reviewers ask the authors to cite, their own included, and requests for more works than the paper has pages | DBLP, for the works of the reviewers, through the co-author index that `--conflicts` saves |
+| `reviews` | Copied text (`duplicates`) | paragraphs that reviews share, with at least half of their short character sequences alike | MinHash, a fast search for similar text, in code of PeerCheck with NumPy |
+| `reviews` | Citation requests (`citations`) | works that reviewers ask the authors to cite, their own included, and requests for more works than the paper has pages | DBLP, for the works of the reviewers, from the local DBLP database |
 | `reviews` | Short reviews (`short_reviews`) | reviews of one or two sentences and reviews without text for the authors | the reviewer rules of EMNLP 2025, which flag a review of one or two sentences without constructive feedback |
-| `conflicts` | Conflicts of interest | co-authorship within three years (the window of the ACM SIGSOFT Policy on Program Committees), shared email domains other than webmail, affiliations that match (two universities of one city stay apart), and, once the template sets `advisor_papers`, a likely advisor | DBLP, the affiliation word lists of HotCRP, the webmail list of OpenReview, the Public Suffix List, and the advisor rule of the reviewer assignment of AAAI 2021 |
+| `conflicts` | Conflicts of interest | co-authorship within three years (the window of the ACM SIGSOFT Policy on Program Committees), a possible co-author under a name that several DBLP people hold, shared email domains other than webmail, affiliations that match (two universities of one city stay apart), and, once the template sets `advisor_papers`, a likely advisor | DBLP, the affiliation word lists of HotCRP, the webmail list of OpenReview, the Public Suffix List, and the advisor rule of the reviewer assignment of AAAI 2021 |
 
 - Before the review period, `peercheck --canary` hides a request to cite a made-up work, such as Smith et al. (2019),
   in white text in a copy of each PDF. A wrong hit among all reviews has a chance of 0.1% or less.
 
 ## Not in this folder
 
-- Model weights and databases. `peercheck --setup` downloads DBLP and the Retraction Watch list. The first review run
-  downloads CoCoDet with ModernBERT-base and the EditLens weights.
+- Model weights and databases. The first run of the paper checks or of the conflict check downloads DBLP and the
+  Retraction Watch data, as `peercheck --setup` does ahead of that run. The first review run downloads CoCoDet with
+  ModernBERT-base and the EditLens weights.
 - Python dependencies, such as pdfguardrail and PyMuPDF, which install with pip.
+- Hallucinator (github.com/gianlucasb/hallucinator, AGPL-3.0-or-later), the reference checker whose approach the
+  reference check follows with code of its own.
 - Code of the canary check, since the paper of Rao et al. (arXiv 2503.15772) that the check follows comes without
   code.
 

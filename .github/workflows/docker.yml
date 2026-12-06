@@ -47,7 +47,6 @@ jobs:
       - name: Check the examples with the image
         run: |
           docker run --rm peercheck:test --version
-          docker run --rm --entrypoint /opt/hallucinator/hallucinator-cli peercheck:test --version
           docker run --rm -v "$PWD/examples:/data/examples" peercheck:test --template examples/template.yaml \
             --papers examples/papers --authors examples/authors.csv --out /tmp/report.csv
           docker run -d --name page -p 127.0.0.1:8765:8765 peercheck:test --gui
