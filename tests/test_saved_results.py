@@ -126,3 +126,11 @@ def test_second_run_on_the_same_report_stops_while_the_first_one_goes_on(tmp_pat
         first.put(1, "paper", "k", "kept")
     with SavedResults(path) as later:
         assert later.get(1, "paper", "k") == "kept"
+
+
+def test_text_that_utf8_cannot_hold_is_saved_and_comes_back(tmp_path):
+    path = tmp_path / "report.resume.jsonl"
+    with SavedResults(path) as kept:
+        kept.put(1, "paper", "key", {"title": "half \ud835 alone"})
+    with SavedResults(path) as kept:
+        assert kept.get(1, "paper", "key") == {"title": "half \ud835 alone"}

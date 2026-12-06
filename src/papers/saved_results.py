@@ -87,7 +87,8 @@ class SavedResults:
 
     def _line(self, paper_id: int, stage: str) -> str:
         key, result = self._records[(paper_id, stage)]
-        return json.dumps({"paper": paper_id, "stage": stage, "key": key, "result": result}, ensure_ascii=False)
+        # The ASCII form holds every text, also a half of a character from a PDF, which UTF-8 cannot hold.
+        return json.dumps({"paper": paper_id, "stage": stage, "key": key, "result": result})
 
 
 def _kind(stage: str) -> str:

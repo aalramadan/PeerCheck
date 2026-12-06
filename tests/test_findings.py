@@ -47,3 +47,10 @@ def test_check_that_could_not_run_is_counted_apart_and_asks_for_no_review():
     assert not needs_review(failed)
     assert needs_review([*failed, Finding("layout.pages", Severity.ERROR, "12 main pages")])
     assert failed_checks([Finding("layout.pages", Severity.ERROR, "12 main pages")]) == []
+
+
+def test_finding_joins_the_halves_of_a_character_and_replaces_a_lone_half():
+    finding = Finding("hidden-text.tiny-text", Severity.WARNING, "text \ud835\udc9c", evidence="half \ud835 alone")
+    assert finding.message == "text \U0001d49c"
+    assert finding.evidence == "half \ufffd alone"
+    assert finding.as_text().encode("utf-8")

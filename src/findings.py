@@ -29,6 +29,11 @@ class Finding:
     page: int | None = None
     evidence: str = ""
 
+    def __post_init__(self) -> None:
+        # The text of a PDF may hold a half of a character, which no report file could take.
+        object.__setattr__(self, "message", whole_characters(self.message))
+        object.__setattr__(self, "evidence", whole_characters(self.evidence))
+
     def as_text(self) -> str:
         """Return the finding as one line for a report cell, such as ERROR layout.pages: 12 main pages (page 12)."""
         where = f" (page {self.page})" if self.page else ""
@@ -44,6 +49,15 @@ class Finding:
         """Return the finding that as_record wrote."""
         return cls(record["check"], Severity(record["severity"]), record["message"], record.get("page"),
                    record.get("evidence", ""))
+
+
+def whole_characters(text: str) -> str:
+    """Return a text that UTF-8 can hold: the two halves of a character joined and a lone half replaced."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return text
 
 
 def excerpt(text: str, limit: int = EVIDENCE_LIMIT) -> str:
