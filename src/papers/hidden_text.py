@@ -64,6 +64,8 @@ SINGLE = struct.Struct("4f")
 PIXEL_MARGIN = SINGLE.unpack(SINGLE.pack(0.001, 0, 0, 0))[0]
 LARGEST_COORDINATE = 1e30
 UNCLIPPED = pymupdf.TEXTFLAGS_TEXT & ~pymupdf.TEXT_CLIP
+# The characters of a page with their boxes, without the images that rawdict otherwise decodes and the scan never uses.
+CHARACTERS = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
 # The text as its glyphs draw it, without replacement text (/ActualText).
 GLYPHS = UNCLIPPED | pymupdf.TEXT_IGNORE_ACTUALTEXT
 # A run of variation selectors encodes one byte each: U+FE00 to U+FE0F as 0 to 15, U+E0100 to U+E01EF as 16 to 255.
@@ -593,9 +595,9 @@ def _clipped_runs(page: pymupdf.Page, number: int) -> list[tuple[int, str, pymup
     only the extraction without the flag returns are the clipped ones. Characters outside the page are left to the
     off-page rule of pdfguardrail.
     """
-    shown = {_char_key(c) for line in _lines(page, pymupdf.TEXTFLAGS_RAWDICT) for c in line}
+    shown = {_char_key(c) for line in _lines(page, CHARACTERS) for c in line}
     pieces = []
-    for line in _lines(page, pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_CLIP):
+    for line in _lines(page, CHARACTERS & ~pymupdf.TEXT_CLIP):
         for chars in _hidden_runs(line, shown, page.rect):
             text = "".join(c["c"] for c in chars).strip()
             if text:

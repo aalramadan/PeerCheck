@@ -735,3 +735,19 @@ def test_error_names_no_path_or_file_of_the_pdf(tmp_path):
         (finding,) = run(pdf)
         assert finding.check == "hidden-text.error"
         assert str(tmp_path) not in finding.message and pdf.name not in finding.message
+
+
+def test_clipped_characters_are_read_without_decoding_images(monkeypatch):
+    flags = []
+    get_text = pymupdf.Page.get_text
+
+    def recorded(page, option="text", **options):
+        if option == "rawdict":
+            flags.append(options["flags"])
+        return get_text(page, option, **options)
+
+    monkeypatch.setattr(pymupdf.Page, "get_text", recorded)
+    with pymupdf.open(FIXTURES / "h11-clipped.pdf") as document:
+        runs = hidden_text._clipped_runs(document[0], 0)
+    assert runs
+    assert flags and not any(flag & pymupdf.TEXT_PRESERVE_IMAGES for flag in flags)
