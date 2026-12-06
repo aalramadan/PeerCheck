@@ -21,7 +21,11 @@ and of the committee.
   laboratory or corporation, are no names. The parts after the institution that state no kind of
   institution, such as Menlo Park, USA, are an address and join nothing, while a university named
   by weak words keeps its next part, such as Berkeley. Where only weak words remain, a part that
-  states the institution, such as Stanford University beside a department, may match alone.
+  states the institution, such as Stanford University beside a department, may match alone. A word that at least
+  six names of universities, institutes, colleges, and academies in dblp hold, such as nanjing or medical, listed in
+  external/dblp/common-institution-words.txt, joins two affiliations only where both name the same institution with no
+  further name word, as Nanjing University does and Nanjing Medical University does not. A near spelling or an
+  alternate joins them only where the rest of the name agrees.
 - The CLOSET scripts (github.com/pchrszon/ec-closet-support, MIT) and the scripts of
   ISCA 2018 and ISCA 2021 (github.com/mdrumond/pc-chair-kit, github.com/hibagus/ISCA-2021-Script)
   flag co-authorship in dblp within a number of years. ec-closet-support counts a joint paper when
@@ -198,8 +202,27 @@ UNIT_WORDS = frozenset([
 ])
 # The words that tell no institution from another.
 NAMELESS_WORDS = SHARED_WORDS | COUNTRY_WORDS | GENERIC_WORDS | UNIT_WORDS
+# The words that join two affiliations only where the two name one institution in full, such as nanjing of Nanjing
+# University and Nanjing Medical University, counted in the affiliations of dblp.
+COMMON_WORDS = "dblp/common-institution-words.txt"
+# Words that join the parts of one institution name, such as of in University of Science and Technology of China.
+NAME_JOINS = frozenset([
+    "and", "at", "da", "das", "de", "degli", "dei", "del", "della", "delle", "dello", "der", "des", "di", "do", "dos",
+    "du", "et", "for", "fur", "of", "und", "y",
+])
+# Abbreviations in parentheses, such as (NJFU), which name no further institution.
+PARENTHESES = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+# A word of the words that affiliation_match returns, with the alternate in parentheses through which it matched.
+LABEL = re.compile(r"(\S+)(?: \(([^)]*)\))?")
 # The kinds that state what an institution is, as against the kinds that qualify it, such as technical.
 BASE_KINDS = frozenset(["academy", "college", "institute", "university"])
+KIND_WORDS = frozenset().union(*KINDS.values())
+# The shortest kind word that a near spelling may give, since states is no misspelled state.
+FUZZY_KIND_MIN = 7
+# Words of a name that tell no institution from another, such as Research of Huawei Research.
+FILLER_WORDS = frozenset(["research"])
+# The most words of a campus, such as San Diego, as against a unit, such as Computer Science and Engineering.
+CAMPUS_WORDS_MAX = 2
 # Commas, parentheses, slashes, and spaced dashes part an affiliation, such as a department from its university.
 PART_BREAK = re.compile(r"[,;()\[\]/|]|\s[-\u2013\u2014]\s")
 # The same breaks without parentheses, which part an affiliation into its institution, its units, and its address.
@@ -383,7 +406,7 @@ def affiliation_match(first: str, second: str, minimum: int = DEFAULTS["affiliat
         for other in second.split(";"):
             for a, b in ((one, other), (other, one)):
                 words = _shared_words(a, b, minimum)
-                if words:
+                if words and (_specific(words, b) or _one_institution(a, b, words, minimum)):
                     return words
     return ""
 
@@ -737,11 +760,7 @@ def _seen(word: str, text: str, subject: str, minimum: int) -> tuple[str, bool]:
         label = word if _same_kind(_scope(text, held), _scope(subject, same)) and not apart else ""
     else:
         label = ""
-        for alternate in rule.get("alternate", ()):
-            if isinstance(alternate, dict):
-                if not _applies(alternate, words):
-                    continue
-                alternate = alternate["word"]
+        for alternate in _alternates(word, words):
             if found.issuperset(alternate.split()):
                 label = f"{word} ({alternate})"
                 # A weak word seen as one strong word, such as massachusetts as mit, counts as strong.
@@ -787,6 +806,154 @@ def _own(name: frozenset[str], other: frozenset[str], minimum: int) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class _Name:
+    """The name of one institution in an affiliation, such as Nanjing Medical University of its hospital."""
+
+    words: frozenset[str]
+    campus: frozenset[str]
+    kinds: frozenset[str]
+    held: frozenset[str]
+    spelled: str
+    initials: str
+    first: bool
+
+
+def _specific(words: str, subject: str) -> bool:
+    # A word of few institution names joins two affiliations by itself, but not by a near spelling or an alternate,
+    # and a kind of institution or of unit and a word that tells no institution from another, such as key, never do.
+    common, found = _common_words(), _named_words(subject)
+    return any(word not in common and word not in NAMELESS_WORDS and not _kindlike(word) and not alternate
+               and word in found for word, alternate in LABEL.findall(words))
+
+
+def _one_institution(text: str, subject: str, words: str, minimum: int) -> bool:
+    # Words of many names join two affiliations only where both name one institution in full, and one of the two
+    # names is the first institution of its affiliation, since two colleges of engineering are no one institution.
+    labels = LABEL.findall(words)
+    held = frozenset(" ".join(" ".join(label) for label in labels).split())
+    common = _common_words()
+    mine = [name for name in _names(text, minimum) if name.held & held or name.first]
+    # Two words of many names each, such as northeastern and northwestern, are no near spellings of each other.
+    theirs = [name for name in _names(subject, minimum) if name.held & held or name.first or any(
+        _similar(word, name.words - common if word in common else name.words, minimum) for word, _ in labels)]
+    return any(_same_institution(one, other, text, subject, minimum)
+               for one in mine for other in theirs if one.first or other.first)
+
+
+def _same_institution(one: _Name, other: _Name, text: str, subject: str, minimum: int) -> bool:
+    # A name of kinds alone, such as Polytechnical University, names nothing that the other name could lack. Two
+    # spellings of one name, such as Erlangen-Nuremberg and Erlangen-Nurnberg, differ only in words of few names.
+    if not _same_kind(one.kinds, other.kinds):
+        return False
+    if not one.words or not other.words or one.spelled == other.spelled:
+        return True
+    if fuzz.ratio(one.spelled, other.spelled) >= minimum and (one.words ^ other.words).isdisjoint(_common_words()):
+        return True
+    return (all(_named_in(word, one, other, text, subject, minimum) for word in one.words)
+            and all(_named_in(word, other, one, subject, text, minimum) for word in other.words))
+
+
+def _named_in(word: str, mine: _Name, theirs: _Name, text: str, subject: str, minimum: int) -> bool:
+    # Initials stand for a name of the other affiliation, such as CAS. A campus stands in the other affiliation or
+    # where that one names no campus of its own.
+    if word in theirs.words or word in _initials(subject, minimum):
+        return True
+    if word in mine.campus and (word in _words(subject) or theirs.campus <= _words(text)):
+        return True
+    if any(theirs.held.issuperset(alternate.split()) for alternate in _alternates(word, mine.held)):
+        return True
+    if any(word in alternate.split() for other in theirs.words for alternate in _alternates(other, theirs.held)):
+        return True
+    return len(word) >= FUZZY_WORD_MIN and word.isalpha() and any(
+        len(other) >= FUZZY_WORD_MIN and other.isalpha() and fuzz.ratio(word, other) >= minimum for other in theirs.words)
+
+
+@functools.cache
+def _initials(text: str, minimum: int) -> frozenset[str]:
+    return frozenset(name.initials for name in _names(text, minimum))
+
+
+@functools.cache
+def _names(text: str, minimum: int) -> tuple[_Name, ...]:
+    # Each run of words up to its kinds, such as Nanjing University of Nanjing University Medical School, and the
+    # institution after an of, such as Jilin University of Hospital of Jilin University.
+    segments, named = _segments(text), _named_indices(text)
+    first = next((i for i in named if _kinds(_words(segments[i])) & BASE_KINDS), named[0] if named else None)
+    names = []
+    for i in named:
+        tokens = _name_tokens(segments[i], minimum)
+        runs = _runs(tokens)
+        for at, run in enumerate(runs):
+            if not (at == 0 or any(map(_kindlike, run))) or not DEPARTMENT_WORDS.isdisjoint(run):
+                continue
+            campus = []
+            # A university named by weak words takes its campus from the next words, such as Jammu of Indian Institute
+            # of Technology, Jammu.
+            if _kinds(frozenset(run)) & BASE_KINDS and all(_weak(word) for word in _name_words(run)):
+                if at + 1 < len(runs):
+                    campus = _name_words(runs[at + 1])
+                elif i + 1 in named and not any(map(_kindlike, _name_tokens(segments[i + 1], minimum))):
+                    campus = _name_words(_name_tokens(segments[i + 1], minimum))
+            campus = [word for word in campus if len(word) > 2] if len(campus) <= CAMPUS_WORDS_MAX else []
+            names.append(_name(run, campus, i == first))
+        for at, token in enumerate(tokens):
+            tail = _runs(tokens[at + 1:])[:1] if token == "of" else []
+            if tail and _kinds(frozenset(tail[0])) & BASE_KINDS and DEPARTMENT_WORDS.isdisjoint(tail[0]):
+                names.append(_name(tail[0], [], i == first))
+    return tuple(names)
+
+
+def _name(run: list[str], campus: list[str], first: bool) -> _Name:
+    words = _name_words(run)
+    return _Name(frozenset(words + campus), frozenset(campus), frozenset(filter(_kindlike, run)), frozenset(run),
+                 "".join(words + campus), "".join(token[0] for token in run if token not in NAME_JOINS), first)
+
+
+def _runs(tokens: tuple[str, ...]) -> list[list[str]]:
+    # A run of a name ends after its kinds where a word or a unit follows without a join, as Medical or School of
+    # Medicine after Nanjing University.
+    runs, run = [], []
+    for token in tokens:
+        if (run and _kindlike(run[-1]) and (not _kindlike(token) or token in DEPARTMENT_WORDS)
+                and token not in NAME_JOINS and _name_words(run)):
+            runs.append(run)
+            run = []
+        run.append(token)
+    return [*runs, run] if run else runs
+
+
+def _name_words(run: Iterable[str]) -> list[str]:
+    # A country or a generic word, such as Japan or Data, adds no name, as in Big Data Japan beside Big Data.
+    return [token for token in run if not _kindlike(token) and token not in NAME_JOINS and token not in COUNTRY_WORDS
+            and token not in GENERIC_WORDS]
+
+
+@functools.cache
+def _name_tokens(segment: str, minimum: int) -> tuple[str, ...]:
+    tokens = fold(PARENTHESES.sub(" ", segment)).split()
+    return tuple(_kind_word(token, minimum) for token in tokens if token in NAME_JOINS or token in _words(token))
+
+
+@functools.cache
+def _kind_word(token: str, minimum: int) -> str:
+    # A misspelled kind, such as Universit, still states the kind.
+    if token in KIND_WORDS or len(token) < FUZZY_KIND_MIN or not token.isalpha():
+        return token
+    return max((kind for kind in KIND_WORDS if len(kind) >= FUZZY_KIND_MIN and fuzz.ratio(token, kind) >= minimum),
+               key=lambda kind: fuzz.ratio(token, kind), default=token)
+
+
+def _kindlike(token: str) -> bool:
+    return token in KIND_WORDS or token in UNIT_WORDS or token in DEPARTMENT_WORDS or token in FILLER_WORDS
+
+
+@functools.cache
+def _common_words() -> frozenset[str]:
+    lines = tools.external(COMMON_WORDS).read_text(encoding="utf-8").splitlines()
+    return frozenset(line.strip() for line in lines if line.strip() and not line.startswith("#"))
+
+
 @functools.cache
 def _scope(text: str, held: frozenset[str]) -> frozenset[str]:
     # Kinds come from the parts that hold the word and state a base kind, such as Tsinghua University and not
@@ -820,7 +987,7 @@ def _nearest(parts: tuple[frozenset[str], ...], at: int) -> int | None:
 
 
 @functools.cache
-def _named_segments(text: str) -> tuple[frozenset[str], ...]:
+def _named_indices(text: str) -> tuple[int, ...]:
     # The parts up to the institution and those that state one, without the address after it, such as Menlo Park, USA.
     # A university named by weak words keeps its next part, such as Berkeley of University of California, Berkeley.
     segments = [_words(segment) for segment in _segments(text)]
@@ -832,7 +999,13 @@ def _named_segments(text: str) -> tuple[frozenset[str], ...]:
     if (after < len(segments) and segments[after].isdisjoint(DEPARTMENT_WORDS)
             and all(_weak(word) for i in kept for word in segments[i])):
         kept.append(after)
-    return tuple(segments[i] for i in kept)
+    return tuple(kept)
+
+
+@functools.cache
+def _named_segments(text: str) -> tuple[frozenset[str], ...]:
+    segments = _segments(text)
+    return tuple(_words(segments[i]) for i in _named_indices(text))
 
 
 @functools.cache
@@ -853,6 +1026,17 @@ def _parts(text: str) -> tuple[frozenset[str], ...]:
 @functools.cache
 def _kinds(words: frozenset[str]) -> frozenset[str]:
     return frozenset(kind for kind, names in KINDS.items() if words & names)
+
+
+def _alternates(word: str, words: frozenset[str]) -> list[str]:
+    alternates = []
+    for alternate in _rules().get(word, {}).get("alternate", ()):
+        if isinstance(alternate, dict):
+            if not _applies(alternate, words):
+                continue
+            alternate = alternate["word"]
+        alternates.append(alternate)
+    return alternates
 
 
 def _applies(alternate: dict, words: frozenset[str]) -> bool:
