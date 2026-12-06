@@ -282,6 +282,34 @@ def test_dblp_record_of_the_cited_authors_under_a_title_with_a_word_more_confirm
     assert summary(findings).startswith("1 reference checked offline: 1 found")
 
 
+@pytest.mark.parametrize(("record", "title"), [
+    ("Learning to represent stable programs with graphs", "Learning to represent stable proofs with graphs"),
+    ("Learning to represent stable patches with graphs", "Learning to represent stable patches with trees"),
+    ("Stablebench: a database of real backports to enable controlled testing studies",
+     "Stablebench: a database of real faults to enable controlled testing studies"),
+    ("PatchBERT: a pretrained model for programming and natural languages",
+     "PatchBERT: a pretrained model for programming and formal languages"),
+    ("Backfix: a generic method for automatic software repair", "Backfix: a generic method for automatic hardware repair"),
+    ("Distributed representations of patches and phrases and their compositionality",
+     "Distributed representations of commits and phrases and their compositionality")])
+def test_dblp_record_of_the_cited_authors_under_a_title_with_a_replaced_word_does_not_confirm_a_reference(
+        tmp_path, cache, monkeypatch, record, title):
+    dblp(cache, (record, QUILL_REED))
+    findings = run(tmp_path, cache, monkeypatch, ENTRY.replace(TITLE, title), online=False)
+    assert by_check(findings, "references.not-found")[0].message.endswith(NOT_FOUND_IN_DBLP)
+
+
+@pytest.mark.parametrize(("identifier", "authors", "found"), [
+    (f"doi: {DOI.upper()}", QUILL_REED, 1), ("arXiv:2101.00001v2", QUILL_REED, 1), (f"doi: {DOI}", OTHERS, 0)])
+def test_dblp_record_of_the_cited_doi_and_authors_under_an_earlier_title_confirms_a_reference(
+        tmp_path, cache, monkeypatch, identifier, authors, found):
+    doi = "10.48550/arxiv.2101.00001" if identifier.startswith("arXiv") else DOI
+    dblp(cache, ("A made-up survey of porting techniques for patches", authors, doi))
+    entry = f"A. Quill and B. Reed, “A made-up survey of patch porting techniques,” 2021, {identifier}."
+    findings = run(tmp_path, cache, monkeypatch, entry, online=False)
+    assert summary(findings).startswith(f"1 reference checked offline: {found} found, {1 - found} not found")
+
+
 def test_dblp_record_of_other_authors_under_a_title_with_a_word_more_does_not_confirm_a_reference(tmp_path, cache,
                                                                                                  monkeypatch):
     dblp(cache, (f"{TITLE} in Rust", OTHERS))
