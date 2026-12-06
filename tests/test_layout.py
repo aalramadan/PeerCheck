@@ -395,6 +395,43 @@ def test_abstract_without_a_label_takes_130_words_in_lines_of_8_words_or_more(li
     assert _lacks_abstract(_first_page(lines, words)) is missing
 
 
+@pytest.mark.parametrize("follows", [
+    "1. THE DESIGNERS AND THEIR LINEAGE", "I. Nomenclature", "1\nBACKGROUND AND RELATED WORK", "1 Motivation",
+], ids=["numbered-capitals", "roman-number", "number-on-its-own-line", "number"])
+def test_abstract_without_a_label_ends_at_a_numbered_section_heading_of_any_name(follows):
+    assert not _lacks_abstract(_first_page(10, 13, follows))
+
+
+@pytest.mark.parametrize("follows", [
+    "Date: December 4, 2026\nCorrespondence: Jane Example at jane@example.org",
+    "*Both authors contributed equally to this research.\nAuthors' Contact Information: Jane Example.",
+], ids=["date", "footnotes"])
+def test_abstract_without_a_label_on_a_first_page_without_a_heading_counts_as_an_abstract(follows):
+    assert not _lacks_abstract(_first_page(10, 13, follows))
+
+
+@pytest.mark.parametrize("lines", [
+    "1\nIntroduction", "1\nRanking Flaky Test Failures", "1 Example University\n2 Example Institute of Technology",
+], ids=["introduction", "page-number-above-the-title", "affiliations"])
+def test_short_lines_without_an_abstract_on_a_first_page_are_a_warning(lines):
+    assert _lacks_abstract(f"{lines}\nJane Example and John Example\nOctober 2026\n")
+
+
+def test_numbered_affiliations_above_an_abstract_are_no_section_headings():
+    affiliations = ("1 Example University\n2 Example Institute of Technology, Department of Computer Science\n"
+                    "3 Example Research\n")
+    assert not _lacks_abstract(_first_page(10, 13, follows="").replace("Anonymous Author(s)\n", affiliations))
+
+
+def test_numbered_labels_of_a_figure_above_an_abstract_are_no_section_headings():
+    labels = "Intent\n1 Grain\n2 Gap\n3 Temporal Scope\n"
+    assert not _lacks_abstract(_first_page(10, 13, follows="").replace("Anonymous Author(s)\n", labels))
+
+
+def test_page_number_above_the_title_is_no_section_heading():
+    assert not _lacks_abstract("1\n" + _first_page(10, 13))
+
+
 def test_author_blocks_above_the_first_section_are_no_abstract():
     author = ("Jane Example\nDepartment of Computer Science and Engineering\nExample University\n"
               "Example City, Exampleland\njane@example.org\n")
