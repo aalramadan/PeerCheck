@@ -466,6 +466,25 @@ class TestHomonyms:
             "dblp 2 (Tavi Quellmar 0002), 2 dblp papers, the latest Synthetic Study 1 (2024, dblp journals/x/001); "
             "confirm whether Tavi Quellmar is one of them")
 
+    def test_name_that_more_dblp_people_hold_than_the_limit_gives_no_possible_coauthor(self, tmp_path, monkeypatch):
+        papers = [(2025, ["Tavi Quellmar 0001", "Orin Pell"]), (2024, ["Tavi Quellmar 0002"]),
+                  (2024, ["Tavi Quellmar 0003"])]
+        monkeypatch.setattr(conflicts, "POSSIBLE_MAX_RECORDS", 2)
+        assert self.reasons(tmp_path, papers, [self.AUTHOR], [self.PELL]) == []
+        monkeypatch.setattr(conflicts, "POSSIBLE_MAX_RECORDS", 3)
+        assert [kinds for _member, kinds, _reasons in self.reasons(tmp_path, papers, [self.AUTHOR], [self.PELL])
+                ] == [("possible co-author",)]
+
+    def test_note_counts_the_people_whose_name_too_many_dblp_people_hold(self, tmp_path, monkeypatch):
+        papers = [(2025, ["Tavi Quellmar 0001", "Orin Pell"]), (2024, ["Tavi Quellmar 0002"]),
+                  (2024, ["Tavi Quellmar 0003"])]
+        monkeypatch.setattr(conflicts, "POSSIBLE_MAX_RECORDS", 2)
+        index = index_of(papers_dump(tmp_path, papers), [self.AUTHOR, self.PELL])
+        notes = conflicts.dblp_notes({1: [self.AUTHOR]}, [self.PELL], index)
+        assert notes[1] == ("1 person bears a name that several dblp people hold, so that a joint paper counts only "
+                            "as a possible co-author. 1 of them bears a name of more than 2 dblp people and stays "
+                            "out of the co-author check.")
+
     def test_joint_paper_of_a_homonym_before_the_window_gives_no_possible_coauthor(self, tmp_path):
         papers = [(2020, ["Tavi Quellmar 0001", "Orin Pell"]), (2024, ["Tavi Quellmar 0002"])]
         assert self.reasons(tmp_path, papers, [self.AUTHOR], [self.PELL]) == []

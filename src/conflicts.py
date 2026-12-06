@@ -42,7 +42,8 @@ is a same-name pair to confirm. The dblp person ID is the one given or the one t
 by more than the name, and two different IDs or ORCID iDs make two people even under one name. An
 author whose name several dblp people hold takes the dblp person who wrote with another author of
 the paper, where exactly one did. Any other such person is a possible co-author of a person whom dblp
-knows as one person, where a dblp person of the name wrote with that person within the window. Where
+knows as one person, where a dblp person of the name wrote with that person within the window and at
+most POSSIBLE_MAX_RECORDS dblp people hold the name. Where
 both bear such a name, dblp_notes counts the pair.
 
 Options (profile key "conflicts"):
@@ -95,6 +96,9 @@ SURE_MATCHES = frozenset(["pid", "orcid", "name and affiliation", "name and co-a
 # Labels of an address below its registered domain that name no institution of today, such as alumni.
 NO_INSTITUTION_LABELS = frozenset(["alum", "alumni", "noreply"])
 LISTED_PAPERS = 3
+# The most dblp person records of a name that still give a possible co-author. In a reading of 20 such rows of 1,149
+# public papers, the 3 names that proved right had 9 to 25 records, and all 10 names above 30 records proved wrong.
+POSSIBLE_MAX_RECORDS = 30
 FIRST_PAPERS = 10
 ADVISOR_YEARS = 5
 ADVISOR_PAPERS = 10
@@ -339,6 +343,11 @@ def dblp_notes(authors: dict[int, list[Person]], committee: list[Person], index:
         one = ambiguous == 1
         note = (f"{_counted(ambiguous, 'person', 'people')} {'bears' if one else 'bear'} a name that several dblp "
                 "people hold, so that a joint paper counts only as a possible co-author.")
+        crowded = sum(1 for profile in seen.values() if profile.records > POSSIBLE_MAX_RECORDS)
+        if crowded:
+            note += (f" {crowded:,} of them {'bears' if crowded == 1 else 'bear'} a name of more than "
+                     f"{POSSIBLE_MAX_RECORDS} dblp people and {'stays' if crowded == 1 else 'stay'} out of the "
+                     "co-author check.")
         unclear = [f"{m.person.name} ({_counted(m.records, 'dblp record')})" for m in members if m.records]
         if unclear:
             note += (f" Committee members among them: {', '.join(unclear)}. A dblp person ID in the dblp column of "
@@ -632,7 +641,7 @@ def _possible_coauthor(author: _Profile, member: _Profile, since: int) -> str:
     """Return the reason to confirm whether a person of an ambiguous name is the dblp person of that name who wrote
     with the other person, whom dblp knows as one person, or an empty string."""
     for certain, unsure in ((author, member), (member, author)):
-        if certain.records or not unsure.homonyms:
+        if certain.records or not unsure.homonyms or unsure.records > POSSIBLE_MAX_RECORDS:
             continue
         fitting: dict[str, tuple[str, list[Publication]]] = {}
         for name in sorted(unsure.homonyms.keys() & certain.partners.keys()):
