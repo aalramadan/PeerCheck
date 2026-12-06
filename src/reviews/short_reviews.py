@@ -36,6 +36,11 @@ def check_reviews(reviews: list[Review], options: dict) -> dict[str, list[Findin
     return findings
 
 
+def count_words(text: str) -> int:
+    """Count the words of a text as count_words of scripts/preprocess.py in EditLens does."""
+    return len(re.findall(r"\b\w+\b", text))
+
+
 def sentences(text: str) -> int:
     """Count the sentences and the list items of three or more words, each a run of words up to a full stop or a
     line break."""

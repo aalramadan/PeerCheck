@@ -1,6 +1,5 @@
 """Tests of the CoCoDet port with a small fake encoder, offline."""
 
-import logging
 from types import SimpleNamespace
 
 import pytest
@@ -71,7 +70,8 @@ def small_detector(tmp_path, monkeypatch):
     words.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
     tokenizer = transformers.PreTrainedTokenizerFast(tokenizer_object=words, pad_token="[PAD]", unk_token="[UNK]")
     monkeypatch.setattr(cocodet, "AutoTokenizer", SimpleNamespace(from_pretrained=lambda *args, **kwargs: tokenizer))
-    monkeypatch.setattr(cocodet, "AutoModel", SimpleNamespace(from_pretrained=lambda *args, **kwargs: encoder))
+    monkeypatch.setattr(cocodet, "AutoConfig", SimpleNamespace(from_pretrained=lambda *args, **kwargs: None))
+    monkeypatch.setattr(cocodet, "AutoModel", SimpleNamespace(from_config=lambda config: encoder))
     monkeypatch.setattr(cocodet, "weights", lambda: saved)
     return cocodet.Detector(device="cpu")
 
@@ -118,32 +118,40 @@ def test_weights_with_a_wrong_checksum_are_refused(tmp_path, monkeypatch):
         cocodet.weights()
 
 
-def test_detector_hides_the_report_on_unused_weights_of_the_base_model(tmp_path, monkeypatch):
-    from transformers.utils import logging as transformers_logging
+def test_detector_builds_the_encoder_from_the_configuration_of_the_base_model_without_its_weights(tmp_path,
+                                                                                                 monkeypatch):
+    calls = []
 
-    def encoder(*args, **kwargs):
-        transformers_logging.get_logger("transformers.modeling_utils").warning("LOAD REPORT: head.dense.weight")
-        return FakeEncoder()
+    def weights_of_the_base_model(*args, **kwargs):
+        raise AssertionError("the weights of the base model were loaded")
 
     saved = tmp_path / "CoCoDet.bin"
     torch.save(cocodet.CoCoDetModel(FakeEncoder()).state_dict(), saved)
     monkeypatch.setattr(cocodet, "AutoTokenizer", SimpleNamespace(from_pretrained=lambda *args, **kwargs: None))
-    monkeypatch.setattr(cocodet, "AutoModel", SimpleNamespace(from_pretrained=encoder))
+    monkeypatch.setattr(cocodet, "AutoConfig", SimpleNamespace(
+        from_pretrained=lambda repo, revision: calls.append((repo, revision)) or "config"))
+    monkeypatch.setattr(cocodet, "AutoModel", SimpleNamespace(
+        from_pretrained=weights_of_the_base_model, from_config=lambda config: calls.append(config) or FakeEncoder()))
     monkeypatch.setattr(cocodet, "weights", lambda: saved)
-    shown = []
-    handler = logging.Handler()
-    handler.emit = shown.append
-    library = logging.getLogger("transformers")
-    verbosity = transformers_logging.get_verbosity()
-    transformers_logging.set_verbosity_warning()
-    library.addHandler(handler)
-    try:
-        cocodet.Detector(device="cpu")
-        assert transformers_logging.get_verbosity() == transformers_logging.WARNING
-    finally:
-        library.removeHandler(handler)
-        transformers_logging.set_verbosity(verbosity)
-    assert not shown
+    cocodet.Detector(device="cpu")
+    assert calls == [(cocodet.BASE_MODEL, cocodet.BASE_REVISION), "config"]
+
+
+def test_access_check_downloads_the_weights_the_configuration_and_the_tokenizer(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cocodet, "weights", lambda: calls.append("weights"))
+    monkeypatch.setattr(cocodet, "AutoConfig", SimpleNamespace(from_pretrained=lambda *a, **k: calls.append("config")))
+    monkeypatch.setattr(cocodet, "AutoTokenizer",
+                        SimpleNamespace(from_pretrained=lambda *a, **k: calls.append("tokenizer")))
+    cocodet.prepare()
+    assert calls == ["weights", "config", "tokenizer"]
+
+
+def test_batches_give_each_text_one_row_per_window_up_to_the_windows_asked_for(small_detector):
+    texts = ["the paper " * 20, "the paper", "clear " * 50]
+    rows = [(index, cut) for indexes, _, cuts in cocodet.batches(small_detector.tokenizer, texts, 16, 4, windows=3)
+            for index, cut in zip(indexes, cuts)]
+    assert sorted(rows) == [(0, False), (0, False), (0, False), (1, False), (2, True), (2, True), (2, True)]
 
 
 def test_verdicts_follow_the_order_of_the_input_whatever_the_lengths(small_detector):

@@ -1,0 +1,172 @@
+"""Tests of the labeling of reviews by the detectors, with stand-in detectors that need no model, offline."""
+
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+import pytest
+
+from peercheck.papers.saved_results import SavedResults
+from peercheck.reviews import labeling
+
+
+class StandInError(RuntimeError):
+    """The error of a stand-in detector, as ModelError of a real one."""
+
+
+@dataclass(frozen=True)
+class StandInVerdict:
+    """A verdict with a label, a score, and notes, as those of the real detectors."""
+
+    label: str
+    score: float
+    notes: tuple[str, ...] = ()
+
+
+def stand_in(calls: list, fail_access: bool = False, fail_after: int | None = None, model: str = "stand-in@1",
+             stop: type[BaseException] = StandInError):
+    """Return a stand-in detector module that labels a text by its length and records each step in calls, raising
+    stop once it labeled fail_after texts."""
+
+    def prepare():
+        calls.append("prepare")
+        if fail_access:
+            raise StandInError("The stand-in model is gated.")
+
+    class Detector:
+        def __init__(self):
+            calls.append("load")
+
+        def label(self, texts):
+            if fail_after is not None and len(labeled(calls)) >= fail_after:
+                raise stop("out of memory")
+            calls.append(list(texts))
+            return [StandInVerdict("ai" if len(text) > 20 else "human", len(text) / 100, ("short",)) for text in texts]
+
+    return SimpleNamespace(MODEL_KEY=model, prepare=prepare, Detector=Detector, Verdict=StandInVerdict)
+
+
+def labeled(calls: list) -> list[str]:
+    """Return the texts that the stand-in detectors labeled, in order."""
+    return [text for call in calls if isinstance(call, list) for text in call]
+
+
+@pytest.fixture
+def detectors(monkeypatch):
+    """Serve stand-in detectors under the names of the real ones."""
+    modules: dict[str, SimpleNamespace] = {}
+    monkeypatch.setattr(labeling, "load", lambda name: modules[name])
+    return modules
+
+
+def test_each_detector_labels_each_text_and_an_empty_text_gets_no_verdict(detectors):
+    calls: list = []
+    detectors["cocodet"] = stand_in(calls)
+    verdicts, notes = labeling.label_reviews(["A short review.", " ", "A much longer review of the paper."],
+                                             ("cocodet",), _none())
+    assert [v.label if v else None for v in verdicts["cocodet"]] == ["human", None, "ai"]
+    assert notes == [] and " " not in labeled(calls)
+
+
+def test_a_second_run_labels_only_new_or_changed_reviews(detectors, tmp_path):
+    calls: list = []
+    detectors["cocodet"] = stand_in(calls)
+    saved = tmp_path / "reviews.resume.jsonl"
+    with SavedResults(saved) as kept:
+        labeling.label_reviews(["First review.", "Second review."], ("cocodet",), kept)
+    calls.clear()
+    with SavedResults(saved) as kept:
+        verdicts, _ = labeling.label_reviews(["First review.", "Second review, changed.", "Third review."],
+                                             ("cocodet",), kept)
+    assert sorted(labeled(calls)) == ["Second review, changed.", "Third review."]
+    assert verdicts["cocodet"][0] == StandInVerdict("human", 0.13, ("short",))
+
+
+def test_a_run_without_new_reviews_loads_no_model(detectors, tmp_path):
+    calls: list = []
+    detectors["cocodet"] = stand_in(calls)
+    saved = tmp_path / "reviews.resume.jsonl"
+    with SavedResults(saved) as kept:
+        labeling.label_reviews(["First review."], ("cocodet",), kept)
+    calls.clear()
+    with SavedResults(saved) as kept:
+        labeling.label_reviews(["First review."], ("cocodet",), kept)
+    assert calls == []
+
+
+def test_a_verdict_saved_under_another_model_is_labeled_again(detectors, tmp_path):
+    calls: list = []
+    saved = tmp_path / "reviews.resume.jsonl"
+    detectors["cocodet"] = stand_in(calls, model="stand-in@1")
+    with SavedResults(saved) as kept:
+        labeling.label_reviews(["First review."], ("cocodet",), kept)
+    detectors["cocodet"] = stand_in(calls, model="stand-in@2")
+    calls.clear()
+    with SavedResults(saved) as kept:
+        labeling.label_reviews(["First review."], ("cocodet",), kept)
+    assert labeled(calls) == ["First review."]
+
+
+def test_a_run_that_stops_keeps_the_verdicts_made_before_the_stop(detectors, tmp_path, monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(labeling, "CHUNK", 1)
+    detectors["cocodet"] = stand_in(calls, fail_after=2, stop=KeyboardInterrupt)
+    texts = ["First review.", "Second review.", "Third review."]
+    saved = tmp_path / "reviews.resume.jsonl"
+    with pytest.raises(KeyboardInterrupt), SavedResults(saved) as kept:
+        labeling.label_reviews(texts, ("cocodet",), kept)
+    calls.clear()
+    detectors["cocodet"] = stand_in(calls)
+    with SavedResults(saved) as kept:
+        labeling.label_reviews(texts, ("cocodet",), kept)
+    assert len(labeled(calls)) == 1
+
+
+def test_access_of_every_detector_is_checked_before_any_review_is_labeled(detectors):
+    calls: list = []
+    detectors["cocodet"], detectors["editlens"] = stand_in(calls), stand_in(calls)
+    labeling.label_reviews(["First review."], ("cocodet", "editlens"), _none())
+    assert calls[:2] == ["prepare", "prepare"] and calls[2] == "load"
+
+
+def test_a_detector_without_access_gives_one_note_and_the_other_detector_runs(detectors, capsys):
+    calls: list = []
+    detectors["cocodet"], detectors["editlens"] = stand_in(calls), stand_in([], fail_access=True)
+    verdicts, notes = labeling.label_reviews(["First review."], ("cocodet", "editlens"), _none())
+    assert list(verdicts) == ["cocodet"] and labeled(calls) == ["First review."]
+    assert notes == ["EditLens did not run. The stand-in model is gated."]
+    assert "EditLens did not run" in capsys.readouterr().err
+
+
+def test_a_detector_without_its_python_package_gives_a_note(monkeypatch):
+    def missing(name):
+        raise ModuleNotFoundError("No module named 'torch'", name="torch")
+
+    monkeypatch.setattr(labeling, "load", missing)
+    verdicts, notes = labeling.label_reviews(["First review."], ("cocodet",), _none())
+    assert verdicts == {}
+    assert notes == [("CoCoDet did not run, since the Python package torch is not installed. pip install . "
+                      "installs it with PeerCheck.")]
+
+
+def test_a_detector_that_fails_midway_keeps_its_verdicts_and_notes_the_stop(detectors, monkeypatch):
+    monkeypatch.setattr(labeling, "CHUNK", 1)
+    calls: list = []
+    detectors["cocodet"] = stand_in(calls, fail_after=2)
+    verdicts, notes = labeling.label_reviews(["Third review here.", "First review.", "Second review."], ("cocodet",),
+                                             _none())
+    assert sum(1 for verdict in verdicts["cocodet"] if verdict) == 2
+    assert notes == ["CoCoDet stopped after 2 of 3 reviews, with this error: out of memory"]
+
+
+def test_labeling_shows_one_progress_line_for_all_detectors(detectors):
+    detectors["cocodet"], detectors["editlens"] = stand_in([]), stand_in([])
+    stream = io.StringIO()
+    labeling.label_reviews(["First review.", "Second review."], ("cocodet", "editlens"), _none(), stream=stream)
+    assert stream.getvalue().splitlines()[-1] == "Labeling reviews with CoCoDet and EditLens: 4 of 4"
+
+
+def _none():
+    return labeling.NoResults()

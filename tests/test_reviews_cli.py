@@ -1,31 +1,57 @@
-"""Tests of the review command line: the findings of each detector, and the canary column."""
+"""Tests of the review command line: the findings and the columns of each detector, with stand-in detectors that
+need no model, the saved verdicts, and the canary column."""
 
 import csv
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-
-import pytest
 
 from peercheck import canary, dblp, tools
 from peercheck import profile as profiles
 from peercheck.findings import Finding, Severity
 from peercheck.models import Person, Review
-
-pytest.importorskip("torch")
-cli = pytest.importorskip("peercheck.reviews.cli")
-editlens = pytest.importorskip("peercheck.reviews.editlens")
+from peercheck.reviews import cli, labeling
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REVIEWS = FIXTURES / "easychair" / "reviews.csv"
 
 
-def _venue(tmp_path: Path, editlens_on: bool = False, canary_on: bool = True) -> str:
-    """Write a template whose only keys are the canary check and EditLens if asked, which keeps a run free of models."""
+def _venue(tmp_path: Path, editlens_on: bool = False, canary_on: bool = True, cocodet_on: bool = False) -> str:
+    """Write a template whose only keys are the canary check and the detectors asked for."""
     path = tmp_path / "venue.yaml"
     path.write_text("name: Test\nsource: https://example.org\nformat:\n  style: IEEE\n  paper_size: [792, 612]\n"
                     "  columns: 2\n  main_pages: 10\n  reference_pages: 2\nchecks:\n"
-                    + ("  canary:\n" if canary_on else "") + ("  editlens:\n" if editlens_on else ""), encoding="utf-8")
+                    + ("  canary:\n" if canary_on else "") + ("  cocodet:\n" if cocodet_on else "")
+                    + ("  editlens:\n" if editlens_on else ""), encoding="utf-8")
     return str(path)
+
+
+@dataclass(frozen=True)
+class LensVerdict:
+    """A verdict with the fields of an EditLens verdict."""
+
+    label: str
+    score: float
+    notes: tuple[str, ...] = ()
+
+
+class StandInError(RuntimeError):
+    """The error of a stand-in detector that cannot reach its model."""
+
+
+def stand_in(labeled: list, gated: bool = False) -> SimpleNamespace:
+    """Return a stand-in EditLens module that labels every text ai-edited and keeps the texts it labeled."""
+
+    def prepare():
+        if gated:
+            raise StandInError("EditLens is gated.")
+
+    class Detector:
+        def label(self, texts):
+            labeled.extend(texts)
+            return [LensVerdict("ai-edited", 0.5) for _ in texts]
+
+    return SimpleNamespace(MODEL_KEY="stand-in@1", prepare=prepare, Detector=Detector, Verdict=LensVerdict)
 
 
 def _rows(path: Path) -> list[dict]:
@@ -45,44 +71,58 @@ def test_a_cocodet_label_ai_marks_the_review():
 
 
 def test_an_editlens_label_is_a_note_of_its_own():
-    found = cli._detector_findings(None, editlens.Verdict("ai-edited", 0.42))
+    found = cli._detector_findings(None, LensVerdict("ai-edited", 0.42))
     assert [(f.check, f.severity) for f in found] == [("editlens.ai-edited", Severity.INFO)]
     assert found[0].message == "EditLens labels the review as AI-edited"
 
 
 def test_each_detector_reports_its_own_result():
-    found = cli._detector_findings(SimpleNamespace(label="ai", probabilities={"ai": 1.0}), editlens.Verdict("ai", 0.999))
+    found = cli._detector_findings(SimpleNamespace(label="ai", probabilities={"ai": 1.0}), LensVerdict("ai", 0.999))
     assert [(f.check, f.severity) for f in found] == [("cocodet.ai", Severity.WARNING), ("editlens.ai", Severity.INFO)]
 
 
 def test_human_and_mix_labels_give_no_finding():
-    assert cli._detector_findings(SimpleNamespace(label="mix", probabilities={}), editlens.Verdict("human", 0.05)) == []
+    assert cli._detector_findings(SimpleNamespace(label="mix", probabilities={}), LensVerdict("human", 0.05)) == []
 
 
-def test_cocodet_and_editlens_run_by_default_when_a_token_is_set(monkeypatch):
-    monkeypatch.setattr(editlens, "has_token", lambda: True)
-    assert cli._detectors(None) == (("cocodet", "editlens"), [])
-
-
-def test_editlens_is_skipped_with_a_note_without_a_token(monkeypatch, capsys):
-    monkeypatch.setattr(editlens, "has_token", lambda: False)
-    detectors, notes = cli._detectors(None)
-    assert detectors == ("cocodet",) and notes[0].startswith("EditLens skipped")
-    assert "EditLens skipped" in capsys.readouterr().err
-
-
-def test_a_detector_whose_key_the_template_leaves_out_does_not_run(monkeypatch):
-    monkeypatch.setattr(editlens, "has_token", lambda: True)
-    venue = SimpleNamespace(runs=lambda name: name != "cocodet")
-    assert cli._detectors(venue) == (("editlens",), [])
-
-
-def test_a_skipped_editlens_is_noted_in_the_report(tmp_path, monkeypatch):
-    monkeypatch.setattr(editlens, "has_token", lambda: False)
+def test_a_detector_that_cannot_run_leaves_its_columns_empty_and_the_report_is_written(tmp_path, monkeypatch):
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in([], gated=True))
     out = tmp_path / "reviews.csv"
-    assert cli.main([str(REVIEWS), "--template", _venue(tmp_path, editlens_on=True), "--out", str(out)]) == 0
+    venue = _venue(tmp_path, editlens_on=True, canary_on=False)
+    assert cli.main([str(REVIEWS), "--template", venue, "--out", str(out)]) == 0
     page = out.with_suffix(".html").read_text(encoding="utf-8")
-    assert "EditLens skipped" in page and "Detectors: none." in page
+    assert "EditLens did not run. EditLens is gated." in page and "Detectors: none." in page
+    assert [(row["EditLens Label"], row["EditLens Score"]) for row in _rows(out)] == [("", ""), ("", "")]
+
+
+def test_a_detector_that_runs_fills_its_columns(tmp_path, monkeypatch):
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in([]))
+    out = tmp_path / "reviews.csv"
+    assert cli.main([str(REVIEWS), "--template", _venue(tmp_path, editlens_on=True, canary_on=False),
+                     "--out", str(out)]) == 0
+    assert {(row["EditLens Label"], row["EditLens Score"]) for row in _rows(out)} == {("AI-EDITED", "0.5")}
+    assert "Detectors: editlens." in out.with_suffix(".html").read_text(encoding="utf-8")
+
+
+def test_a_second_run_labels_no_review_that_the_first_run_labeled(tmp_path, monkeypatch):
+    labeled: list[str] = []
+    monkeypatch.setattr(labeling, "load", lambda name: stand_in(labeled))
+    out = tmp_path / "reviews.csv"
+    venue = _venue(tmp_path, editlens_on=True, canary_on=False)
+    assert cli.main([str(REVIEWS), "--template", venue, "--out", str(out)]) == 0
+    first = _rows(out)
+    labeled.clear()
+    assert cli.main([str(REVIEWS), "--template", venue, "--out", str(out)]) == 0
+    assert labeled == [] and _rows(out) == first
+    assert out.with_suffix(".resume.jsonl").is_file()
+
+
+def test_a_detector_whose_key_the_template_leaves_out_does_not_run(tmp_path, monkeypatch):
+    loaded = []
+    monkeypatch.setattr(labeling, "load", lambda name: loaded.append(name) or stand_in([]))
+    assert cli.main([str(REVIEWS), "--template", _venue(tmp_path, editlens_on=True), "--out",
+                     str(tmp_path / "reviews.csv")]) == 0
+    assert loaded == ["editlens"]
 
 
 def test_words_for_authors_are_counted_as_editlens_counts_them():
@@ -132,7 +172,8 @@ def test_the_options_of_a_template_reach_its_review_check(tmp_path):
     assert [_checks(row) for row in _rows(out)] == [[], []]
 
 
-def test_the_page_limit_of_the_template_reaches_the_citation_check(tmp_path):
+def test_the_page_limit_of_the_template_reaches_the_citation_check(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     reviews, out = tmp_path / "reviews.csv", tmp_path / "report.csv"
     reviews.write_text("paper,review,Comments for authors\n"
                        "7,A,\"Please cite Smith et al. (2019), Lee and Park (2021), and Rao (2020).\"\n",
@@ -157,6 +198,18 @@ def test_the_saved_coauthor_index_reaches_the_citation_check(tmp_path, monkeypat
     venue.write_text(venue.read_text(encoding="utf-8") + "  citations:\n", encoding="utf-8")
     assert cli.main([str(FIXTURES / "reviews" / "reviews.csv"), "--template", str(venue), "--out", str(out)]) == 0
     assert _checks(_rows(out)[0]) == ["citations.requests", "citations.self-citation-request"]
+    assert ("Self-citation requests were checked for the 1 of 5 reviewers that the co-author index of peercheck "
+            "--conflicts knows.") in out.with_suffix(".html").read_text(encoding="utf-8")
+
+
+def test_self_citation_requests_without_a_saved_coauthor_index_are_noted_as_not_checked(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    out = tmp_path / "report.csv"
+    venue = Path(_venue(tmp_path, canary_on=False))
+    venue.write_text(venue.read_text(encoding="utf-8") + "  citations:\n", encoding="utf-8")
+    assert cli.main([str(FIXTURES / "reviews" / "reviews.csv"), "--template", str(venue), "--out", str(out)]) == 0
+    assert "Self-citation requests were not checked" in out.with_suffix(".html").read_text(encoding="utf-8")
+    assert "Self-citation requests were not checked" in capsys.readouterr().err
 
 
 def test_the_default_template_holds_the_key_of_every_review_check():

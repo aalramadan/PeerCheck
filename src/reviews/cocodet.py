@@ -21,8 +21,7 @@ import torch
 import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
 from torch import nn
-from transformers import AutoModel, AutoTokenizer
-from transformers.utils import logging as transformers_logging
+from transformers import AutoConfig, AutoModel, AutoTokenizer
 
 MODEL_REPO = "khaaaaaan/CoCoDet"
 MODEL_FILE = "CoCoDet.bin"
@@ -34,6 +33,8 @@ BASE_REVISION = "8949b909ec900327062f0ebf497f51aef5e6f0c8"
 MAX_TOKENS = 2048
 SCALE = 30.0
 BATCH_SIZE = 8
+# The model and the reading settings under which a verdict is saved, so that a verdict of another setting is not reused.
+MODEL_KEY = f"{MODEL_REPO}@{MODEL_REVISION}, {MAX_TOKENS} tokens"
 MAIN_LABELS = ("human", "mix", "ai")
 CONTENT_LABELS = ("human", "qwen25", "qwen3", "llama", "gemini", "gpt4o", "claude", "deepseek")
 STYLE_LABELS = ("human", "qwen", "llama", "gemini", "gpt4o", "claude", "deepseek")
@@ -97,8 +98,15 @@ def weights() -> Path:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     if digest.hexdigest() != MODEL_SHA256:
-        raise ModelError(f"{path} has SHA-256 {digest.hexdigest()}, expected {MODEL_SHA256}")
+        raise ModelError(f"The CoCoDet weights in {path} have the SHA-256 {digest.hexdigest()}, not {MODEL_SHA256}.")
     return path
+
+
+def prepare() -> None:
+    """Download and check the files of CoCoDet, so that a missing file shows before any review is labeled."""
+    weights()
+    AutoConfig.from_pretrained(BASE_MODEL, revision=BASE_REVISION)
+    AutoTokenizer.from_pretrained(BASE_MODEL, revision=BASE_REVISION)
 
 
 class Detector:
@@ -107,20 +115,15 @@ class Detector:
     def __init__(self, device: str | None = None) -> None:
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, revision=BASE_REVISION)
-        # The encoder leaves out the masked-language head of the base checkpoint, which transformers
-        # reports as unexpected weights.
-        verbosity = transformers_logging.get_verbosity()
-        transformers_logging.set_verbosity_error()
-        try:
-            encoder = AutoModel.from_pretrained(BASE_MODEL, revision=BASE_REVISION)
-        finally:
-            transformers_logging.set_verbosity(verbosity)
+        # The CoCoDet weights hold every weight of the encoder, therefore only the configuration of the base model
+        # is downloaded, never its weights.
+        encoder = AutoModel.from_config(AutoConfig.from_pretrained(BASE_MODEL, revision=BASE_REVISION))
         self.model = CoCoDetModel(encoder)
         state = torch.load(weights(), map_location="cpu", weights_only=True)
         try:
             self.model.load_state_dict(state)
         except RuntimeError as exc:
-            raise ModelError(f"the CoCoDet weights do not fit the model: {exc}") from exc
+            raise ModelError(f"The CoCoDet weights do not fit the model: {exc}") from exc
         self.model.to(self.device).eval()
 
     def label(self, texts: list[str]) -> list[Verdict | None]:
@@ -135,9 +138,10 @@ class Detector:
         return verdicts
 
 
-def batches(tokenizer, texts: list[str], max_tokens: int, size: int):
-    """Yield the indexes of the nonempty texts in batches of size texts with similar token counts, each with its
-    padded encoding and whether the cut at max_tokens shortened each text. Each text is tokenized once."""
+def batches(tokenizer, texts: list[str], max_tokens: int, size: int, windows: int = 1):
+    """Yield the indexes of the nonempty texts in batches of size rows with similar token counts, each with its
+    padded encoding and whether each text runs on past its windows. A text gives one row for each of its first
+    windows of max_tokens, therefore an index repeats for a text of several windows. Each text is tokenized once."""
     kept = [i for i, text in enumerate(texts) if text]
     if not kept:
         return
@@ -147,13 +151,14 @@ def batches(tokenizer, texts: list[str], max_tokens: int, size: int):
     rows: dict[int, list[int]] = {}
     for row, sample in enumerate(encoded["overflow_to_sample_mapping"]):
         rows.setdefault(sample, []).append(row)
-    order = sorted(rows, key=lambda sample: len(encoded["input_ids"][rows[sample][0]]))
+    order = sorted(((sample, row) for sample, owned in rows.items() for row in owned[:windows]),
+                   key=lambda place: len(encoded["input_ids"][place[1]]))
     names = [name for name in tokenizer.model_input_names if name in encoded]
     for start in range(0, len(order), size):
         batch = order[start:start + size]
-        padded = tokenizer.pad({name: [encoded[name][rows[s][0]] for s in batch] for name in names},
+        padded = tokenizer.pad({name: [encoded[name][row] for _, row in batch] for name in names},
                                return_tensors="pt")
-        yield [kept[s] for s in batch], padded, [len(rows[s]) > 1 for s in batch]
+        yield [kept[sample] for sample, _ in batch], padded, [len(rows[sample]) > windows for sample, _ in batch]
 
 
 def normalize(text: str) -> str:
