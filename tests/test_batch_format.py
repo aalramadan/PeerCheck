@@ -63,3 +63,9 @@ def test_unreadable_paper_counts_for_no_rule_of_the_batch():
     readable = [batch_format.PaperFormat("ACM", (720.0, 486.0), 1)] * 2
     assert batch_format.majority(readable + [batch_format.PaperFormat()] * 5, ("style", "columns")) == {
         "style": "ACM", "columns": 1}
+
+
+def test_description_of_a_single_paper_speaks_of_one_paper():
+    assert batch_format.describe({"style": "IEEE"}, ("style", "columns"), 1) == (
+        "The one paper read for the format uses the IEEE style, which the format check takes as the rule. "
+        "The paper does not show its columns, which stays unchecked.")

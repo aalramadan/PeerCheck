@@ -88,11 +88,12 @@ def describe(rules: dict[str, object], names: tuple[str, ...], papers: int) -> s
     open_rules = [name.replace("_", " ") for name in names if name not in rules]
     parts = []
     if found:
-        parts.append(f"Most of the {papers} papers read for the format use {_listed(found)}, which the format check "
-                     "takes as the rule.")
+        who = "The one paper read for the format uses" if papers == 1 else (
+            f"Most of the {papers} papers read for the format use")
+        parts.append(f"{who} {_listed(found)}, which the format check takes as the rule.")
     if open_rules:
-        parts.append(f"The papers do not agree on the {_listed(open_rules)}, which {'stays' if len(open_rules) == 1 else 'stay'} "
-                     "unchecked.")
+        gap = "The paper does not show its" if papers == 1 else "The papers do not agree on the"
+        parts.append(f"{gap} {_listed(open_rules)}, which {'stays' if len(open_rules) == 1 else 'stay'} unchecked.")
     return " ".join(parts)
 
 
