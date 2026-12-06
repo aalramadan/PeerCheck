@@ -621,3 +621,31 @@ def test_author_names_under_each_form_of_the_reference_heading_are_notes(tmp_pat
              if "identity" in f.check]
     assert found == [("anonymity.identity-data-in-references", INFO, "L. Brandt"),
                      ("anonymity.identity-data-in-references", INFO, "O. Haddad")]
+
+
+@pytest.mark.parametrize("line", ["For access, write to support@zenodo.org.", "Questions go to help@nowhere-data.org.",
+                                  "The data: records@zenodo.org", "{info, noreply}@toolsite.org"])
+def test_address_of_a_service_on_the_first_page_is_no_finding(tmp_path, line):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", line])
+    assert issues(run(pdf, LENA), "author-revealing-email") == []
+    assert issues(run(pdf), "author-revealing-email") == []
+
+
+@pytest.mark.parametrize("email", ["lena.brandt@nowhere.edu", "brandt.l@mailhost.org", "{omar, lena}@lab.org",
+                                   "kenneth.berg@cs.nowhere.edu"])
+def test_first_page_address_with_the_name_email_or_domain_of_an_author_is_an_error(tmp_path, email):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", email])
+    assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [
+        (ERROR, email)]
+
+
+def test_first_page_address_that_matches_no_author_is_a_warning(tmp_path):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", "kenneth.berg@elsewhere.org"])
+    assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [
+        (WARNING, "kenneth.berg@elsewhere.org")]
+
+
+def test_first_page_address_of_an_author_is_reported_before_another_address(tmp_path):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", "kenneth.berg@elsewhere.org", "lena.brandt@nowhere.edu"])
+    assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [
+        (ERROR, "lena.brandt@nowhere.edu")]

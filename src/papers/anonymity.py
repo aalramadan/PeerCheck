@@ -105,6 +105,9 @@ ACM_PERMISSIONS = re.compile(r"(?<![\w.])permissions@acm\.org(?!\w)", re.IGNOREC
 EMAIL_NAME = r"\w[\w.\-]{0,63}"
 PAGE_EMAIL = re.compile(rf"(\{{)?{EMAIL_NAME}(,\s*{EMAIL_NAME}){{0,29}}(\}})?\s*@\s*\w{{1,63}}(\.[a-zA-Z]\w{{0,62}})+",
                         re.MULTILINE | re.IGNORECASE | re.ASCII)
+# The local parts of addresses of a service or a role, which name no person.
+ROLE_ADDRESS = re.compile(r"support|info|contact|admin|help|helpdesk|no-?reply|team|office|editors?|permissions"
+                          r"|webmaster")
 ACM_SIGNS = (re.compile("acmart", re.IGNORECASE), re.compile(r"permissions@acm\.org", re.IGNORECASE),
              re.compile("ACM Reference format:", re.IGNORECASE))
 # A page with more numbered lines at its start than this one has the line numbers of the acmart review mode.
@@ -915,7 +918,8 @@ def _issues(reader: PaperReader, paper: Paper, profile: Profile, failures: list[
         parts.append(("template", lambda: _template(reader, rules.style)))
     if rules.main_pages is not None:
         parts.append(("page count", lambda: _very_short(reader, rules.main_pages)))
-    parts += [("emails", lambda: _page_email(reader)), ("metadata authors", lambda: _metadata_authors(reader)),
+    parts += [("emails", lambda: _page_email(reader, paper.authors, allowed)),
+              ("metadata authors", lambda: _metadata_authors(reader)),
               ("previous work", lambda: _previous_work(reader)),
               ("author list", lambda: _author_data(reader, paper.authors)),
               ("links", lambda: _identity_links(reader, allowed))]
@@ -962,13 +966,37 @@ def _very_short(reader: PaperReader, main_pages: int) -> list[tuple[str, str, in
     return []
 
 
-def _page_email(reader: PaperReader) -> list[tuple[str, str, int | None]]:
-    """Return the first email on the first page that is no placeholder."""
-    for match in PAGE_EMAIL.finditer(reader.text(1)):
-        found = match[0].strip()
-        if not is_placeholder(found):
-            return [(EMAIL, found, 1)]
-    return []
+def _page_email(reader: PaperReader, authors: tuple[Person, ...], allowed: list[str]) -> list[tuple[str, str, int | None]]:
+    """Return the first email on the first page that can belong to a person, an address of an author before others.
+
+    A placeholder, an address under an allowed host, and an address of a role, such as support@, are left out."""
+    found = [match[0].strip() for match in PAGE_EMAIL.finditer(reader.text(1))]
+    personal = [address for address in found if not is_placeholder(address) and not _is_service(address, allowed)]
+    owned = [address for address in personal if _belongs_to_author(address, authors)]
+    return [(EMAIL, (owned or personal)[0], 1)] if personal else []
+
+
+def _address_parts(address: str) -> tuple[list[str], str]:
+    """Return the local parts of an address, one or a group such as {anna, bob}, and its domain, in lower case."""
+    local, _, domain = address.rpartition("@")
+    names = [name.strip().lower() for name in local.strip().strip("{}").split(",")]
+    return [name for name in names if name], domain.strip().lower()
+
+
+def _is_service(address: str, allowed: list[str]) -> bool:
+    """Tell whether an address is under an allowed host or names only roles, such as support@ or noreply@."""
+    names, domain = _address_parts(address)
+    return _is_under(domain, allowed) or all(ROLE_ADDRESS.fullmatch(name) for name in names)
+
+
+def _belongs_to_author(address: str, authors: tuple[Person, ...]) -> bool:
+    """Tell whether an address holds the email, a name, or the email domain of an author, a subdomain included."""
+    names, domain = _address_parts(address)
+    for person in authors:
+        own_name, _, own_domain = person.email.strip().lower().rpartition("@")
+        if own_domain and (own_name in names or _is_under(domain, [own_domain]) or _is_under(own_domain, [domain])):
+            return True
+    return any(_holds_author_name(fold(name), authors) for name in names)
 
 
 def _metadata_authors(reader: PaperReader) -> list[tuple[str, str, int | None]]:
@@ -1093,17 +1121,19 @@ def _findings(issues: list[tuple[str, str, int | None]], authors: tuple[Person, 
     for issue in merged.values():
         code = issue["code"]
         detail = _joined(code, issue["texts"], issue["label"]) if "texts" in issue else issue["detail"]
-        severity = SEVERITY[code]
+        severity, message = SEVERITY[code], MESSAGES[code]
+        if code == EMAIL and authors and not _belongs_to_author(detail, authors):
+            severity, message = Severity.WARNING, "email of no author of this paper"
         if code == IDENTITY_LINK and issue["label"] == CODE_HOST_ACCOUNT and authors and all(
-                _link_key(link) in cited_links and not _names_an_author(link, authors) for link in issue["texts"]):
+                _link_key(link) in cited_links and not _holds_author_name(_account(link), authors) for link in issue["texts"]):
             severity = Severity.INFO
-        found.append(Finding(f"{CHECK}.{code}", severity, MESSAGES[code], page=issue["page"], evidence=detail))
+        found.append(Finding(f"{CHECK}.{code}", severity, message, page=issue["page"], evidence=detail))
     return found
 
 
-def _names_an_author(link: str, authors: tuple[Person, ...]) -> bool:
-    """Tell whether the account of a link to a code host holds a name of an author or a part of an email."""
-    account = _account(link)
+def _holds_author_name(account: str, authors: tuple[Person, ...]) -> bool:
+    """Tell whether a folded account on a code host or local part of an email, such as brandt-lab, holds a name of an
+    author or a part of an email."""
     words = set(ACCOUNT_PARTS.split(account))
     for person in authors:
         local = person.email.partition("@")[0] if "@" in person.email else ""
