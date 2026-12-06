@@ -3,6 +3,7 @@ made-up names and on small PDFs that the tests write."""
 
 import dataclasses
 import json
+import time
 from pathlib import Path
 
 import pymupdf
@@ -589,3 +590,23 @@ def test_style_that_comes_from_the_batch_leaves_the_template_to_the_font_check()
     pdf = PAPERS / "acm-small-review.pdf"
     assert issues(run(pdf, profile=ieee), "wrong-template") != []
     assert issues(run(pdf, profile=from_batch), "wrong-template") == []
+
+
+@pytest.mark.parametrize("token", ["x" * 20000, "7" * 20000, "." * 20000, "-" * 20000, "@" * 20000, " " * 20000,
+                                   "a." * 10000, "a-" * 10000, "a, " * 6667],
+                         ids=["letters", "digits", "dots", "hyphens", "at-signs", "spaces", "letters-and-dots",
+                              "letters-and-hyphens", "list-of-letters"])
+def test_email_search_takes_linear_time_on_a_long_token(token):
+    start = time.perf_counter()
+    found = [match[0] for match in anonymity.PAGE_EMAIL.finditer(f"{token} lena.brandt@nowhere.edu")]
+    assert time.perf_counter() - start < 1
+    assert found[-1].endswith("lena.brandt@nowhere.edu")
+
+
+@pytest.mark.parametrize("token", ["x" * 20000, "a." * 10000, "a-" * 10000],
+                         ids=["letters", "letters-and-dots", "letters-and-hyphens"])
+def test_link_search_takes_linear_time_on_a_long_token(token):
+    start = time.perf_counter()
+    links = anonymity.links_in_text(f"{token} github.com/lena-brandt/tool")
+    assert time.perf_counter() - start < 1
+    assert links == ["github.com/lena-brandt/tool"]

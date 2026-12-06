@@ -101,8 +101,10 @@ PLACEHOLDER = re.compile(r"anon|anonymous|anonymi[sz]ed|doe|blind|blinded|nn|nob
 ACM_PERMISSIONS = re.compile(r"(?<![\w.])permissions@acm\.org(?!\w)", re.IGNORECASE | re.ASCII)
 REFERENCES_HEADING = re.compile(rf"^{JAVA_SPACE}*(?:REFERENCES|R E F E R E N C E S|PUBLICATIONS){JAVA_SPACE}*$",
                                 re.MULTILINE | re.IGNORECASE | re.ASCII)
-EMAIL_NAME = r"\w+[\w.\-]*"
-PAGE_EMAIL = re.compile(rf"(\{{)?{EMAIL_NAME}(,\s*{EMAIL_NAME})*(\}})?\s*@\s*\w+(\.[a-zA-Z]\w*)+",
+# A local part and a domain label take at most 64 and 63 characters, as in RFC 5321, and a group at most 30 local
+# parts, which keeps the search linear on a long token.
+EMAIL_NAME = r"\w[\w.\-]{0,63}"
+PAGE_EMAIL = re.compile(rf"(\{{)?{EMAIL_NAME}(,\s*{EMAIL_NAME}){{0,29}}(\}})?\s*@\s*\w{{1,63}}(\.[a-zA-Z]\w{{0,62}})+",
                         re.MULTILINE | re.IGNORECASE | re.ASCII)
 ACM_SIGNS = (re.compile("acmart", re.IGNORECASE), re.compile(r"permissions@acm\.org", re.IGNORECASE),
              re.compile("ACM Reference format:", re.IGNORECASE))
@@ -135,7 +137,9 @@ PREVIOUS_WORK_FORMS = _previous_work_pattern()
 
 CODE_HOST_ACCOUNT, PERSONAL_PAGE, CLOUD_SHARE = "code host account", "personal page", "cloud drive share"
 URL_CHARS = r"[^ \t\n\x0b\f\r<>\"'{}|\\^`\[\]]"
-URL = re.compile(rf"(?:\bhttps?://|\bwww\.){URL_CHARS}+|\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{{2,}}/{URL_CHARS}*",
+# A host takes at most 126 labels of 63 characters, as DNS allows, which keeps the search linear on a long token.
+URL = re.compile(rf"(?:\bhttps?://|\bwww\.){URL_CHARS}+"
+                 rf"|\b(?:[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\.){{1,126}}[a-z]{{2,63}}/{URL_CHARS}*",
                  re.IGNORECASE | re.ASCII)
 SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:(?://)?", re.IGNORECASE | re.ASCII)
 LINK_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://")
@@ -167,7 +171,7 @@ SHORT_NAME = 3
 # A detail with its place or kind in parentheses, such as Lena Brandt (XMP dc:creator).
 LABELED = re.compile(r"(.*?) \(((?:[^()]|\([^()]*\))*)\)", re.DOTALL)
 # The signs between the names of one metadata string, such as Lena Brandt; Omar Haddad.
-NAME_SEPARATOR = re.compile(r"\s*(?:[;,&]|\band\b)\s*")
+NAME_SEPARATOR = re.compile(r"(?<!\s)\s*(?:[;,&]|\band\b)\s*")
 LINK_START = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:www\.)?")
 
 DUBLIN_CORE = "{http://purl.org/dc/elements/1.1/}"
