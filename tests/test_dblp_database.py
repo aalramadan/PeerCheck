@@ -69,9 +69,12 @@ class TestBuild:
             "conf/icse/MullerO24", 2024, "ICSE", "10.1145/1111111.1111112",
             ("Jürgen Müller", "Robin X. Okafor"))
 
-    def test_editors_stand_apart_from_the_authors(self, database):
-        record = titled(database, "Proceedings of a Synthetic Conference")
-        assert (record.authors, record.editors) == ((), ("Jürgen Müller",))
+    def test_editors_stand_apart_from_the_authors(self, tmp_path):
+        dump = write_dump(tmp_path, '<proceedings key="conf/x/2024"><editor>Mia Quell</editor><editor>Ida Quell</editor>'
+                                    '<title>Proceedings of a Synthetic Venue.</title><year>2024</year></proceedings>')
+        with built(tmp_path, dump) as opened:
+            record = titled(opened, "Proceedings of a Synthetic Venue")
+            assert (record.authors, record.editors) == ((), ("Mia Quell", "Ida Quell"))
 
     def test_editors_have_no_publications_under_their_names(self, database):
         assert "conf/icse/2024" not in {record.key for record in database.publications(["Jürgen Müller"])}

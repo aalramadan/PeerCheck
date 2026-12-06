@@ -79,7 +79,7 @@ class Record:
     venue: str
     doi: str
     authors: tuple[str, ...]
-    editors: tuple[str, ...] = ()
+    editors: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -211,7 +211,8 @@ class _Writer:
             self.rows["persons"].append((pid, target[len(dblp._HOMEPAGES):], 0, "", ""))
             return
         names = [(child.text or "").strip() for child in element if child.tag == "author"]
-        notes = [(note.text or "").strip() for note in element if note.tag == "note" and note.get("type") == "affiliation"]
+        notes = [(note.text or "").strip() for note in element
+                 if note.tag == "note" and note.get("type") == "affiliation"]
         disambiguation = "disambiguation" in (element.get("publtype") or "").split()
         self.rows["persons"].append((pid, "", int(disambiguation), SEPARATOR.join(names), SEPARATOR.join(notes)))
         for name in names:
@@ -295,17 +296,17 @@ class Database:
         return datetime.date.fromisoformat(self.meta["dump_date"])
 
     def sharing_rare_words(self, words: Iterable[str], most: int, common: int, limit: int) -> list[Record]:
-        """Return the publications whose titles hold two of the rarest of the words, best first.
+        """Return the publications whose titles hold two of the rarest of the words, best first by bm25.
 
-        The words are folded as title_words() folds them. Only the most rarest words that fewer than common titles
-        hold count, and one word alone is enough where only one counts."""
+        The words are folded as title_words() folds them. A word counts when fewer than common titles hold it, and
+        at most most words count, the rarest first. Where only one word counts, it alone selects the titles."""
         counts = self._word_counts(set(words))
         rare = sorted((word for word, count in counts.items() if count < common), key=lambda word: (counts[word], word))
         rare = rare[:most]
         if not rare:
             return []
-        groups = (" AND ".join(f'"{word}"' for word in group) for group in itertools.combinations(rare, min(2, len(rare))))
-        query = " OR ".join(f"({group})" for group in groups)
+        pairs = itertools.combinations(rare, min(2, len(rare)))
+        query = " OR ".join("(" + " AND ".join(f'"{word}"' for word in pair) + ")" for pair in pairs)
         return [_record(row) for row in self.connection.execute(
             f"select {_RECORD_COLUMNS} from titles join publications p on p.id = titles.rowid "
             "where titles match ? order by rank limit ?", (query, limit))]
@@ -314,7 +315,8 @@ class Database:
         """Return the publications with an author under one of the dblp names, such as Wei Wang 0042, by key."""
         ids = self._many("select id from names where name in ({})", sorted(set(names)))
         found = self._many("select publication from authorship where name in ({})", sorted(set(ids)))
-        rows = self._many(f"select {_RECORD_COLUMNS} from publications where id in ({{}})", sorted(set(found)), whole=True)
+        rows = self._many(f"select {_RECORD_COLUMNS} from publications where id in ({{}})", sorted(set(found)),
+                          whole=True)
         return sorted(map(_record, rows), key=lambda record: record.key)
 
     def person(self, pid: str) -> PersonRecord | None:
@@ -344,10 +346,8 @@ class Database:
         names: dict[str, list[str]] = {}
         for p in people:
             names.setdefault(dblp.fold(p.name), []).append(dblp.person_key(p))
-        return DblpIndex(
-            publications={r.key: Publication(r.key, r.year, r.title, r.doi, r.authors) for r in self.publications(held)},
-            identities=identities, names=names, source=str(self.path),
-        )
+        publications = {r.key: Publication(r.key, r.year, r.title, r.doi, r.authors) for r in self.publications(held)}
+        return DblpIndex(publications=publications, identities=identities, names=names, source=str(self.path))
 
     def _follow(self, pid: str, found: _Found) -> None:
         """Gather the record of a person ID, through the crossref of each merged record on the way."""
@@ -367,7 +367,8 @@ class Database:
         found.by_name[exact] = self._pids(exact, 1)
         for key in dblp._umlaut_keys(name):
             found.by_loose[key] = self._pids(key, 0)
-        wanted = {pid for pids in (*found.by_loose.values(), found.by_name[exact]) for pid in pids} - found.records.keys()
+        wanted = {pid for pids in (*found.by_loose.values(), found.by_name[exact]) for pid in pids}
+        wanted -= found.records.keys()
         for row in self._many("select pid, target, disambiguation, names, affiliations from persons where pid in ({})",
                               sorted(wanted), whole=True):
             found.records[row[0]] = _person(row)
@@ -408,10 +409,13 @@ def _problem(path: Path) -> str:
 
 def _record(row: tuple) -> Record:
     key, title, year, venue, doi, authors, editors = row
-    return Record(key, title, year, venue, doi, *(tuple(names.split(SEPARATOR)) if names else () for names in (authors, editors)))
+    return Record(key, title, year, venue, doi, _split(authors), _split(editors))
 
 
 def _person(row: tuple) -> PersonRecord:
     pid, _target, disambiguation, names, affiliations = row
-    return PersonRecord(pid, tuple(names.split(SEPARATOR)) if names else (),
-                        tuple(affiliations.split(SEPARATOR)) if affiliations else (), bool(disambiguation))
+    return PersonRecord(pid, _split(names), _split(affiliations), bool(disambiguation))
+
+
+def _split(joined: str) -> tuple[str, ...]:
+    return tuple(joined.split(SEPARATOR)) if joined else ()
