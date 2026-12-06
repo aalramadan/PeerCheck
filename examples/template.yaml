@@ -25,7 +25,7 @@ checks:
     allowed_hosts: [anonymous.4open.science, zenodo.org, figshare.com, osf.io, doi.org]
     flag_acknowledgments: true
   hidden_text:
-  # references:   # off for the demo; after peercheck --setup, remove the # to see the reference check on paper 5
+  # references:   # off for the demo, since the check downloads DBLP at its first run; without the #, it runs on paper 5
   cocodet:
   editlens:
   duplicates:
