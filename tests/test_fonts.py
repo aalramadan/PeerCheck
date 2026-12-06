@@ -187,12 +187,27 @@ def test_font_that_is_not_embedded_and_draws_under_one_percent_of_the_text_is_a_
 
 def test_font_that_is_not_embedded_and_draws_one_percent_of_the_text_is_a_warning(tmp_path):
     body = [("Flaky tests pass and fail on the same code.", 72, 72 + 12 * row, "tiro", 10, 0) for row in range(23)]
-    pdf = write_pdf(tmp_path / "label.pdf", *body, ("Result: 9", 72, 400, "helv", 10, 0))
+    pdf = write_pdf(tmp_path / "label.pdf", *body, ("Result", 72, 400, "helv", 10, 0))
     found = {f.message.split(" not embedded")[0]: f.severity for f in run(pdf) if f.check == "fonts.not-embedded"}
     assert found == {"font Times-Roman": Severity.WARNING, "font Helvetica": Severity.INFO}
     pdf = write_pdf(tmp_path / "caption.pdf", *body, ("Result: 9 of 10", 72, 400, "helv", 10, 0))
     found = {f.message.split(" not embedded")[0]: f.severity for f in run(pdf) if f.check == "fonts.not-embedded"}
     assert found == {"font Times-Roman": Severity.WARNING, "font Helvetica": Severity.WARNING}
+
+
+def test_small_fonts_that_are_not_embedded_and_draw_one_percent_together_are_warnings(tmp_path):
+    body = [("Flaky tests pass and fail on the same code.", 72, 72 + 12 * row, "tiro", 10, 0) for row in range(23)]
+    labels = [("Result", 72, 400, "helv", 10, 0), ("Median", 72, 420, "cour", 10, 0)]
+    found = {f.message.split(" not embedded")[0]: f.severity for f in run(write_pdf(tmp_path / "labels.pdf", *body, *labels))
+             if f.check == "fonts.not-embedded"}
+    assert found == dict.fromkeys(["font Times-Roman", "font Helvetica", "font Courier"], Severity.WARNING)
+
+
+def test_share_that_the_message_rounds_to_one_percent_is_a_warning(tmp_path):
+    body = [("Flaky tests pass and fail on the same code.", 72, 72 + 12 * row, "tiro", 10, 0) for row in range(29)]
+    pdf = write_pdf(tmp_path / "rounded.pdf", *body, ("Flakytests", 72, 700, "helv", 10, 0))
+    (label,) = [f for f in run(pdf) if f.check == "fonts.not-embedded" and "Helvetica" in f.message]
+    assert label.message.endswith("(10 of 1,025 characters, 1.0%)") and label.severity is Severity.WARNING
 
 
 def test_type3_font_is_an_info_note_with_its_share():

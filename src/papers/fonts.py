@@ -168,25 +168,29 @@ def _title_size(spans: list[Span], options: dict) -> list[Finding]:
 def _embedding(spans: list[Span], kinds: dict[str, str]) -> list[Finding]:
     """Return a finding for each font that is not embedded and a note for each Type 3 font.
 
-    A font that is not embedded is a warning from one percent of the characters and a note below, as for the
-    labels of a figure."""
+    A font that is not embedded is a warning from one percent of the characters. The fonts below, as in the labels
+    of a figure, are notes unless they draw one percent together."""
     total = sum(span.characters for span in spans)
+    drawn = {name: [span for span in spans if span.font[:NAME_LENGTH] == name[:NAME_LENGTH]] for name in sorted(kinds)}
+    # A font that draws no character, such as one listed only in the resources, changes nothing on the page.
+    counts = {name: sum(span.characters for span in found) for name, found in drawn.items() if found}
+    small = [count for name, count in counts.items() if kinds[name] != "type3" and not _is_warned(count, total)]
     findings = []
-    for name, kind in sorted(kinds.items()):
-        drawn = [span for span in spans if span.font[:NAME_LENGTH] == name[:NAME_LENGTH]]
-        # A font that draws no character, such as one listed only in the resources, changes nothing on the page.
-        if not drawn:
-            continue
-        characters = sum(span.characters for span in drawn)
-        share = _share(characters, total)
-        if kind == "type3":
-            findings.append(Finding(f"{CHECK}.type3", Severity.INFO, f"Type 3 font {name} ({share})", drawn[0].page))
+    for name, count in counts.items():
+        share, page = _share(count, total), drawn[name][0].page
+        if kinds[name] == "type3":
+            findings.append(Finding(f"{CHECK}.type3", Severity.INFO, f"Type 3 font {name} ({share})", page))
         else:
-            severity = Severity.WARNING if characters >= WARNED_SHARE * total else Severity.INFO
-            findings.append(Finding(f"{CHECK}.not-embedded", severity, f"font {name} not embedded ({share})",
-                                    drawn[0].page))
+            warned = _is_warned(count, total) or _is_warned(sum(small), total)
+            findings.append(Finding(f"{CHECK}.not-embedded", Severity.WARNING if warned else Severity.INFO,
+                                    f"font {name} not embedded ({share})", page))
     findings.sort(key=lambda finding: finding.page)
     return findings
+
+
+def _is_warned(count: int, total: int) -> bool:
+    """Tell whether some characters make up WARNED_SHARE of all, in the digits that a message shows."""
+    return round(count / total, 3) >= WARNED_SHARE
 
 
 def _share(count: int, total: int) -> str:
