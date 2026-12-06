@@ -299,6 +299,7 @@ def test_check_that_ran_on_no_paper_gives_its_note_and_the_exit_status_1(monkeyp
 
 def test_first_run_of_the_reference_check_downloads_its_data(monkeypatch, tmp_path, capsys):
     calls = []
+    monkeypatch.delenv(cli.tools.OFFLINE)
     monkeypatch.setattr(cli.reference_setup, "missing", lambda cache: [tmp_path / "dblp.db"])
     monkeypatch.setattr(cli.reference_setup, "install_tools", lambda cache: calls.append(cache) or [])
     used = []
@@ -312,6 +313,7 @@ def test_reference_check_stays_out_of_a_run_whose_data_cannot_be_downloaded(monk
     def offline(cache):
         raise OSError("no connection")
 
+    monkeypatch.delenv(cli.tools.OFFLINE)
     monkeypatch.setattr(cli.reference_setup, "missing", lambda cache: [tmp_path / "dblp.db"])
     monkeypatch.setattr(cli.reference_setup, "install_tools", offline)
     used = []
@@ -319,3 +321,13 @@ def test_reference_check_stays_out_of_a_run_whose_data_cannot_be_downloaded(monk
     assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 1
     assert "references" not in used[0]["checks"] and "layout" in used[0]["checks"]
     assert "since its data could not be set up: no connection" in capsys.readouterr().err
+
+
+def test_offline_switch_keeps_the_reference_check_from_its_download(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli.reference_setup, "missing", lambda cache: [tmp_path / "dblp.db"])
+    monkeypatch.setattr(cli.reference_setup, "install_tools", lambda cache: pytest.fail("a download started"))
+    used = []
+    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **named: used.append(named) or _papers_run())
+    assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 1
+    assert "references" not in used[0]["checks"]
+    assert "PEERCHECK_OFFLINE keeps PeerCheck from downloads" in capsys.readouterr().err

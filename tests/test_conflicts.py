@@ -565,6 +565,7 @@ class TestCommand:
 
     def test_first_run_downloads_only_the_dblp_dump_and_its_dtd(self, command, tmp_path, monkeypatch, capsys):
         fetched = []
+        monkeypatch.delenv(cli.tools.OFFLINE)
 
         def fetch(url, target):
             fetched.append(target.name)
@@ -583,9 +584,16 @@ class TestCommand:
     def _offline(url, target):
         raise tools.ToolError("the download stopped")
 
-    def test_failed_download_leaves_coauthorship_out_of_the_run(self, command, tmp_path, capsys):
+    def test_failed_download_leaves_coauthorship_out_of_the_run(self, command, tmp_path, monkeypatch, capsys):
+        monkeypatch.delenv(cli.tools.OFFLINE)
         assert cli.main(command) == 0
         assert "Co-authorship stays out of the check, since the download of DBLP failed" in capsys.readouterr().err
+        assert self._dblp_row(tmp_path) == "not used"
+
+    def test_offline_switch_keeps_the_conflict_check_from_its_download(self, command, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(cli.reference_setup, "_fetch", lambda url, target: pytest.fail("a download started"))
+        assert cli.main(command) == 0
+        assert "PEERCHECK_OFFLINE keeps PeerCheck from downloads" in capsys.readouterr().err
         assert self._dblp_row(tmp_path) == "not used"
 
     def test_cut_off_saved_index_is_built_again(self, command, tmp_path):

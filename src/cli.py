@@ -198,6 +198,10 @@ def _reference_data(names: list[str]) -> list[str]:
     of the run and return a note with the reason."""
     if "references" not in names or not reference_setup.missing(tools.cache_dir()):
         return []
+    if tools.offline():
+        names.remove("references")
+        reason = f"its data is not downloaded and {tools.OFFLINE} keeps PeerCheck from downloads"
+        return [f"The reference check stayed out of this run, since {reason}."]
     print("The reference check runs for the first time. It downloads a copy of DBLP and the Retraction Watch data, "
           "about 1.2 GB, and builds its database, which takes several minutes.", file=sys.stderr)
     try:
@@ -252,6 +256,10 @@ def _coauthor_index(people: list[Person]) -> dblp.DblpIndex | None:
     dump, dtd, saved = dblp.files(tools.cache_dir())
     lacking = [(url, path) for url, path in ((reference_setup.DBLP_URL, dump), (reference_setup.DBLP_DTD_URL, dtd))
                if not path.is_file()]
+    if lacking and tools.offline():
+        print(f"Co-authorship stays out of the check, since DBLP is not downloaded and {tools.OFFLINE} keeps "
+              "PeerCheck from downloads.", file=sys.stderr)
+        return None
     if lacking:
         print("The conflict check downloads the DBLP dump once, about 1.1 GB, to find who wrote papers with whom.",
               file=sys.stderr)

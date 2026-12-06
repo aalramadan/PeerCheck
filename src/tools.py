@@ -13,6 +13,10 @@ INSTALL_HINTS = {
 }
 
 
+# The variable that keeps PeerCheck from every download of its own, such as on a machine without a network.
+OFFLINE = "PEERCHECK_OFFLINE"
+
+
 class ToolError(RuntimeError):
     """A program or a file of external/ that a check needs is missing."""
 
@@ -49,6 +53,11 @@ def program(name: str) -> str:
     if not found:
         raise ToolError(f"{name} not found: {INSTALL_HINTS.get(name, 'install it and add it to the PATH')}")
     return found
+
+
+def offline() -> bool:
+    """Tell whether the environment keeps PeerCheck from the downloads that it starts by itself."""
+    return os.environ.get(OFFLINE, "").strip().lower() not in ("", "0", "false", "no")
 
 
 def cache_dir() -> Path:

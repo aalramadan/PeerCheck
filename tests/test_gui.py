@@ -260,7 +260,7 @@ def test_page_runs_the_conflict_check_and_returns_its_rows(server, monkeypatch, 
     outcome = finished_run(server, [("authors", SAMPLES / "authors.csv"), ("pc", SAMPLES / "committee.csv")],
                            {"kind": "conflicts", "profile": "icse-2027"})
     assert outcome["status"] == "done", outcome["log"]
-    assert outcome["summary"] == "2 possible conflicts."
+    assert outcome["summary"] == "2 possible conflicts: 2 email domain."
     status, table = call(server, "GET", outcome["table"])
     assert status == 200 and sorted(row["Paper"] for row in csv.DictReader(io.StringIO(table.decode("utf-8-sig")))) == [
         "2", "3"]

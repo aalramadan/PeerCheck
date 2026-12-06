@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import pytest
 
+from peercheck import tools
 from peercheck.papers import reference_setup
 
 
 @pytest.fixture(autouse=True)
-def reference_data_counts_as_present(monkeypatch):
-    """Keep every test from the download that the first run of the reference check starts."""
+def no_download_of_its_own(monkeypatch):
+    """Keep every test, and every command that a test starts, from the downloads that a first run starts."""
+    monkeypatch.setenv(tools.OFFLINE, "1")
     monkeypatch.setattr(reference_setup, "missing", lambda cache=None: [])
