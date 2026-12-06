@@ -42,7 +42,7 @@ BUILD_CACHE_KIB = 262_144
 _TABLES = """
 create table meta(key text primary key, value text not null) without rowid;
 create table publications(id integer primary key, key text not null, title text not null, year integer,
-    venue text not null, doi text not null, authors text not null);
+    venue text not null, doi text not null, authors text not null, editors text not null);
 create virtual table titles using fts5(words, content='', tokenize='ascii');
 create table names(id integer primary key, name text not null);
 create table persons(pid text primary key, target text not null, disambiguation integer not null,
@@ -62,7 +62,7 @@ create table words(word text primary key, titles integer not null) without rowid
 create virtual table temp.vocabulary using fts5vocab(main, titles, row);
 insert into words select term, doc from temp.vocabulary;
 """
-_RECORD_COLUMNS = "key, title, year, venue, doi, authors"
+_RECORD_COLUMNS = "key, title, year, venue, doi, authors, editors"
 
 
 class DatabaseError(Exception):
@@ -71,7 +71,7 @@ class DatabaseError(Exception):
 
 @dataclass(frozen=True)
 class Record:
-    """One dblp publication with its key, title, year, venue, DOI, and authors in the order of dblp."""
+    """One dblp publication with its key, title, year, venue, DOI, and authors and editors in the order of dblp."""
 
     key: str
     title: str
@@ -79,6 +79,7 @@ class Record:
     venue: str
     doi: str
     authors: tuple[str, ...]
+    editors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -181,11 +182,13 @@ class _Writer:
         self.names.clear()
 
     def _publication(self, element, key: str) -> None:
-        authors, links, title, year, venue = [], [], None, None, ""
+        authors, editors, links, title, year, venue = [], [], [], None, None, ""
         for child in element:
             tag = child.tag
             if tag == "author":
                 authors.append((child.text or "").strip())
+            elif tag == "editor":
+                editors.append((child.text or "").strip())
             elif tag == "ee":
                 links.append(child.text or "")
             elif tag == "title" and title is None:
@@ -197,7 +200,7 @@ class _Writer:
         self.publications += 1
         number, text = self.publications, dblp._title(title)
         self.rows["publications"].append((number, key, text, int(year) if year and year.isdigit() else None,
-                                          venue, dblp._doi(links), SEPARATOR.join(authors)))
+                                          venue, dblp._doi(links), SEPARATOR.join(authors), SEPARATOR.join(editors)))
         self.rows["titles"].append((number, title_words(text)))
         self.rows["written"].extend((self._name(name), number) for name in authors)
 
@@ -221,7 +224,7 @@ class _Writer:
 
     def _flush(self) -> None:
         statements = {
-            "publications": "insert into publications values(?, ?, ?, ?, ?, ?, ?)",
+            "publications": "insert into publications values(?, ?, ?, ?, ?, ?, ?, ?)",
             "titles": "insert into titles(rowid, words) values(?, ?)",
             "written": "insert into staging.written values(?, ?)",
             "persons": "insert or ignore into persons values(?, ?, ?, ?, ?)",
@@ -404,8 +407,8 @@ def _problem(path: Path) -> str:
 
 
 def _record(row: tuple) -> Record:
-    key, title, year, venue, doi, authors = row
-    return Record(key, title, year, venue, doi, tuple(authors.split(SEPARATOR)) if authors else ())
+    key, title, year, venue, doi, authors, editors = row
+    return Record(key, title, year, venue, doi, *(tuple(names.split(SEPARATOR)) if names else () for names in (authors, editors)))
 
 
 def _person(row: tuple) -> PersonRecord:

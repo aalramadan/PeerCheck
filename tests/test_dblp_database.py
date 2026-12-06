@@ -69,8 +69,12 @@ class TestBuild:
             "conf/icse/MullerO24", 2024, "ICSE", "10.1145/1111111.1111112",
             ("Jürgen Müller", "Robin X. Okafor"))
 
-    def test_editors_are_no_authors(self, database):
-        assert titled(database, "Proceedings of a Synthetic Conference").authors == ()
+    def test_editors_stand_apart_from_the_authors(self, database):
+        record = titled(database, "Proceedings of a Synthetic Conference")
+        assert (record.authors, record.editors) == ((), ("Jürgen Müller",))
+
+    def test_editors_have_no_publications_under_their_names(self, database):
+        assert "conf/icse/2024" not in {record.key for record in database.publications(["Jürgen Müller"])}
 
     def test_arxiv_link_gives_the_arxiv_doi(self, database):
         assert titled(database, "Mining Synthetic Repositories").doi == "10.48550/arxiv.2401.01234"
