@@ -8,7 +8,11 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Self
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # Python 3.10 lacks typing.Self, and the annotations of this module are never evaluated at run time.
+    from typing_extensions import Self
 
 try:
     import fcntl

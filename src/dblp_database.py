@@ -16,7 +16,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Self
+from typing import TYPE_CHECKING, BinaryIO
 
 from lxml import etree
 
@@ -24,6 +24,10 @@ from peercheck import dblp
 from peercheck.dblp import DblpIndex, PersonRecord, PersonRecords, Publication
 from peercheck.models import Person
 from peercheck.papers import reference_match
+
+if TYPE_CHECKING:
+    # Python 3.10 lacks typing.Self, and the annotations of this module are never evaluated at run time.
+    from typing_extensions import Self
 
 # A database of another schema number holds other tables or other words, so Database refuses it.
 SCHEMA = 2
