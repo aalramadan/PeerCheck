@@ -6,11 +6,12 @@ Review.author_text becomes a set of character shingles of its lowercase words, i
 as sorted 64-bit hashes. A MinHash LSH index of bands of three rows proposes candidate pairs from
 half the threshold, and the exact Jaccard similarity of the two shingle sets decides. The matching
 paragraphs form groups, each a paragraph that several reviews share. Each review of a group gets one
-finding for it: duplicates.near-duplicate (WARNING) in a group of up to five reviews, with the other
-reviews, the matching paragraphs, and the similarity as evidence, and duplicates.shared-paragraph
-(INFO) in a larger group, whose paragraph is most likely text of the review form or a template. A
-flag asks a person to read the reviews, since a reviewer may reuse a personal template or two
-reviewers may quote the same passage of the paper.
+finding for it: duplicates.shared-paragraph (INFO) in a group of at least a tenth of all reviews and
+at least six, whose paragraph is most likely text of the review form or a template, and
+duplicates.near-duplicate (WARNING) in a smaller group, however many copies it holds, with the other
+reviews, the matching paragraphs, and the similarity as evidence. A flag asks a person to read the
+reviews, since a reviewer may reuse a personal template or two reviewers may quote the same passage
+of the paper.
 
 A paragraph is a block of text between blank lines. A list item inside a block starts a paragraph
 of its own, and the wrapped lines of a block join into one paragraph.
@@ -44,9 +45,11 @@ from peercheck.models import Person, Review
 CHECK = "duplicates.near-duplicate"
 SHARED_CHECK = "duplicates.shared-paragraph"
 DEFAULTS = {"threshold": 0.5, "shingle": 5, "min_chars": 150, "num_perm": 128}
-# A paragraph in this many reviews or more is most likely text of the review form or a template.
+# Every reviewer sees the review form, so its text stands in a large share of the reviews, while copied text stays
+# in a few of them. A paragraph counts as form text from this share of all reviews and this many reviews on.
+SHARED_SHARE = 0.1
 SHARED_BY = 6
-# The reviews that the evidence of a shared paragraph names.
+# The other reviews that a finding names.
 SHOWN = 10
 # With three rows per band, a pair at half the threshold of 0.5 becomes a candidate about half the time.
 BAND_ROWS = 3
@@ -231,13 +234,16 @@ def _finding(reviews: list[Review], items: list[_Paragraph], r: int, others: tup
     numbers = sorted({items[i].number for i in mine})
     count = "1 paragraph" if len(numbers) == 1 else f"{len(numbers)} paragraphs"
     names = [reviews[o].review_id for o in others]
-    if len(others) + 1 >= SHARED_BY:
+    same = sum(1 for o in others if review.reviewer and reviews[o].reviewer
+               and _same(review.reviewer, reviews[o].reviewer))
+    if len(others) + 1 >= max(SHARED_BY, SHARED_SHARE * len(reviews)):
         more = f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""
+        source = ("all by the same reviewer, likely a template of that reviewer" if same == len(others)
+                  else "likely text of the review form or a template")
         return Finding(
             check=SHARED_CHECK,
             severity=Severity.INFO,
-            message=f"{count} {'is' if len(numbers) == 1 else 'are'} shared by {len(others) + 1} reviews, likely "
-                    "text of the review form or a template",
+            message=f"{count} {'is' if len(numbers) == 1 else 'are'} shared by {len(others) + 1} reviews, {source}",
             evidence=f"paragraph{'' if len(numbers) == 1 else 's'} {', '.join(map(str, numbers))} here, also in "
                      f"reviews {', '.join(names[:SHOWN])}{more}",
         )
@@ -245,10 +251,9 @@ def _finding(reviews: list[Review], items: list[_Paragraph], r: int, others: tup
     if len(others) == 1:
         message = " ".join([f"{count} {verb} text of review {names[0]}", *_where(review, reviews[others[0]])])
     else:
-        listed = f"{names[0]} and {names[1]}" if len(names) == 2 else f"{', '.join(names[:-1])}, and {names[-1]}"
-        same = sum(1 for o in others if review.reviewer and reviews[o].reviewer
-                   and _same(review.reviewer, reviews[o].reviewer))
-        message = f"{count} {verb} text of reviews {listed}" + (f", {same} by the same reviewer" if same else "")
+        message = f"{count} {verb} text of reviews {_listed(names)}"
+        if same:
+            message += ", all by the same reviewer" if same == len(others) else f", {same} by the same reviewer"
     matches = sorted((items[i].number, items[j].review, items[j].number, similarity)
                      for i in mine for j, similarity in neighbors.get(i, []) if items[j].review in others)
     return Finding(
@@ -260,6 +265,13 @@ def _finding(reviews: list[Review], items: list[_Paragraph], r: int, others: tup
             for number, o, theirs, value in matches
         ),
     )
+
+
+def _listed(names: list[str]) -> str:
+    """Return the names joined in a sentence, the first SHOWN of a longer list with a count of the rest."""
+    if len(names) > SHOWN:
+        return f"{', '.join(names[:SHOWN])}, and {len(names) - SHOWN} more"
+    return f"{names[0]} and {names[1]}" if len(names) == 2 else f"{', '.join(names[:-1])}, and {names[-1]}"
 
 
 def _where(review: Review, other: Review) -> list[str]:
