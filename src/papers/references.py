@@ -791,6 +791,7 @@ def _numbers(refs: list[Reference]) -> str:
 
 
 def _retraction_findings(refs: list[Reference], path: Path) -> list[Finding]:
+    """Return a finding for each reference whose DOI, or the DOI of the record that confirmed it, has a notice."""
     if not path.is_file():
         return [Finding("references.error", Severity.WARNING,
                         f"The Retraction Watch data is missing at {path}; run peercheck --setup")]
@@ -800,7 +801,8 @@ def _retraction_findings(refs: list[Reference], path: Path) -> list[Finding]:
         return [Finding("references.error", Severity.WARNING, f"The Retraction Watch data is unreadable: {exc}")]
     findings = []
     for ref in refs:
-        for doi, notices in retraction_watch.match(ref.dois, index).items():
+        dois = (*ref.dois, ref.confirmed_doi) if ref.confirmed_doi else ref.dois
+        for doi, notices in retraction_watch.match(dois, index).items():
             notice = retraction_watch.in_force(notices)
             if notice:
                 findings.append(Finding(

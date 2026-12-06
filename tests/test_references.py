@@ -1430,6 +1430,18 @@ def test_cited_work_with_a_retraction_notice_is_reported(tmp_path, cache, monkey
     assert retracted.evidence == "DOI 10.1109/aswec.2008.4483193. Reason: Euphemisms for Plagiarism"
 
 
+def test_retraction_notice_of_the_doi_of_the_record_that_confirmed_a_reference_is_reported(tmp_path, cache,
+                                                                                            monkeypatch):
+    dblp(cache, (TITLE, QUILL_REED, RETRACTED_DOI))
+    [retracted] = by_check(run(tmp_path, cache, monkeypatch, ENTRY, online=False), "references.retracted")
+    assert retracted.message == f'Reference [1] "{TITLE}" carries a Retraction Watch notice: Retraction of 2008-04-03'
+
+
+def test_retraction_notice_of_a_record_of_other_authors_is_not_reported(tmp_path, cache, monkeypatch):
+    dblp(cache, (TITLE, OTHERS, RETRACTED_DOI))
+    assert not by_check(run(tmp_path, cache, monkeypatch, ENTRY, online=False), "references.retracted")
+
+
 @pytest.mark.parametrize("wrapped", ["10.1109/ ASWEC.2008.4483193", "10.1109/ASWEC.2008. 4483193"])
 def test_doi_cut_by_a_line_end_still_finds_the_retraction_notice(tmp_path, cache, monkeypatch, wrapped):
     findings = run(tmp_path, cache, monkeypatch, f"{ENTRY[:-1]}, doi: {wrapped}.", online=False)
