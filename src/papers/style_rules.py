@@ -11,9 +11,10 @@ from peercheck.profile import PAPER_SIZES, FormatRules
 LETTER, A4 = PAPER_SIZES["letter"], PAPER_SIZES["a4"]
 ACMSMALL = (720.0, 486.0)
 # Each sample holds six sections of made-up text and 45 made-up references, built with pdflatex, bibtex, and pdflatex
-# twice in TeX Live 2026 (IEEEtran 1.8b, acmart 2.22) and measured with layout.measure(layout.run_banal(pdf)).
+# twice in TeX Live 2026 (IEEEtran 1.8b, acmart 2.22) and measured with banal through layout.measure.
 BUILD = "pdflatex, bibtex, pdflatex, pdflatex"
-# banal measures font sizes in steps of a third of a point, so half a point below the sample is the next size down.
+# The page measures give font sizes in steps of a third of a point, and half a point below the sample is the next
+# size down.
 FONT_TOLERANCE = 0.5
 # A Word paper of the IEEE template sets its lines about 11.6 pt apart where IEEEtran sets them 12 pt apart.
 LEADING_TOLERANCE = 1.0

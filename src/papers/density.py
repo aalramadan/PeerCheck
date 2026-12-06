@@ -1,4 +1,4 @@
-"""Papers far denser than the rest of their batch: the characters per text page that banal counts and the proportion
+"""Papers far denser than the rest of their batch: the characters per text page of the layout and the proportion
 of characters below 8 pt, each compared with the other papers and, where the profile gives one, with the template."""
 
 from __future__ import annotations
@@ -60,10 +60,10 @@ class Density:
 
 
 def measure(paper: Paper, layout: Layout | None) -> Density | None:
-    """Return the density measures of a paper from its banal layout and its PDF, or None if banal could not read it.
+    """Return the density measures of a paper from its layout and its PDF, or None for a PDF without a layout.
 
     The main text holds the pages before the page where the references start, without blank pages. Its text pages
-    are those after page 1 that banal types as body, which leaves out pages of figures.
+    are those after page 1 of the type body, which leaves out pages of figures.
     """
     if layout is None:
         return None
