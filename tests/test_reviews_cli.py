@@ -337,3 +337,15 @@ def test_review_check_reads_a_hotcrp_export_and_shows_its_overall_merit(tmp_path
     assert [row["Review ID"] for row in rows] == ["12A", "12B"]
     assert [row["Overall Evaluation"] for row in rows] == ["3", "2"]
 
+
+
+def test_review_check_shows_the_rating_and_the_confidence_of_an_export_with_described_scores(tmp_path):
+    reviews, out = tmp_path / "reviews.csv", tmp_path / "report.csv"
+    reviews.write_text("paper,review,Rating,Confidence,Comments for authors\n"
+                       "7,A,6: marginally above the acceptance threshold,4: You are confident,The paper is unclear.\n"
+                       "8,A,3: reject,2: You are willing to defend your assessment,The study is sound.\n",
+                       encoding="utf-8")
+    assert cli.main([str(reviews), "--template", _venue(tmp_path), "--out", str(out)]) == 0
+    assert [(row["Overall Evaluation"], row["Reviewer's Confidence"], row["Words for Authors"]) for row in _rows(out)] == [
+        ("6: marginally above the acceptance threshold", "4: You are confident", "4"),
+        ("3: reject", "2: You are willing to defend your assessment", "4")]

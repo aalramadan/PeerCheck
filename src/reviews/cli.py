@@ -34,6 +34,9 @@ CAUTION = ("CoCoDet and EditLens give leads, not verdicts. The CoCoDet model car
 CANARY_STATES = (("canary.hit", "hit"), ("canary.untested", "untested"), ("canary.no-key", "no key"))
 # The page of the reviews keeps the labels and scores of the detectors; their details stay in the CSV file.
 DETAIL_COLUMNS = ("CoCoDet Detail", "Content Sources", "Style Sources", "CoCoDet Notes", "EditLens Notes")
+# Review forms name the two common scores differently.
+OVERALL_NAMES = ("overall evaluation", "overall merit", "overall recommendation", "recommendation", "rating", "overall")
+CONFIDENCE_NAMES = ("reviewer's confidence", "reviewer expertise", "confidence")
 # The columns of each detector, which stay empty for the reviews that it did not label.
 DETECTOR_COLUMNS = {
     "cocodet": ("CoCoDet Verdict", "CoCoDet Detail", "CoCoDet P(AI)", "Content Sources", "Style Sources",
@@ -179,14 +182,17 @@ def _panel_index(reviews: list[Review]) -> tuple[dblp.DblpIndex | None, list[str
 
 
 def _row(review: Review, detectors: tuple[str, ...] = ()) -> dict[str, object]:
-    scores = review.scores
     row = {"Source File": review.source, "Submission": review.paper_id, "Review ID": review.review_id,
-           "Title": review.title,
-           # Review forms name the two common scores differently.
-           "Overall Evaluation": scores.get("Overall evaluation") or scores.get("Overall merit"),
-           "Reviewer's Confidence": scores.get("Reviewer's confidence") or scores.get("Reviewer expertise"),
+           "Title": review.title, "Overall Evaluation": _score(review, OVERALL_NAMES),
+           "Reviewer's Confidence": _score(review, CONFIDENCE_NAMES),
            "Words for Authors": short_reviews.count_words(review.author_text)}
     return row | {column: None for name in detectors for column in DETECTOR_COLUMNS[name]}
+
+
+def _score(review: Review, names: tuple[str, ...]) -> str | None:
+    """Return the first score of the review under one of the names, in any case."""
+    scores = {name.strip().lower(): value for name, value in review.scores.items()}
+    return next((scores[name] for name in names if scores.get(name)), None)
 
 
 def _detector_columns(verdict, lens) -> dict[str, object]:

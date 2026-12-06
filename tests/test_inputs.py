@@ -353,6 +353,33 @@ def test_short_hotcrp_answers_stay_text_while_a_score_may_carry_a_description(tm
     assert second.author_text.endswith("Is the tool public?")
 
 
+CONFIDENT = ("4: You are confident in your assessment, but not absolutely certain. It is unlikely, but not "
+             "impossible, that you did not understand some parts of the submission or that you are unfamiliar with "
+             "some pieces of related work.")
+
+
+@pytest.mark.parametrize("values", [
+    ["6: marginally above the acceptance threshold", "3: reject, not good enough"],
+    ["2 (accept)", "-1 (weak reject)"],
+    ["Weak Accept", "Strong Reject", "Accept", "Borderline"],
+    ["3.5", "4.0", "2"],
+    ["3 good", "2 fair"],
+])
+def test_score_forms_of_the_common_exports_count_as_scores(tmp_path, values):
+    path = tmp_path / "reviews.csv"
+    path.write_text("paper,review,Rating,Confidence,Comments for authors\n" + "".join(
+        f'{paper},A,"{value}","{CONFIDENT}",The paper is unclear.\n' for paper, value in enumerate(values * 3, 1)))
+    reviews = inputs.read_reviews(path)
+    assert [review.scores for review in reviews] == [{"Rating": value, "Confidence": CONFIDENT} for value in values * 3]
+    assert {review.author_text for review in reviews} == {"The paper is unclear."}
+
+
+def test_a_column_of_short_sentences_after_a_number_stays_text(tmp_path):
+    path = tmp_path / "reviews.csv"
+    path.write_text("paper,review,Questions for authors\n1,A,2 questions remain.\n2,A,3 baselines are missing.\n")
+    assert [review.scores for review in inputs.read_reviews(path)] == [{}, {}]
+
+
 def test_semicolon_separated_review_export_is_read(tmp_path):
     path = tmp_path / "reviews.csv"
     path.write_text("paper;title;review;Comments for authors\n12;A Paper;A;The evaluation lacks a baseline.\n")
