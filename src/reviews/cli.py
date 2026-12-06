@@ -135,7 +135,8 @@ def _write_report(args: argparse.Namespace, out: Path, venue, reviews: list[Revi
     report.write_rows_html(page, "PeerCheck, Reviews", list(rows.values()), found, "Review ID", DETAIL_COLUMNS, notes)
     report.write_csv(out, list(rows.values()))
     flagged = sum(1 for items in found.values() if needs_review(items))
-    print(f"{len(reviews)} reviews checked, {flagged} need review. Report: {page} and {out}")
+    checked = f"{len(reviews)} review{'s' * (len(reviews) != 1)}"
+    print(f"{checked} checked, {flagged} need{'s' * (flagged == 1)} review. Report: {page} and {out}")
 
 
 def _unique_ids(reviews: list[Review]) -> tuple[list[Review], dict[str, list[Finding]]]:

@@ -217,7 +217,8 @@ def run_papers(args: argparse.Namespace) -> int:
     flagged = sum(1 for result in run.results if needs_review(result.findings))
     unchecked = sum(1 for result in run.results if failed_checks(result.findings))
     not_run = f", {unchecked:,} with a check that could not run" if unchecked else ""
-    print(f"{len(run.results):,} papers checked, {flagged:,} need review{not_run}. Report: {page} and {out}")
+    papers = f"{len(run.results):,} paper{'s' * (len(run.results) != 1)}"
+    print(f"{papers} checked, {flagged:,} need{'s' * (flagged == 1)} review{not_run}. Report: {page} and {out}")
     for note in run.notes:
         print(note, file=sys.stderr)
     for paper_id, name in sorted(run.numbered.items()):

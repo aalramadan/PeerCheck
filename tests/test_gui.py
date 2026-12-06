@@ -276,7 +276,7 @@ def test_page_runs_a_papers_check_and_serves_its_report(server, tmp_path):
     outcome = finished_run(server, [("pdfs", SAMPLES / "papers" / "conf2027-paper4.pdf")],
                            {"kind": "papers", "profile": str(template)})
     assert outcome["status"] == "done", outcome["log"]
-    assert outcome["summary"] == "1 papers checked, 1 need review."
+    assert outcome["summary"] == "1 paper checked, 1 needs review."
     reply, page = call(server, "GET", outcome["report"])
     assert reply == 200 and b"hidden-text.white-text" in page
 
