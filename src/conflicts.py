@@ -39,8 +39,9 @@ together with the affiliation or the email domain. A PC member who only bears th
 is a same-name pair to confirm. The dblp person ID is the one given or the one the dblp index finds
 by more than the name, and two different IDs or ORCID iDs make two people even under one name. An
 author whose name several dblp people hold takes the dblp person who wrote with another author of
-the paper, where exactly one did. Any other such person stays out of the co-author check, and
-dblp_notes counts them.
+the paper, where exactly one did. Any other such person is a possible co-author of a person whom dblp
+knows as one person, where a dblp person of the name wrote with that person within the window. Where
+both bear such a name, dblp_notes counts the pair.
 
 Options (profile key "conflicts"):
 
@@ -81,7 +82,7 @@ from peercheck.progress import Progress
 
 DEFAULTS = {"coauthor_years": 3, "reference_year": None, "affiliation_min": 90, "webmail": (), "advisor_papers": None}
 # The kinds of conflict, the strongest first. Rank 1 of a conflict is an author.
-KIND_ORDER = ("author", "co-author", "same name", "advisor", "email domain", "affiliation")
+KIND_ORDER = ("author", "co-author", "same name", "advisor", "email domain", "affiliation", "possible co-author")
 COLUMNS = ("Rank", "Paper", "PC member", "PC member email", "With", "Kinds", "DBLP", "Reasons")
 # The ways in which the dblp index finds a person, as the report names them.
 MATCHES = {"pid": "by dblp person ID", "orcid": "by ORCID", "name": "by name",
@@ -304,18 +305,27 @@ def summary(conflicts: list[Conflict]) -> str:
     return f"{_counted(len(conflicts), 'possible conflict')}: {kinds}."
 
 
-def dblp_notes(authors: dict[int, list[Person]], committee: list[Person], index: DblpIndex | None) -> list[str]:
-    """Return sentences that count how DBLP matched the people and name the members it could not tell apart."""
+def dblp_notes(authors: dict[int, list[Person]], committee: list[Person], index: DblpIndex | None,
+               options: dict | None = None) -> list[str]:
+    """Return sentences that count how DBLP matched the people, name the members it could not tell apart, and count
+    the pairs of a paper and a member whose ambiguous names may hide co-authors."""
     if index is None:
         return []
-    profiles = _Profiles(index, 0, WEBMAIL)
+    since = _since({**DEFAULTS, **(options or {})})
+    profiles = _Profiles(index, since, WEBMAIL)
+    members = [profiles.of(member) for member in dict.fromkeys(committee)]
+    unclear_members = [member for member in members if member.homonyms]
     seen: dict[Person, _Profile] = {}
+    hidden = 0
     for paper_id in sorted(authors):
         listed = list(dict.fromkeys(authors[paper_id]))
-        for author in listed:
-            if author not in seen or seen[author].records:
-                seen[author] = profiles.on_paper(author, listed)
-    members = [profiles.of(member) for member in dict.fromkeys(committee)]
+        people = [profiles.on_paper(author, listed) for author in listed]
+        for profile in people:
+            if profile.person not in seen or seen[profile.person].records:
+                seen[profile.person] = profile
+        unclear = [profile for profile in people if profile.homonyms]
+        hidden += sum(1 for member in unclear_members
+                      if any(profiles.homonyms_wrote_together(author, member) for author in unclear))
     for member in members:
         seen.setdefault(member.person, member)
     matched = Counter(profile.method for profile in seen.values() if profile.method in MATCHES)
@@ -325,12 +335,16 @@ def dblp_notes(authors: dict[int, list[Person]], committee: list[Person], index:
     if ambiguous:
         one = ambiguous == 1
         note = (f"{_counted(ambiguous, 'person', 'people')} {'bears' if one else 'bear'} a name that several dblp "
-                f"people hold and {'stays' if one else 'stay'} out of the co-author check.")
+                "people hold, so that a joint paper counts only as a possible co-author.")
         unclear = [f"{m.person.name} ({_counted(m.records, 'dblp record')})" for m in members if m.records]
         if unclear:
             note += (f" Committee members among them: {', '.join(unclear)}. A dblp person ID in the dblp column of "
                      "the committee file brings each in.")
         notes.append(note)
+    if hidden:
+        notes.append(f"{_counted(hidden, 'pair')} of a paper and a committee member {'stays' if hidden == 1 else 'stay'} "
+                     "out of the report, where an author and the member both bear a name that several dblp people "
+                     f"hold and two of those people wrote together since {since}.")
     notes += [f"The dblp person ID {profile.pid} of {profile.person.name} is not in DBLP."
               for profile in seen.values() if profile.method == "pid not found"]
     unknown = sum(1 for profile in seen.values() if profile.method == "no match")
@@ -382,6 +396,10 @@ class _Profile:
     candidates: tuple[tuple[str, tuple[str, ...]], ...]
     papers: dict[str, Publication]
     works: dict[str, Publication]
+    # The works of the window under each name of another author.
+    partners: dict[str, list[Publication]]
+    # The person ID of the dblp person of each name of the candidates of an ambiguous name.
+    homonyms: dict[str, str]
 
 
 class _Profiles:
@@ -391,6 +409,7 @@ class _Profiles:
         self.index, self.since, self.webmail = index, since, webmail
         self.cache: dict[Person, _Profile] = {}
         self.coauthors: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+        self.homonym_works: dict[Person, dict[str, frozenset[str]]] = {}
 
     def of(self, person: Person) -> _Profile:
         """Return the profile of a person, whose dblp person ID is the one the index resolves or else the one given."""
@@ -400,6 +419,8 @@ class _Profiles:
             method = identity.method if identity is not None else ""
             given = parse_pid(person.dblp)
             known = identity is not None and not ambiguous
+            names = identity.names if identity is not None else ()
+            candidates = identity.candidates if ambiguous else ()
             self.cache[person] = _Profile(
                 person=person,
                 email=person.email.strip().lower(),
@@ -409,10 +430,11 @@ class _Profiles:
                 sure=bool(given) or method in SURE_MATCHES,
                 name=fold(person.name),
                 method=method,
-                names=identity.names if identity is not None else (),
+                names=names,
                 records=identity.records if ambiguous else 0,
-                candidates=identity.candidates if ambiguous else (),
-                **self._dated(self.index.publications_of(person) if known else []),
+                candidates=candidates,
+                homonyms={name: pid for pid, held in candidates for name in held},
+                **self._dated(self.index.publications_of(person) if known else [], names),
             )
         return self.cache[person]
 
@@ -437,7 +459,7 @@ class _Profiles:
             return profile
         pid, names = fitting[0]
         return replace(profile, pid=pid, sure=True, method="name and co-authors", names=names, records=0,
-                       candidates=(), **self._dated(self.index.publications_under(names)))
+                       candidates=(), homonyms={}, **self._dated(self.index.publications_under(names), names))
 
     def _wrote_with(self, pid: str, names: tuple[str, ...], exact: set[str], loose: set[str]) -> bool:
         if pid not in self.coauthors:
@@ -446,9 +468,29 @@ class _Profiles:
         theirs, folded = self.coauthors[pid]
         return not theirs.isdisjoint(exact) or not folded.isdisjoint(loose)
 
-    def _dated(self, papers: list[Publication]) -> dict[str, dict[str, Publication]]:
+    def homonyms_wrote_together(self, first: _Profile, second: _Profile) -> bool:
+        """Tell whether a dblp person of the name of one ambiguous person wrote with another dblp person of the name of
+        the other within the window."""
+        mine, theirs = self._homonym_works(first), self._homonym_works(second)
+        return any(len(mine[key] | theirs[key]) > 1 for key in mine.keys() & theirs.keys())
+
+    def _homonym_works(self, profile: _Profile) -> dict[str, frozenset[str]]:
+        """Return the person IDs of the dblp people of an ambiguous name on each of their works within the window."""
+        if profile.person not in self.homonym_works:
+            self.homonym_works[profile.person] = {
+                p.key: frozenset(profile.homonyms[name] for name in p.authors if name in profile.homonyms)
+                for p in self.index.publications_under(profile.homonyms) if p.year is not None and p.year >= self.since
+            }
+        return self.homonym_works[profile.person]
+
+    def _dated(self, papers: list[Publication], names: tuple[str, ...]) -> dict[str, dict]:
         dated = sorted((p for p in papers if p.year is not None), key=lambda p: p.year)
-        return {"papers": {p.key: p for p in dated}, "works": {p.key: p for p in dated if p.year >= self.since}}
+        works = {p.key: p for p in dated if p.year >= self.since}
+        partners: dict[str, list[Publication]] = {}
+        for work in works.values():
+            for name in set(work.authors).difference(names):
+                partners.setdefault(name, []).append(work)
+        return {"papers": {p.key: p for p in dated}, "works": works, "partners": partners}
 
     def _institution(self, email: str) -> str:
         domain = org_domain(email)
@@ -492,6 +534,9 @@ def _pair(author: _Profile, member: _Profile, since: int, places: _Affiliations,
         joint = [author.works[key] for key in author.works.keys() & member.works.keys()]
         if joint:
             found.append(("co-author", _coauthor_reason(member, author, joint, since)))
+        possible = _possible_coauthor(author, member, since)
+        if possible:
+            found.append(("possible co-author", possible))
         advised = advisor and _advisor_reason(member, author, advisor)
         if advised:
             found.append(("advisor", advised))
@@ -562,6 +607,40 @@ def _coauthor_reason(member: _Profile, other: _Profile, joint: list[Publication]
     more = f"; and {len(joint) - LISTED_PAPERS} more" if len(joint) > LISTED_PAPERS else ""
     papers = "1 dblp paper" if len(joint) == 1 else f"{len(joint)} dblp papers"
     return f"{member.person.name} and {other.person.name} wrote {papers} together since {since}: {listed}{more}"
+
+
+def _possible_coauthor(author: _Profile, member: _Profile, since: int) -> str:
+    """Return the reason to confirm whether a person of an ambiguous name is the dblp person of that name who wrote
+    with the other person, whom dblp knows as one person, or an empty string."""
+    for certain, unsure in ((author, member), (member, author)):
+        if certain.records or not unsure.homonyms:
+            continue
+        fitting: dict[str, tuple[str, list[Publication]]] = {}
+        for name in sorted(unsure.homonyms.keys() & certain.partners.keys()):
+            _first, joint = fitting.setdefault(unsure.homonyms[name], (name, []))
+            joint.extend(certain.partners[name])
+        if fitting:
+            return _possible_reason(unsure, certain, fitting, since)
+    return ""
+
+
+def _possible_reason(unsure: _Profile, certain: _Profile, fitting: dict[str, tuple[str, list[Publication]]],
+                     since: int) -> str:
+    opening = f"{unsure.person.name} bears a name that {_counted(unsure.records, 'dblp person record')} hold"
+    papers = {pid: sorted(set(joint), key=lambda p: (-(p.year or 0), p.key)) for pid, (_, joint) in fitting.items()}
+    if len(fitting) == 1:
+        (pid, (name, _)), joint = next(iter(fitting.items())), next(iter(papers.values()))
+        listed = "; ".join(f"{p.title} ({p.year}, dblp {p.key})" for p in joint[:LISTED_PAPERS])
+        more = f"; and {len(joint) - LISTED_PAPERS} more" if len(joint) > LISTED_PAPERS else ""
+        return (f"{opening}, and one of them, dblp {pid} ({name}), wrote {_counted(len(joint), 'dblp paper')} with "
+                f"{certain.person.name} since {since}: {listed}{more}; confirm whether {unsure.person.name} is that "
+                "person")
+    each = "; ".join(
+        f"dblp {pid} ({name}), {_counted(len(papers[pid]), 'dblp paper')}, the latest {papers[pid][0].title} "
+        f"({papers[pid][0].year}, dblp {papers[pid][0].key})"
+        for pid, (name, _) in sorted(fitting.items()))
+    return (f"{opening}, and {len(fitting)} of them wrote with {certain.person.name} since {since}: {each}; confirm "
+            f"whether {unsure.person.name} is one of them")
 
 
 def _advisor_reason(first: _Profile, second: _Profile, minimum: int) -> str:

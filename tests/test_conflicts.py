@@ -293,8 +293,11 @@ class TestFindConflicts:
         older = conflicts.find_conflicts({2: [PEREZ]}, [PC_MULLER], index, options={"reference_year": 2022})
         assert [c.kinds for c in older] == [("co-author",)]
 
-    def test_member_whose_name_several_dblp_people_hold_stays_out_of_the_coauthor_check(self, index):
-        assert conflicts.find_conflicts({1: [MULLER]}, [Person("Lena", "Brandt")], index, options=OPTIONS) == []
+    def test_member_whose_name_several_dblp_people_hold_is_only_a_possible_coauthor(self, index):
+        found = conflicts.find_conflicts({1: [MULLER]}, [Person("Lena", "Brandt")], index, options=OPTIONS)
+        assert [(c.kinds, c.rank) for c in found] == [(("possible co-author",), len(conflicts.KIND_ORDER))]
+        assert found[0].reasons[0][1].startswith("Lena Brandt bears a name that 2 dblp person records hold, and one "
+                                                 "of them, dblp 88/8801 (Lena Q. Brandt), wrote 1 dblp paper with Jürgen")
 
     def test_people_with_different_dblp_ids_are_not_one_author(self):
         author = Person("Ana", "Pérez", "ana.perez@ejemplo.example", "Universidad de Ejemplo", dblp="22/2001")
@@ -406,10 +409,74 @@ class TestHomonyms:
         papers = [(2024, ["Tavi R. Quellmar", "Orin Pell"]), (2025, ["Tavi Quellmar", "Ilka Varn"])]
         assert self.found(tmp_path, papers) == []
 
-    def test_ambiguous_author_without_a_dblp_coauthor_of_the_submission_stays_out(self, tmp_path):
+    def test_ambiguous_author_whose_dblp_people_wrote_with_members_gives_possible_coauthors(self, tmp_path):
         papers = [(2025, ["Tavi Quellmar 0001", "Orin Pell"]), (2025, ["Tavi Quellmar 0002", "Dax Morrow"]),
                   (2020, ["Ilka Varn"])]
-        assert self.found(tmp_path, papers) == []
+        assert self.found(tmp_path, papers) == [
+            ("Orin Pell", ("possible co-author",), "Orin Pell: dblp 2 by name; Tavi Quellmar: 2 dblp records of this name"),
+            ("Dax Morrow", ("possible co-author",),
+             "Dax Morrow: dblp 0 by name; Tavi Quellmar: 2 dblp records of this name"),
+        ]
+
+    def reasons(self, folder: Path, papers, authors: list[Person], committee: list[Person]) -> list[tuple]:
+        """Return the member, the kinds, and the reasons of each conflict of one paper."""
+        index = index_of(papers_dump(folder, papers), [*authors, *committee])
+        found = conflicts.find_conflicts({1: authors}, committee, index, options=OPTIONS)
+        return [(c.member.name, c.kinds, c.reasons) for c in found]
+
+    def test_possible_coauthor_names_the_dblp_person_the_joint_paper_and_the_number_of_records(self, tmp_path):
+        papers = [(2025, ["Tavi Quellmar 0001", "Orin Pell"]), (2024, ["Tavi Quellmar 0002"])]
+        assert self.reasons(tmp_path, papers, [self.AUTHOR], [self.PELL]) == [
+            ("Orin Pell", ("possible co-author",), (("possible co-author", (
+                "Tavi Quellmar bears a name that 2 dblp person records hold, and one of them, dblp 1 (Tavi Quellmar "
+                "0001), wrote 1 dblp paper with Orin Pell since 2023: Synthetic Study 0 (2025, dblp journals/x/000); "
+                "confirm whether Tavi Quellmar is that person")),)),
+        ]
+
+    def test_ambiguous_member_who_may_have_written_with_a_certain_author_gives_a_possible_coauthor(self, tmp_path):
+        papers = [(2024, ["Dax Morrow 0002", "Ilka Varn"]), (2024, ["Dax Morrow 0001"])]
+        assert self.reasons(tmp_path, papers, [self.COAUTHOR], [self.MORROW]) == [
+            ("Dax Morrow", ("possible co-author",), (("possible co-author", (
+                "Dax Morrow bears a name that 2 dblp person records hold, and one of them, dblp 1 (Dax Morrow 0002), "
+                "wrote 1 dblp paper with Ilka Varn since 2023: Synthetic Study 0 (2024, dblp journals/x/000); "
+                "confirm whether Dax Morrow is that person")),)),
+        ]
+
+    def test_several_dblp_people_of_the_name_who_wrote_with_the_member_are_each_named(self, tmp_path):
+        papers = [(2025, ["Tavi Quellmar 0001", "Orin Pell"]), (2024, ["Tavi Quellmar 0002", "Orin Pell"]),
+                  (2023, ["Tavi Quellmar 0002", "Orin Pell"])]
+        assert self.reasons(tmp_path, papers, [self.AUTHOR], [self.PELL])[0][2][0][1] == (
+            "Tavi Quellmar bears a name that 2 dblp person records hold, and 2 of them wrote with Orin Pell since "
+            "2023: dblp 1 (Tavi Quellmar 0001), 1 dblp paper, the latest Synthetic Study 0 (2025, dblp journals/x/000); "
+            "dblp 2 (Tavi Quellmar 0002), 2 dblp papers, the latest Synthetic Study 1 (2024, dblp journals/x/001); "
+            "confirm whether Tavi Quellmar is one of them")
+
+    def test_joint_paper_of_a_homonym_before_the_window_gives_no_possible_coauthor(self, tmp_path):
+        papers = [(2020, ["Tavi Quellmar 0001", "Orin Pell"]), (2024, ["Tavi Quellmar 0002"])]
+        assert self.reasons(tmp_path, papers, [self.AUTHOR], [self.PELL]) == []
+
+    def test_dblp_person_of_the_name_who_is_the_member_gives_no_possible_coauthor(self, tmp_path):
+        shutil.copyfile(DUMP.with_name("dblp.dtd"), tmp_path / "dblp.dtd")
+        (tmp_path / "dblp.xml").write_text(
+            '<?xml version="1.0"?>\n<!DOCTYPE dblp SYSTEM "dblp.dtd">\n<dblp>'
+            '<www key="homepages/17/0001"><author>Tavi Quellmar 0001</author></www>'
+            '<www key="homepages/17/0002"><author>Tavi Quellmar 0002</author></www>'
+            '<article key="journals/x/1"><author>Tavi Quellmar 0001</author><title>One.</title><year>2025</year></article>'
+            "</dblp>\n", encoding="utf-8")
+        member = Person("Tavi", "Quellmar", "tq@harbor.example", dblp="17/0001")
+        index = index_of(tmp_path / "dblp.xml", [self.AUTHOR, member])
+        found = conflicts.find_conflicts({1: [self.AUTHOR]}, [member], index, options=OPTIONS)
+        assert [c.kinds for c in found] == [("same name",)]
+
+    def test_two_ambiguous_names_give_no_row_and_the_notes_count_the_pair(self, tmp_path):
+        papers = [(2025, ["Tavi Quellmar 0001", "Dax Morrow 0002"]), (2024, ["Tavi Quellmar 0002"]),
+                  (2024, ["Dax Morrow 0001"])]
+        index = index_of(papers_dump(tmp_path, papers), [self.AUTHOR, self.MORROW])
+        assert conflicts.find_conflicts({1: [self.AUTHOR]}, [self.MORROW], index, options=OPTIONS) == []
+        notes = conflicts.dblp_notes({1: [self.AUTHOR]}, [self.MORROW], index, options=OPTIONS)
+        assert notes[2] == ("1 pair of a paper and a committee member stays out of the report, where an author and the "
+                            "member both bear a name that several dblp people hold and two of those people wrote "
+                            "together since 2023.")
 
     def test_notes_count_the_dblp_matches_and_name_the_ambiguous_members(self, tmp_path):
         papers = [(2019, ["Tavi Quellmar 0001", "Ilka Varn"]), (2025, ["Tavi Quellmar 0002", "Orin Pell"]),
@@ -420,9 +487,9 @@ class TestHomonyms:
         notes = conflicts.dblp_notes({1: [self.AUTHOR, self.COAUTHOR], 2: [Person("Una", "Known")]}, committee, index)
         assert notes == [
             "DBLP matched 3 of 6 people: 2 by name, 1 by name and co-authors.",
-            ("1 person bears a name that several dblp people hold and stays out of the co-author check. Committee "
-            "members among them: Dax Morrow (2 dblp records). A dblp person ID in the dblp column of the committee "
-            "file brings each in."),
+            ("1 person bears a name that several dblp people hold, so that a joint paper counts only as a possible "
+             "co-author. Committee members among them: Dax Morrow (2 dblp records). A dblp person ID in the dblp "
+             "column of the committee file brings each in."),
             "The dblp person ID 12/34 of Nobody Here is not in DBLP.",
             "1 person is not in DBLP.",
         ]
@@ -522,6 +589,8 @@ class TestRows:
         ordered = conflicts.find_conflicts(AUTHORS, COMMITTEE, index, options=OPTIONS)
         assert conflicts.summary(ordered) == "4 possible conflicts: 1 author, 1 co-author, 2 email domain."
         assert conflicts.summary(ordered[:1]) == "1 possible conflict: 1 author."
+        possible = conflicts.find_conflicts({1: [MULLER]}, [Person("Lena", "Brandt")], index, options=OPTIONS)
+        assert conflicts.summary(possible) == "1 possible conflict: 1 possible co-author."
         assert conflicts.summary([]) == "No possible conflicts."
 
     def test_rows_without_dblp_leave_the_dblp_column_empty(self):

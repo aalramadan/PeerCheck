@@ -268,11 +268,12 @@ def run_conflicts(args: argparse.Namespace) -> int:
     people = list(dict.fromkeys([person for group in authors.values() for person in group] + committee))
     index = _coauthor_index(people)
     print(conflicts.workload(authors, committee), file=sys.stderr)
-    found = conflicts.find_conflicts(authors, committee, index, venue.options("conflicts"), progress=True)
+    options = venue.options("conflicts")
+    found = conflicts.find_conflicts(authors, committee, index, options, progress=True)
     rows = conflicts.rows(found)
     page = out.with_suffix(".html")
     total = conflicts.summary(found)
-    notes = (conflicts.dblp_notes(authors, committee, index) if index is not None
+    notes = (conflicts.dblp_notes(authors, committee, index, options) if index is not None
              else ["DBLP was not used, so co-authorship stayed out of the check."])
     report.write_conflicts_html(page, rows, [total, *notes])
     report.write_csv(out, rows)

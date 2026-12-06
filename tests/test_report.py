@@ -247,6 +247,18 @@ def test_html_page_of_conflicts_marks_authors_and_coauthors_as_errors_under_the_
     assert "wrote 1 dblp paper together since 2023: A Study" in page
 
 
+def test_html_page_of_conflicts_marks_a_possible_coauthor_as_a_warning_under_its_own_code(tmp_path):
+    out = tmp_path / "conflicts.html"
+    rows = [{"Rank": "7", "Paper": "1", "PC member": "Ana Ruiz", "With": "Jun Takeda", "Kinds": "possible co-author",
+             "DBLP": "Ana Ruiz: 3 dblp records of this name", "Reasons": "possible co-author: Ana Ruiz bears a name "
+             "that 3 dblp person records hold, and one of them, dblp 12/1 (Ana Ruiz 0001), wrote 1 dblp paper with "
+             "Jun Takeda since 2023: A Study (2024, dblp conf/x/1); confirm whether Ana Ruiz is that person"}]
+    report.write_conflicts_html(out, rows, [])
+    page = out.read_text()
+    assert 'data-sev="warning" data-codes="conflict.possible-co-author"' in page
+    assert "one of them, dblp 12/1 (Ana Ruiz 0001), wrote 1 dblp paper" in page
+
+
 def test_html_page_offers_a_dark_theme_and_shows_no_file_names(tmp_path):
     out = tmp_path / "report.html"
     report.write_papers_html(out, _run())
