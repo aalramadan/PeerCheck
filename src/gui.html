@@ -6,9 +6,9 @@
 <title>PeerCheck</title>
 <style>
 :root{--bg:#ffffff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--head:#f6f8fa;--accent:#0969da;--error:#cf222e;
---clear:#1a7f37;color-scheme:light}
+--clear:#1a7f37;--notice:#9a6700;color-scheme:light}
 :root[data-theme=dark]{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--head:#151b23;--accent:#4493f8;
---error:#f85149;--clear:#3fb950;color-scheme:dark}
+--error:#f85149;--clear:#3fb950;--notice:#d29922;color-scheme:dark}
 body{font-family:system-ui,sans-serif;margin:0;color:var(--fg);background:var(--bg)}
 header{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;padding:1rem 2rem;border-bottom:1px solid var(--line)}
 header h1{font-size:1.4rem;margin:0 auto 0 0}
@@ -20,6 +20,8 @@ nav button[aria-selected=true]{color:var(--fg);border-color:var(--accent);box-sh
 form{border:1px solid var(--line);border-radius:.5rem;padding:1rem 1.25rem;background:var(--head)}
 .field{display:grid;grid-template-columns:12rem 1fr;gap:.25rem 1rem;align-items:baseline;margin:.75rem 0}
 .field small{grid-column:2;color:var(--muted)}
+.field input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);
+border-radius:.3rem;padding:.3rem .5rem}
 fieldset{border:none;margin:.75rem 0;padding:0}
 legend{font-weight:600;margin-bottom:.35rem}
 fieldset label{display:inline-flex;gap:.35rem;align-items:center;margin:0 1.25rem .35rem 0}
@@ -31,6 +33,12 @@ button.run:disabled{opacity:.6;cursor:wait}
 #status{margin:1.25rem 0 .5rem}
 #status.error{color:var(--error)}
 #status.done{color:var(--clear)}
+#status.notes{color:var(--notice)}
+#status.stopped,#progress{color:var(--muted)}
+#stop{background:none;color:var(--error);border:1px solid var(--error);border-radius:.4rem;padding:.4rem 1rem;
+cursor:pointer}
+#stop:disabled{opacity:.6;cursor:wait}
+#notes{color:var(--notice)}
 #links a{color:var(--accent);margin-right:1.25rem}
 iframe{width:100%;min-height:24rem;border:1px solid var(--line);border-radius:.5rem;margin-top:.75rem;background:var(--bg)}
 pre{white-space:pre-wrap;word-break:break-word;color:var(--muted);font-size:.8rem}
@@ -51,14 +59,26 @@ pre{white-space:pre-wrap;word-break:break-word;color:var(--muted);font-size:.8re
 
   <form id="papers">
     <div class="field"><label for="pdfs">Submission PDFs</label>
-      <input id="pdfs" name="pdfs" type="file" accept=".pdf" multiple required>
-      <small>The PDFs as the submission system names them, with the paper ID in the file name.</small></div>
+      <input id="pdfs" name="pdfs" type="file" accept=".pdf" multiple>
+      <small>For a small batch. The PDFs as the submission system names them, with the paper ID in the file name. The
+        page uploads a copy of each.</small></div>
+    <div class="field"><label for="pdf-folder">Or the PDF folder</label>
+      <input id="pdf-folder" name="pdf_folder" type="text" placeholder="/data/submissions" spellcheck="false">
+      <small>For a large batch. The path of the folder on the computer that runs PeerCheck, read in place with no
+        upload. With Docker, a folder that <code>docker run -v</code> mounts. PeerCheck also reads authors.csv and
+        submissions.csv beside this folder.</small></div>
     <div class="field"><label for="papers-authors">Authors file (optional)</label>
       <input id="papers-authors" name="authors" type="file" accept=".csv">
       <small>CSV file with the columns paper, first, last, email, and affiliation, for the anonymity check.</small></div>
     <div class="field"><label for="submissions">Submissions file (optional)</label>
       <input id="submissions" name="submissions" type="file" accept=".csv">
       <small>CSV file with the columns paper and title, for the title check.</small></div>
+    <div class="field"><label for="papers-report-folder">Report folder (optional)</label>
+      <input id="papers-report-folder" name="report_folder" type="text" spellcheck="false">
+      <small>The folder that keeps the reports and the results of each paper, so that a later run with this folder
+        checks only new or changed PDFs. A run of a PDF folder writes by default into the folder where
+        <code>peercheck --gui</code> started. A run of uploads keeps its reports only until the page stops.</small>
+    </div>
     <p><small>The template decides which checks run. The reference check needs <code>peercheck --setup</code>
       first.</small></p>
     <button class="run" type="submit">Check the submissions</button>
@@ -73,6 +93,10 @@ pre{white-space:pre-wrap;word-break:break-word;color:var(--muted);font-size:.8re
       <input id="canaries" name="canaries" type="file" accept=".csv">
       <small>The key file of <code>peercheck --canary</code>, to find reviews that cite the made-up work hidden in
         their paper.</small></div>
+    <div class="field"><label for="reviews-report-folder">Report folder (optional)</label>
+      <input id="reviews-report-folder" name="report_folder" type="text" spellcheck="false">
+      <small>The folder that keeps the reports after the page stops. Without it, the reports last only until the
+        page stops.</small></div>
     <p><small>The template decides which checks run. EditLens runs when a Hugging Face token is set, as the README
       describes.</small></p>
     <button class="run" type="submit">Check the reviews</button>
@@ -90,6 +114,9 @@ pre{white-space:pre-wrap;word-break:break-word;color:var(--muted);font-size:.8re
 
   <section id="result" hidden>
     <p id="status" role="status"></p>
+    <p id="progress"></p>
+    <button id="stop" type="button" hidden>Stop the run</button>
+    <ul id="notes" hidden></ul>
     <p id="links"></p>
     <div id="output"></div>
     <details id="log-box"><summary>Log</summary><pre id="log"></pre></details>
@@ -129,9 +156,18 @@ api('/api/profiles').then(data => {
 
 const result = document.getElementById('result');
 const status = document.getElementById('status');
+const progress = document.getElementById('progress');
+const stop = document.getElementById('stop');
+const notes = document.getElementById('notes');
 const links = document.getElementById('links');
 const output = document.getElementById('output');
 const log = document.getElementById('log');
+const logBox = document.getElementById('log-box');
+// The commands write a progress line every 10 seconds, so asking more often than this shows nothing new.
+const POLL_MS = 1500;
+let polling = null;
+let watching = false;
+let shown = '';
 
 function report(kind, text) {
   result.hidden = false;
@@ -161,40 +197,121 @@ function showReport(href) {
   output.append(frame);
 }
 
+function elapsed(seconds) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds % 3600 / 60);
+  if (hours) return `${hours} h ${minutes} min`;
+  return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+}
+
+function setBusy(busy) {
+  for (const button of document.querySelectorAll('button.run')) button.disabled = busy;
+}
+
+const endings = {
+  done: run => run.summary || 'The check ended.',
+  notes: run => `${run.summary || 'The report was written.'} Some checks could not run, and the notes below say why.`,
+  stopped: run => 'The run was stopped.' + (run.folder && run.kind === 'papers'
+    ? ' The results of the papers checked so far stay in the report folder, and a new run with this folder checks'
+      + ' only the rest.'
+    : ''),
+  failed: () => 'The check stopped with an error. The log below gives the reason.',
+};
+
+function show(run) {
+  if (!run) return;
+  const time = elapsed(run.seconds);
+  watching = run.running;
+  setBusy(run.running);
+  stop.hidden = !run.running;
+  stop.disabled = run.status === 'stopping';
+  if (run.running) {
+    report('', run.status === 'stopping' ? `Stopping the run after ${time}.` : `The check has run for ${time}.`);
+    progress.textContent = run.progress || 'The first progress line follows once the checks begin.';
+  } else {
+    report(run.status === 'failed' ? 'error' : run.status, `${endings[run.status](run)} It took ${time}.`);
+    progress.textContent = run.folder ? `The reports are in ${run.folder}.` : '';
+  }
+  const lines = run.more_notes ? [...run.notes, `The log holds ${run.more_notes} more lines.`] : run.notes;
+  notes.replaceChildren(...lines.map(line => Object.assign(document.createElement('li'), {textContent: line})));
+  notes.hidden = !lines.length;
+  log.textContent = run.log;
+  links.replaceChildren();
+  if (run.report) links.append(link(run.report, 'Open the report in a new tab', false));
+  if (run.table) links.append(link(run.table, 'Download the CSV file', true));
+  if (run.log_file) links.append(link(run.log_file, 'Open the full log', false));
+  // A poll repeats the state, so the report and the log box change only when the run or its status does.
+  const key = `${run.id} ${run.status}`;
+  if (key !== shown) {
+    shown = key;
+    logBox.open = run.status === 'failed';
+    output.replaceChildren();
+    if (run.report) showReport(run.report);
+  }
+}
+
+async function refresh() {
+  clearTimeout(polling);
+  try {
+    const {run} = await api('/api/state');
+    show(run);
+  } catch (error) {
+    report('error', error.message);
+  }
+  if (watching) polling = setTimeout(refresh, POLL_MS);
+}
+
+stop.addEventListener('click', async () => {
+  stop.disabled = true;
+  try {
+    show((await api('/api/stop', {method: 'POST'})).run);
+  } catch (error) {
+    report('error', error.message);
+  }
+  refresh();
+});
+
 for (const form of document.querySelectorAll('form')) {
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    const buttons = document.querySelectorAll('button.run');
-    for (const button of buttons) button.disabled = true;
+    const folder = form.elements.namedItem('pdf_folder')?.value.trim() || '';
+    const reports = form.elements.namedItem('report_folder')?.value.trim() || '';
+    // A PDF folder of the disk replaces the upload of the PDFs.
+    const files = [...form.querySelectorAll('input[type=file]')]
+      .filter(input => !(folder && input.name === 'pdfs'))
+      .flatMap(input => [...input.files].map(file => [input.name, file]));
+    if (form.id === 'papers' && !folder && !files.some(([field]) => field === 'pdfs')) {
+      report('error', 'Choose the PDFs or give the path of their folder.');
+      return;
+    }
+    setBusy(true);
     report('', 'Starting.');
+    progress.textContent = '';
+    notes.hidden = true;
     links.replaceChildren();
     output.replaceChildren();
     log.textContent = '';
     try {
       const {run} = await api('/api/new', {method: 'POST'});
-      const files = [...form.querySelectorAll('input[type=file]')].flatMap(input => [...input.files].map(file => [input.name, file]));
       for (const [index, [field, file]] of files.entries()) {
         report('', `Uploading file ${index + 1} of ${files.length}.`);
         const query = new URLSearchParams({run, field, name: file.name});
         await api(`/api/file?${query}`, {method: 'PUT', body: file});
       }
-      report('', 'Running the checks. Many files and the AI detectors take a few minutes.');
-      const done = await api('/api/start', {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({run, kind: form.id, profile: profile.value})});
-      log.textContent = done.log;
-      report(done.ok ? 'done' : 'error',
-             done.ok ? done.summary || 'Done.' : 'The check stopped with an error. The log below gives the reason.');
-      document.getElementById('log-box').open = !done.ok;
-      if (done.report) links.append(link(done.report, 'Open the report in a new tab', false));
-      if (done.table) links.append(link(done.table, 'Download the CSV file', true));
-      if (done.report) showReport(done.report);
+      const options = {run, kind: form.id, profile: profile.value, pdf_folder: folder, report_folder: reports};
+      const started = await api('/api/start', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(options)});
+      show(started.run);
+      polling = setTimeout(refresh, POLL_MS);
     } catch (error) {
       report('error', error.message);
-    } finally {
-      for (const button of buttons) button.disabled = false;
+      setBusy(false);
     }
   });
 }
+
+// A page opened again shows the run that is going or the last one that ended.
+refresh();
 </script>
 </body>
 </html>
