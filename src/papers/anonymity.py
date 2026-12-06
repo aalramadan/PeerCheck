@@ -108,6 +108,10 @@ PAGE_EMAIL = re.compile(rf"(\{{)?{EMAIL_NAME}(,\s*{EMAIL_NAME}){{0,29}}(\}})?\s*
 # The local parts of addresses of a service or a role, which name no person.
 ROLE_ADDRESS = re.compile(r"support|info|contact|admin|help|helpdesk|no-?reply|team|office|editors?|permissions"
                           r"|webmaster")
+# The text before the abstract on the first page, the block of the title and the authors.
+TITLE_BLOCK_END = re.compile(r"\babstract\b|^(?:(?:[0-9]+|i)\.?\s)?introduction$", re.MULTILINE)
+# The characters around an author name or email within which an affiliation of one word counts.
+NEAR_AUTHOR = 300
 ACM_SIGNS = (re.compile("acmart", re.IGNORECASE), re.compile(r"permissions@acm\.org", re.IGNORECASE),
              re.compile("ACM Reference format:", re.IGNORECASE))
 # A page with more numbered lines at its start than this one has the line numbers of the acmart review mode.
@@ -363,20 +367,39 @@ def affiliation_pattern(affiliation: str) -> str:
     return WORD_BEFORE + _words(folded) + WORD_AFTER
 
 
-def author_patterns(authors: tuple[Person, ...]) -> list[re.Pattern[str]]:
-    """Return the patterns of the name, the email, and the affiliation of each author."""
+def people_patterns(authors: tuple[Person, ...]) -> list[re.Pattern[str]]:
+    """Return the patterns of the name and the email of each author."""
     regexes = [regex for person in authors for regex in (
-        name_pattern(person.first.strip(), person.last.strip()), email_pattern(person.email.strip()),
-        affiliation_pattern(person.affiliation.strip())) if regex]
+        name_pattern(person.first.strip(), person.last.strip()), email_pattern(person.email.strip())) if regex]
     return [re.compile(regex) for regex in regexes]
+
+
+def author_patterns(authors: tuple[Person, ...]) -> list[re.Pattern[str]]:
+    """Return the patterns of the name and the email of each author and of each affiliation of several words."""
+    phrases = [affiliation_pattern(person.affiliation.strip()) for person in authors
+               if len(fold(person.affiliation or "").split()) > 1]
+    return people_patterns(authors) + [re.compile(regex) for regex in phrases if regex]
+
+
+def word_affiliations(authors: tuple[Person, ...]) -> list[tuple[str, re.Pattern[str]]]:
+    """Return each affiliation of one word, such as Meta, as the authors wrote it and with its pattern on folded text."""
+    found = {}
+    for person in authors:
+        regex = affiliation_pattern(person.affiliation.strip())
+        if regex and len(fold(person.affiliation).split()) == 1:
+            found[unicodedata.normalize("NFC", person.affiliation.strip())] = re.compile(regex)
+    return list(found.items())
 
 
 def find(patterns: list[re.Pattern[str]], text: FoldedText) -> list[tuple[int, int]]:
     """Return the spans of every author match in a folded text, in text order, none inside another."""
-    spans = sorted(((m.start(), m.end()) for pattern in patterns for m in pattern.finditer(text.folded)),
-                   key=lambda span: (span[0], -span[1]))
+    return _outer([(m.start(), m.end()) for pattern in patterns for m in pattern.finditer(text.folded)])
+
+
+def _outer(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Return the spans in text order, without a span that starts inside an earlier one."""
     outer: list[tuple[int, int]] = []
-    for span in spans:
+    for span in sorted(spans, key=lambda span: (span[0], -span[1])):
         if not outer or span[0] >= outer[-1][1]:
             outer.append(span)
     return outer
@@ -1044,12 +1067,12 @@ def _author_data(reader: PaperReader, authors: tuple[Person, ...]) -> list[tuple
     """Return each author name, email, and affiliation on the pages and in the texts outside them, once per place."""
     if not authors:
         return []
-    patterns = author_patterns(authors)
+    patterns = (author_patterns(authors), people_patterns(authors), word_affiliations(authors))
     references, offset = _references_start(reader)
     issues: dict[tuple[str, str, int | None], None] = {}
     for number in range(1, reader.page_count + 1):
         text = reader.folded(number)
-        for start, end in find(patterns, text):
+        for start, end in _identity_spans(text, *patterns, number == 1):
             cited = references and (number > references or number == references and text.start(start) >= offset)
             issues[(IDENTITY_IN_REFERENCES if cited else IDENTITY_DATA, text.evidence(start, end), number)] = None
     for source in reader.embedded_sources():
@@ -1058,10 +1081,38 @@ def _author_data(reader: PaperReader, authors: tuple[Person, ...]) -> list[tuple
             # A path such as /home/anna_lindqvist/plot.pdf separates the names by other characters.
             readings.append(FILE_NAME_SEPARATORS.sub(" ", source.text))
         for reading in map(FoldedText, readings):
-            for start, end in find(patterns, reading):
+            for start, end in _identity_spans(reading, *patterns, False):
                 excerpt = clean(source.text[reading.start(start):reading.end(end)])
                 issues[(IDENTITY_DATA, f"{excerpt} ({source.label})", source.page)] = None
     return list(issues)
+
+
+def _identity_spans(text: FoldedText, patterns: list[re.Pattern[str]], people: list[re.Pattern[str]],
+                    words: list[tuple[str, re.Pattern[str]]], first_page: bool) -> list[tuple[int, int]]:
+    """Return the spans of the author names, emails, and affiliations in a folded text.
+
+    An affiliation of one word, such as Meta, counts only as the authors wrote it, outside a hyphenated word, and near
+    the people of the paper: in the block of the title and the authors, in the acknowledgments, or close to an author
+    name or email. Elsewhere such a word is too often a common word or a product."""
+    spans = find(patterns, text)
+    if not words:
+        return spans
+    places = [(start - NEAR_AUTHOR, end + NEAR_AUTHOR) for start, end in find(people, text)]
+    title_end = TITLE_BLOCK_END.search(text.folded) if first_page else None
+    if title_end:
+        places.append((0, title_end.start()))
+    for heading in ACKNOWLEDGMENT_HEADING.finditer(text.folded):
+        ends = [place for place in _reference_headings(text.folded) if place > heading.start()]
+        places.append((heading.start(), ends[0] if ends else len(text.folded)))
+    folded = text.folded
+    for written, pattern in words:
+        for match in pattern.finditer(folded):
+            start, end = match.span()
+            hyphenated = folded[start - 1:start] == "-" or folded[end:end + 1] == "-"
+            if (not hyphenated and text.evidence(start, end) == written
+                    and any(low < end and start < high for low, high in places)):
+                spans.append((start, end))
+    return _outer(spans)
 
 
 def _identity_links(reader: PaperReader, allowed: list[str]) -> list[tuple[str, str, int | None]]:

@@ -344,6 +344,54 @@ def test_real_email_after_a_placeholder_email_is_reported(tmp_path):
     assert issues(run(pdf), "author-revealing-email") == [("kenneth.berg@nowhere.edu", 1)]
 
 
+@pytest.mark.parametrize("token", ["x" * 20000, "7" * 20000, "." * 20000, "-" * 20000, "@" * 20000, " " * 20000,
+                                   "a." * 10000, "a-" * 10000, "a, " * 6667],
+                         ids=["letters", "digits", "dots", "hyphens", "at-signs", "spaces", "letters-and-dots",
+                              "letters-and-hyphens", "list-of-letters"])
+def test_email_search_takes_linear_time_on_a_long_token(token):
+    start = time.perf_counter()
+    found = [match[0] for match in anonymity.PAGE_EMAIL.finditer(f"{token} lena.brandt@nowhere.edu")]
+    assert time.perf_counter() - start < 1
+    assert found[-1].endswith("lena.brandt@nowhere.edu")
+
+
+@pytest.mark.parametrize("token", ["x" * 20000, "a." * 10000, "a-" * 10000],
+                         ids=["letters", "letters-and-dots", "letters-and-hyphens"])
+def test_link_search_takes_linear_time_on_a_long_token(token):
+    start = time.perf_counter()
+    links = anonymity.links_in_text(f"{token} github.com/lena-brandt/tool")
+    assert time.perf_counter() - start < 1
+    assert links == ["github.com/lena-brandt/tool"]
+
+
+@pytest.mark.parametrize("line", ["For access, write to support@zenodo.org.", "Questions go to help@nowhere-data.org.",
+                                  "The data: records@zenodo.org", "{info, noreply}@toolsite.org"])
+def test_address_of_a_service_on_the_first_page_is_no_finding(tmp_path, line):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", line])
+    assert issues(run(pdf, LENA), "author-revealing-email") == []
+    assert issues(run(pdf), "author-revealing-email") == []
+
+
+@pytest.mark.parametrize("email", ["lena.brandt@nowhere.edu", "brandt.l@mailhost.org", "{omar, lena}@lab.org",
+                                   "kenneth.berg@cs.nowhere.edu"])
+def test_first_page_address_with_the_name_email_or_domain_of_an_author_is_an_error(tmp_path, email):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", email])
+    assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [
+        (ERROR, email)]
+
+
+def test_first_page_address_that_matches_no_author_is_a_warning(tmp_path):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", "kenneth.berg@elsewhere.org"])
+    assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [
+        (WARNING, "kenneth.berg@elsewhere.org")]
+
+
+def test_first_page_address_of_an_author_is_reported_before_another_address(tmp_path):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", "kenneth.berg@elsewhere.org", "lena.brandt@nowhere.edu"])
+    assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [
+        (ERROR, "lena.brandt@nowhere.edu")]
+
+
 def test_metadata_authors_are_warnings_with_their_place_except_placeholders(tmp_path):
     pdf = write_pdf(tmp_path / "paper.pdf", ["Title"], ["Results"], info={"author": "Lena Brandt"},
                     xmp=xmp_packet("Karl Svensson", "anonymous@example.org"),
@@ -375,6 +423,33 @@ def test_author_names_in_the_reference_list_are_notes_of_their_own(tmp_path):
     found = [(f.check, f.severity, f.evidence, f.page) for f in run(pdf, LENA)]
     assert ("anonymity.possibly-identity-revealing-data", ERROR, "Lena Brandt", 1) in found
     assert ("anonymity.identity-data-in-references", INFO, "L. Brandt", 2) in found
+
+
+@pytest.mark.parametrize("heading", ["REFERENCES", "9. References", "8 REFERENCES", "IX. REFERENCES", "Bibliography",
+                                     "R E F E R E N C E S"])
+def test_author_names_under_each_form_of_the_reference_heading_are_notes(tmp_path, heading):
+    pdf = write_pdf(tmp_path / "paper.pdf", ["A Study", "Anonymous Author(s)"],
+                    [heading, "[1] L. Brandt and O. Haddad. Earlier tool. Proc. of the Venue, 2020."])
+    found = [(f.check, f.severity, f.evidence) for f in run(pdf, LENA, Person("Omar", "Haddad"))
+             if "identity" in f.check]
+    assert found == [("anonymity.identity-data-in-references", INFO, "L. Brandt"),
+                     ("anonymity.identity-data-in-references", INFO, "O. Haddad")]
+
+
+ABSTRACT_PAGE = ["A Study of Model Repair", "Abstract", "We repair models."]
+
+
+@pytest.mark.parametrize(("pages", "found"), [
+    ([["A Study of Model Repair", "Meta", "Abstract", "We repair models."]], [("Meta", 1)]),
+    ([ABSTRACT_PAGE, ["ACKNOWLEDGMENTS", "We thank Meta for a gift."]], [("Meta", 2)]),
+    ([ABSTRACT_PAGE, ["Lena Brandt built the first tool at Meta."]], [("Lena Brandt", 2), ("Meta", 2)]),
+    ([ABSTRACT_PAGE, ["We build a meta-model and a Meta-model of the repairs."]], []),
+    ([ABSTRACT_PAGE, ["The tools of Meta and of other firms repair models."]], []),
+    ([ABSTRACT_PAGE, ["The META tool repairs models.", "Lena Brandt"]], [("Lena Brandt", 2)]),
+], ids=["title-block", "acknowledgments", "near-a-name", "hyphenated", "far-from-the-authors", "other-capitals"])
+def test_affiliation_of_one_word_counts_as_written_near_the_authors(tmp_path, pages, found):
+    pdf = write_pdf(tmp_path / "paper.pdf", *pages)
+    assert issues(run(pdf, Person("Lena", "Brandt", "", "Meta")), "possibly-identity-revealing-data") == found
 
 
 def test_document_information_and_xmp_are_scanned_for_authors(tmp_path):
@@ -590,62 +665,3 @@ def test_style_that_comes_from_the_batch_leaves_the_template_to_the_font_check()
     pdf = PAPERS / "acm-small-review.pdf"
     assert issues(run(pdf, profile=ieee), "wrong-template") != []
     assert issues(run(pdf, profile=from_batch), "wrong-template") == []
-
-
-@pytest.mark.parametrize("token", ["x" * 20000, "7" * 20000, "." * 20000, "-" * 20000, "@" * 20000, " " * 20000,
-                                   "a." * 10000, "a-" * 10000, "a, " * 6667],
-                         ids=["letters", "digits", "dots", "hyphens", "at-signs", "spaces", "letters-and-dots",
-                              "letters-and-hyphens", "list-of-letters"])
-def test_email_search_takes_linear_time_on_a_long_token(token):
-    start = time.perf_counter()
-    found = [match[0] for match in anonymity.PAGE_EMAIL.finditer(f"{token} lena.brandt@nowhere.edu")]
-    assert time.perf_counter() - start < 1
-    assert found[-1].endswith("lena.brandt@nowhere.edu")
-
-
-@pytest.mark.parametrize("token", ["x" * 20000, "a." * 10000, "a-" * 10000],
-                         ids=["letters", "letters-and-dots", "letters-and-hyphens"])
-def test_link_search_takes_linear_time_on_a_long_token(token):
-    start = time.perf_counter()
-    links = anonymity.links_in_text(f"{token} github.com/lena-brandt/tool")
-    assert time.perf_counter() - start < 1
-    assert links == ["github.com/lena-brandt/tool"]
-
-
-@pytest.mark.parametrize("heading", ["REFERENCES", "9. References", "8 REFERENCES", "IX. REFERENCES", "Bibliography",
-                                     "R E F E R E N C E S"])
-def test_author_names_under_each_form_of_the_reference_heading_are_notes(tmp_path, heading):
-    pdf = write_pdf(tmp_path / "paper.pdf", ["A Study", "Anonymous Author(s)"],
-                    [heading, "[1] L. Brandt and O. Haddad. Earlier tool. Proc. of the Venue, 2020."])
-    found = [(f.check, f.severity, f.evidence) for f in run(pdf, LENA, Person("Omar", "Haddad"))
-             if "identity" in f.check]
-    assert found == [("anonymity.identity-data-in-references", INFO, "L. Brandt"),
-                     ("anonymity.identity-data-in-references", INFO, "O. Haddad")]
-
-
-@pytest.mark.parametrize("line", ["For access, write to support@zenodo.org.", "Questions go to help@nowhere-data.org.",
-                                  "The data: records@zenodo.org", "{info, noreply}@toolsite.org"])
-def test_address_of_a_service_on_the_first_page_is_no_finding(tmp_path, line):
-    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", line])
-    assert issues(run(pdf, LENA), "author-revealing-email") == []
-    assert issues(run(pdf), "author-revealing-email") == []
-
-
-@pytest.mark.parametrize("email", ["lena.brandt@nowhere.edu", "brandt.l@mailhost.org", "{omar, lena}@lab.org",
-                                   "kenneth.berg@cs.nowhere.edu"])
-def test_first_page_address_with_the_name_email_or_domain_of_an_author_is_an_error(tmp_path, email):
-    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", email])
-    assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [
-        (ERROR, email)]
-
-
-def test_first_page_address_that_matches_no_author_is_a_warning(tmp_path):
-    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", "kenneth.berg@elsewhere.org"])
-    assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [
-        (WARNING, "kenneth.berg@elsewhere.org")]
-
-
-def test_first_page_address_of_an_author_is_reported_before_another_address(tmp_path):
-    pdf = write_pdf(tmp_path / "paper.pdf", ["Title", "kenneth.berg@elsewhere.org", "lena.brandt@nowhere.edu"])
-    assert [(f.severity, f.evidence) for f in run(pdf, LENA) if f.check == "anonymity.author-revealing-email"] == [
-        (ERROR, "lena.brandt@nowhere.edu")]
