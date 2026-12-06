@@ -529,6 +529,11 @@ class TestHomonyms:
             "(Dax Morrow) of several people, lists 1 dblp paper with Ilka Varn since 2023: Synthetic Study 0 (2024, "
             "dblp journals/x/000); confirm whether Dax Morrow wrote it")),))]
 
+    def test_disambiguation_page_beside_dblp_people_of_the_name_gives_no_possible_coauthor(self, tmp_path):
+        papers = [(2024, ["Dax Morrow", "Ilka Varn"]), (2024, ["Dax Morrow 0001"])]
+        index = index_of(papers_dump(tmp_path, papers, pages=("Dax Morrow",)), [self.COAUTHOR, self.MORROW])
+        assert conflicts.find_conflicts({1: [self.COAUTHOR]}, [self.MORROW], index, options=OPTIONS) == []
+
     def test_author_whom_only_a_disambiguation_page_holds_is_never_that_page(self, tmp_path):
         papers = [(2024, ["Tavi Quellmar", "Ilka Varn"]), (2025, ["Tavi Quellmar", "Orin Pell"])]
         index = index_of(papers_dump(tmp_path, papers, pages=("Tavi Quellmar",)),

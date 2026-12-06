@@ -44,8 +44,9 @@ by more than the name, and two different IDs or ORCID iDs make two people even u
 author whose name several dblp people hold takes the dblp person who wrote with another author of
 the paper, where exactly one did. Any other such person is a possible co-author of a person whom dblp
 knows as one person, where a dblp person of the name wrote with that person within the window and at
-most POSSIBLE_MAX_RECORDS dblp people hold the name. Where
-both bear such a name, dblp_notes counts the pair.
+most POSSIBLE_MAX_RECORDS dblp people hold the name. A name that only a dblp disambiguation page
+holds counts the same way, through the papers of the page. Where both bear such a name, dblp_notes
+counts the pair.
 
 Options (profile key "conflicts"):
 
@@ -445,7 +446,8 @@ class _Profiles:
             known = identity is not None and not ambiguous
             names = identity.names if identity is not None else ()
             candidates = identity.candidates if ambiguous else ()
-            pages = identity.pages if ambiguous else ()
+            # A page beside dblp people of the name holds mostly the papers of others, so only a page alone counts.
+            pages = identity.pages if ambiguous and not candidates else ()
             self.cache[person] = _Profile(
                 person=person,
                 email=person.email.strip().lower(),
