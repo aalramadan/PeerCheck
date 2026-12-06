@@ -1,4 +1,5 @@
 """Tests of the command line of PeerCheck, whose commands are options such as --papers."""
+import argparse
 import importlib.util
 import shutil
 from pathlib import Path
@@ -349,6 +350,15 @@ def test_file_named_on_the_command_line_wins_over_the_file_of_the_usual_name(mon
     argv = ["--papers", str(tmp_path / "pdfs"), "--authors", str(tmp_path / "people.csv"), "--out", str(tmp_path / "r.csv")]
     assert cli.main(argv) == 0
     assert used[0][3] == tmp_path / "people.csv" and "Found" not in capsys.readouterr().err
+
+
+def test_file_found_in_the_working_folder_keeps_the_name_that_the_user_would_give_it(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for name in ("reviews.csv", "canaries.csv", "template.yaml"):
+        (tmp_path / name).write_text("paper\n", encoding="utf-8")
+    args = argparse.Namespace(reviews=Path("reviews.csv"), template=None, canaries=None)
+    cli._find_inputs(args, "reviews")
+    assert (args.canaries, args.template) == (Path("canaries.csv"), "template.yaml")
 
 
 def test_conflicts_command_finds_the_authors_and_the_committee_in_the_working_folder(monkeypatch, tmp_path, capsys):

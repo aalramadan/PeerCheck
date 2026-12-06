@@ -170,9 +170,10 @@ def _find_inputs(args: argparse.Namespace, command: str) -> None:
         found = next((folder / name for folder in folders
                       if (name := venue_folder.named(folder, USUAL_NAMES[option])) is not None), None)
         if found is not None:
+            # The path from the working folder is the one that the user would give, and the report names it.
+            found = found.relative_to(Path.cwd()) if found.is_relative_to(Path.cwd()) else found
             setattr(args, option, str(found) if option == "template" else found)
-            shown = found.relative_to(Path.cwd()) if found.is_relative_to(Path.cwd()) else found
-            print(f"Found {shown}, which the run reads as --{option}.", file=sys.stderr)
+            print(f"Found {found}, which the run reads as --{option}.", file=sys.stderr)
 
 
 def _gui_address() -> tuple[str, int]:
