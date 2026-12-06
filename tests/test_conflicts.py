@@ -510,6 +510,14 @@ class TestHomonyms:
         assert [kinds for _member, kinds, _reasons in self.reasons(tmp_path, papers, [self.AUTHOR], [self.PELL])
                 ] == [("possible co-author",)]
 
+    def test_name_limit_counts_only_the_dblp_people_whose_names_fit(self, tmp_path, monkeypatch):
+        papers = [(2025, ["Jae-Hoon Quellmar 0001", "Orin Pell"]), (2024, ["Jae-Hoon Quellmar 0002"]),
+                  (2024, ["Jae-Hyun Quellmar"]), (2024, ["Jae-Ho Quellmar"])]
+        monkeypatch.setattr(conflicts, "POSSIBLE_MAX_RECORDS", 2)
+        author = Person("Jae-Hoon", "Quellmar", "jae@northgate.example")
+        assert [kinds for _member, kinds, _reasons in self.reasons(tmp_path, papers, [author], [self.PELL])] == [
+            ("possible co-author",)]
+
     def test_note_counts_the_people_whose_name_too_many_dblp_people_hold(self, tmp_path, monkeypatch):
         papers = [(2025, ["Tavi Quellmar 0001", "Orin Pell"]), (2024, ["Tavi Quellmar 0002"]),
                   (2024, ["Tavi Quellmar 0003"])]
