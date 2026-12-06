@@ -30,6 +30,7 @@ GRID = 4
 WORD_BREAK = 0.1
 # MuPDF rounds the glyph widths of a PDF to thousandths of an em, which poppler keeps as written.
 WIDTH_ROUNDING = 0.001
+BASELINE_SHIFT = 0.01
 MAX_ASCENT = 1.05
 MIN_DESCENT = -0.4
 DEFAULT_ASCENT = 0.95
@@ -38,7 +39,6 @@ DEFAULT_DESCENT = -0.35
 LIGHT_TEXT = 220
 FILLED, STROKED, INVISIBLE = 0, 1, 3
 STYLE_SUFFIXES = ("-Regular", "-Bold", "-BoldOblique", "-BoldItalic", "-Oblique", "-Italic", "-Roman")
-SUBSET_TAG = re.compile(r"^[A-Z]{6}\+")
 REFERENCE = re.compile(r"(\d+) 0 R")
 # The ascent and descent of the standard fonts that poppler uses when a PDF does not embed them, by their names.
 BASE14 = {
@@ -182,15 +182,15 @@ def page_runs(page: pymupdf.Page) -> tuple[int, int, list[Run]]:
     except READ_ERRORS:
         return width, height, []
     if len(spans) != len(trace):
-        spans = [(span["size"], []) for span in trace]
+        spans = [(span["font"], span["size"], []) for span in trace]
     return width, height, [_run(string) for string in _coalesce(_strings(trace, spans, fonts, rotation))]
 
 
 class _SpanDevice(mupdf.FzDevice2):
-    """A MuPDF device that records the vertical font size and the glyph advances of each text span.
+    """A MuPDF device that records the font name, the vertical font size, and the glyphs of each text span.
 
-    The text trace measures the size along the line, which the font expansion of microtype stretches, and rounds the
-    widths of the glyphs to thousandths of an em, while poppler keeps the widths of the PDF.
+    The text trace drops the subset tag of the font name, measures the size along the line, which the font expansion
+    of microtype stretches, and rounds the widths of the glyphs to thousandths of an em. poppler keeps all three.
     """
 
     def __init__(self) -> None:
@@ -198,7 +198,7 @@ class _SpanDevice(mupdf.FzDevice2):
         self.use_virtual_fill_text()
         self.use_virtual_stroke_text()
         self.use_virtual_ignore_text()
-        self.spans: list[tuple[float, list]] = []
+        self.spans: list[tuple[str, float, list]] = []
 
     def _add(self, text, ctm) -> None:
         span = text.head
@@ -206,7 +206,8 @@ class _SpanDevice(mupdf.FzDevice2):
             trm = span.trm
             items = mupdf.FzTextSpan(span).items
             glyphs = [items(i) for i in range(span.len)]
-            self.spans.append((math.hypot(trm.c * ctm.a + trm.d * ctm.c, trm.c * ctm.b + trm.d * ctm.d),
+            self.spans.append((mupdf.ll_fz_font_name(span.font),
+                               math.hypot(trm.c * ctm.a + trm.d * ctm.c, trm.c * ctm.b + trm.d * ctm.d),
                                [(glyph.cid, glyph.adv) for glyph in glyphs]))
             span = span.next
 
@@ -220,7 +221,7 @@ class _SpanDevice(mupdf.FzDevice2):
         self._add(text, ctm)
 
 
-def _span_measures(page: pymupdf.Page) -> list[tuple[float, list]]:
+def _span_measures(page: pymupdf.Page) -> list[tuple[str, float, list]]:
     device = _SpanDevice()
     mupdf.fz_run_page(page.this, device, mupdf.FzMatrix(), mupdf.FzCookie())
     mupdf.fz_close_device(device)
@@ -228,11 +229,11 @@ def _span_measures(page: pymupdf.Page) -> list[tuple[float, list]]:
 
 
 def _fonts(page: pymupdf.Page) -> dict[str, _Font]:
-    """Map the MuPDF names of the fonts of a page to the metrics that poppler reads from the PDF."""
+    """Map the names of the fonts of a page to the metrics that poppler reads from the PDF."""
     fonts = {}
     document = page.parent
     for xref, extension, kind, base, *_ in page.get_fonts():
-        name = SUBSET_TAG.sub("", base) if base else f"Type3 ({xref} 0 R)"
+        name = base or f"Type3 ({xref} 0 R)"
         if name in fonts:
             continue
         builtin = next((value for family, value in BASE14.items() if family.fullmatch(base.replace(" ", ""))), None)
@@ -247,7 +248,10 @@ def _fonts(page: pymupdf.Page) -> dict[str, _Font]:
             continue
         source = xref
         if kind == "Type0":
-            descendant = REFERENCE.search(document.xref_get_key(xref, "DescendantFonts")[1])
+            entry_kind, entry = document.xref_get_key(xref, "DescendantFonts")
+            if entry_kind == "xref":
+                entry = document.xref_object(int(entry.split()[0]), compressed=True)
+            descendant = REFERENCE.search(entry)
             source = int(descendant.group(1)) if descendant else xref
         value = _number(document.xref_get_key(source, "FontDescriptor/Ascent"))
         if value and abs(value) < 3000:
@@ -291,7 +295,7 @@ def _number(entry: tuple[str, str]) -> float | None:
         return None
 
 
-def _strings(trace: list[dict], spans: list[tuple[float, list]], fonts: dict[str, _Font],
+def _strings(trace: list[dict], spans: list[tuple[str, float, list]], fonts: dict[str, _Font],
              rotation: pymupdf.Matrix | None) -> list[_String]:
     """Build the strings of poppler's HtmlPage from the characters of the text trace, in the order of drawing.
 
@@ -300,13 +304,13 @@ def _strings(trace: list[dict], spans: list[tuple[float, list]], fonts: dict[str
     """
     strings = []
     filled = None
-    for span, (vertical, glyphs) in zip(trace, spans):
+    drift, baseline = 0.0, None
+    for span, (name, vertical, glyphs) in zip(trace, spans):
         kind = span["type"]
         if kind == INVISIBLE or (kind == STROKED and span["chars"] == filled):
             continue
         if kind == FILLED:
             filled = span["chars"]
-        name = span["font"]
         metrics = fonts.get(name) or _Font()
         ascent, descent = min(metrics.ascent, MAX_ASCENT), max(metrics.descent, MIN_DESCENT)
         size = vertical * ZOOM * metrics.scale
@@ -329,13 +333,18 @@ def _strings(trace: list[dict], spans: list[tuple[float, list]], fonts: dict[str
                 x, y = pymupdf.Point(x, y) * rotation
                 x0, y0, x1, y1 = pymupdf.Rect(x0, y0, x1, y1) * rotation
             x, y = x * ZOOM, y * ZOOM
+            if baseline is None or abs(y - baseline) > BASELINE_SHIFT:
+                drift, baseline = 0.0, y
+            x += drift
             if glyph is None:
                 advance = ((x1 - x0) * abs(dx) + (y1 - y0) * abs(dy)) * ZOOM * dx
             else:
                 code, width = glyph
-                # Subsets of one font share a name in MuPDF, so a width of the PDF counts only where it agrees.
+                # A width of the PDF replaces the rounded one of MuPDF only where the two agree.
                 if 0 <= code - metrics.first < len(metrics.widths) and \
                         abs(metrics.widths[code - metrics.first] / 1000 - width) <= WIDTH_ROUNDING:
+                    # MuPDF also moves to the next glyph by the rounded width, so the difference adds up along a line.
+                    drift += (metrics.widths[code - metrics.first] / 1000 - width) * span["size"] * ZOOM * dx
                     width = metrics.widths[code - metrics.first] / 1000
                 advance = width * span["size"] * ZOOM * dx
             if current is None or abs(x - current.xmax) > WORD_BREAK * (current.ymax - current.ymin) or \
