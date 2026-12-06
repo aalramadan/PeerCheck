@@ -104,6 +104,20 @@ class TestBuild:
         assert target.read_bytes() == before
         assert sorted(path.name for path in tmp_path.iterdir()) == ["dblp.dtd", "dblp.sqlite", "dblp.xml"]
 
+    def test_rows_of_person_records_go_to_sqlite_in_batches_without_publications(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(dblp_database, "ROWS", 2)
+        held = []
+        original = dblp_database._Writer.add
+
+        def add(writer, element):
+            original(writer, element)
+            held.append(max(map(len, writer.rows.values())))
+
+        monkeypatch.setattr(dblp_database._Writer, "add", add)
+        people = "".join(f'<www key="homepages/16/{n:04d}"><author>Ada Quell{n}</author></www>' for n in range(6))
+        dblp_database.build(write_dump(tmp_path, people), tmp_path / "dblp.sqlite")
+        assert max(held) <= 2 * 3
+
     def test_missing_dtd_names_the_file(self, tmp_path):
         (tmp_path / "dblp.xml").write_bytes(DUMP.read_bytes())
         with pytest.raises(FileNotFoundError, match="dblp.dtd is missing"):

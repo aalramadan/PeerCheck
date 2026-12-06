@@ -171,7 +171,7 @@ class _Writer:
             self._person(element, key[len(dblp._HOMEPAGES):])
         else:
             self._publication(element, key)
-        if len(self.rows["written"]) >= ROWS or len(self.rows["publications"]) >= ROWS:
+        if max(map(len, self.rows.values())) >= ROWS:
             self._flush()
 
     def finish(self) -> None:
