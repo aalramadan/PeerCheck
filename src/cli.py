@@ -121,16 +121,18 @@ def parser() -> argparse.ArgumentParser:
 
     options = top.add_argument_group("options")
     options.add_argument("--template", metavar="FILE", help="the template of the venue, a copy of "
-                         "templates/default.yaml or an example such as icse-2027 (default templates/default.yaml)")
+                         "templates/default.yaml or an example such as icse-2027 (default template.yaml of the "
+                         "folder, or else templates/default.yaml)")
     options.add_argument("--out", type=Path, metavar="PATH", help="the CSV report, with the HTML report beside it "
                          "(default papers-report.csv, reviews-report.csv, or conflicts-report.csv), or the folder of "
                          "the marked PDFs of --canary (default marked)")
     options.add_argument("--submissions", type=Path, metavar="FILE",
-                         help="submissions file (CSV) with the columns paper and title, for --papers")
+                         help="submissions file (CSV) with the columns paper and title, for --papers "
+                         "(default submissions.csv)")
     options.add_argument("--authors", type=Path, metavar="FILE", help="authors file (CSV) with the columns paper, "
-                         "first, last, email, and affiliation, for --papers and --conflicts")
+                         "first, last, email, and affiliation, for --papers and --conflicts (default authors.csv)")
     options.add_argument("--pc", type=Path, metavar="FILE", help="committee file (CSV) with the columns first, last, "
-                         "email, affiliation, and dblp, for --conflicts")
+                         "email, affiliation, and dblp, for --conflicts (default pc.csv or committee.csv)")
     options.add_argument("--canaries", type=Path, metavar="FILE",
                          help="canary key file, which --canary writes and --reviews reads (default canaries.csv)")
     options.add_argument("--retraction-csv", type=Path, metavar="FILE",
