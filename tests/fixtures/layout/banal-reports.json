@@ -1,0 +1,696 @@
+{
+ "active/clean.pdf": {
+  "bodyfontsize": 11.3,
+  "columns": 1,
+  "leading": 13.6,
+  "margin": [
+   72,
+   72,
+   508,
+   72
+  ],
+  "pages": [
+   {
+    "c": 690,
+    "fs": 1,
+    "headings": [
+     "1 Introduction",
+     "2 Results",
+     "References"
+    ],
+    "pageno": "1",
+    "type": "cover",
+    "w": 99
+   }
+  ],
+  "papersize": [
+   792,
+   612
+  ],
+  "w": 99
+ },
+ "fonts/ieee-latin-modern.pdf": {
+  "bodyfontsize": 10.3,
+  "columns": 2,
+  "leading": 12,
+  "margin": [
+   52,
+   72,
+   72,
+   48
+  ],
+  "pages": [
+   {
+    "c": 2666,
+    "fs": 1,
+    "headings": [
+     "I. Introduction"
+    ],
+    "pageno": "1",
+    "w": 391
+   }
+  ],
+  "papersize": [
+   792,
+   612
+  ],
+  "w": 391
+ },
+ "fonts/ieee-type3.pdf": {
+  "bodyfontsize": 10.3,
+  "columns": 2,
+  "leading": 12,
+  "margin": [
+   52,
+   72,
+   72,
+   48
+  ],
+  "pages": [
+   {
+    "c": 2681,
+    "fs": 1,
+    "headings": [
+     "I. INTRODUCTION"
+    ],
+    "pageno": "1",
+    "w": 395
+   }
+  ],
+  "papersize": [
+   792,
+   612
+  ],
+  "w": 395
+ },
+ "fonts/ieee-unembedded.pdf": {
+  "bodyfontsize": 10.3,
+  "columns": 2,
+  "leading": 12,
+  "margin": [
+   52,
+   48,
+   72,
+   48
+  ],
+  "pages": [
+   {
+    "c": 2665,
+    "fs": 1,
+    "headings": [
+     "I. INTRODUCTION"
+    ],
+    "pageno": "1",
+    "w": 394
+   }
+  ],
+  "papersize": [
+   792,
+   612
+  ],
+  "w": 394
+ },
+ "margins/ieee-wide-text.pdf": {
+  "bodyfontsize": 10.3,
+  "columns": 2,
+  "leading": 12,
+  "margin": [
+   52,
+   48,
+   48,
+   24
+  ],
+  "pages": [
+   {
+    "c": 5744,
+    "pageno": "1",
+    "w": 846
+   },
+   {
+    "c": 3113,
+    "columns": 1,
+    "margin": [
+     52,
+     308,
+     96,
+     48
+    ],
+    "pageno": "2",
+    "w": 444
+   }
+  ],
+  "papersize": [
+   792,
+   612
+  ],
+  "w": 1290
+ },
+ "papers/acm-small-review.pdf": {
+  "bodyfontsize": 10.3,
+  "columns": 1,
+  "leading": 12,
+  "margin": [
+   84,
+   42,
+   36,
+   44
+  ],
+  "pages": [
+   {
+    "c": 2330,
+    "fs": 1,
+    "headings": [
+     "A Study of Maintenance Effort",
+     "1 Introduction"
+    ],
+    "pageno": "1",
+    "w": 330
+   },
+   {
+    "c": 4441,
+    "pageno": "2",
+    "w": 653
+   },
+   {
+    "c": 4197,
+    "margin": [
+     60,
+     42,
+     36,
+     44
+    ],
+    "pageno": "3",
+    "w": 610
+   },
+   {
+    "c": 4154,
+    "fs": 2,
+    "headings": [
+     "2 Conclusion"
+    ],
+    "pageno": "4",
+    "w": 619
+   },
+   {
+    "c": 2502,
+    "headings": [
+     "References"
+    ],
+    "margin": [
+     60,
+     42,
+     36,
+     44
+    ],
+    "pageno": "5",
+    "reffontsize": 8.3,
+    "w": 373
+   },
+   {
+    "c": 1733,
+    "leading": 10,
+    "margin": [
+     84,
+     78,
+     36,
+     44
+    ],
+    "pageno": "6",
+    "reffontsize": 8.3,
+    "type": "bib"
+   }
+  ],
+  "papersize": [
+   720,
+   486
+  ],
+  "w": 2585
+ },
+ "papers/article-a4-12pt.pdf": {
+  "bodyfontsize": 12.3,
+  "columns": 1,
+  "leading": 14.5,
+  "margin": [
+   132,
+   103,
+   118,
+   100
+  ],
+  "nummargin": 91,
+  "pages": [
+   {
+    "bodyfontsize": 11.3,
+    "c": 1756,
+    "fs": 1,
+    "headings": [
+     "A Draft on Refactoring",
+     "Abstract",
+     "1 Introduction"
+    ],
+    "leading": 13.6,
+    "margin": [
+     172,
+     103,
+     134,
+     100
+    ],
+    "pageno": "1",
+    "w": 258
+   },
+   {
+    "c": 2889,
+    "pageno": "2",
+    "w": 429
+   },
+   {
+    "c": 2165,
+    "fs": 2,
+    "headings": [
+     "2 Conclusion",
+     "References"
+    ],
+    "margin": [
+     132,
+     103,
+     166,
+     100
+    ],
+    "pageno": "3",
+    "w": 292
+   }
+  ],
+  "papersize": [
+   842,
+   595
+  ],
+  "w": 979
+ },
+ "papers/ieee-9pt-option.pdf": {
+  "bodyfontsize": 9.3,
+  "columns": 2,
+  "leading": 11,
+  "margin": [
+   48,
+   48,
+   72,
+   48
+  ],
+  "pages": [
+   {
+    "c": 6101,
+    "fs": 1,
+    "headings": [
+     "A Study of Maintenance Effort",
+     "I. INTRODUCTION"
+    ],
+    "margin": [
+     52,
+     48,
+     72,
+     48
+    ],
+    "pageno": "1",
+    "w": 892
+   },
+   {
+    "c": 7605,
+    "fs": 2,
+    "headings": [
+     "II. APPROACH"
+    ],
+    "pageno": "2",
+    "w": 1122
+   },
+   {
+    "c": 7831,
+    "pageno": "3",
+    "w": 1163
+   },
+   {
+    "c": 7849,
+    "pageno": "4",
+    "w": 1142
+   },
+   {
+    "c": 7814,
+    "fs": 3,
+    "headings": [
+     "III. EVALUATION"
+    ],
+    "pageno": "5",
+    "w": 1156
+   },
+   {
+    "c": 7940,
+    "pageno": "6",
+    "w": 1163
+   },
+   {
+    "c": 7636,
+    "fs": 4,
+    "headings": [
+     "IV. CONCLUSION"
+    ],
+    "pageno": "7",
+    "w": 1110
+   },
+   {
+    "c": 7970,
+    "pageno": "8",
+    "w": 1160
+   },
+   {
+    "c": 7935,
+    "pageno": "9",
+    "w": 1163
+   },
+   {
+    "c": 3148,
+    "headings": [
+     "REFERENCES"
+    ],
+    "pageno": "10",
+    "reffontsize": 8.3,
+    "w": 459
+   }
+  ],
+  "papersize": [
+   792,
+   612
+  ],
+  "w": 10530
+ },
+ "papers/ieee-linespread.pdf": {
+  "bodyfontsize": 10.3,
+  "columns": 2,
+  "leading": 9.8,
+  "margin": [
+   52,
+   48,
+   72,
+   48
+  ],
+  "pages": [
+   {
+    "c": 6286,
+    "fs": 1,
+    "headings": [
+     "A Study of Maintenance Effort",
+     "I. INTRODUCTION"
+    ],
+    "pageno": "1",
+    "w": 917
+   },
+   {
+    "c": 7767,
+    "fs": 2,
+    "headings": [
+     "II. APPROACH"
+    ],
+    "pageno": "2",
+    "w": 1145
+   },
+   {
+    "c": 8043,
+    "pageno": "3",
+    "w": 1191
+   },
+   {
+    "c": 7942,
+    "pageno": "4",
+    "w": 1153
+   },
+   {
+    "c": 7907,
+    "fs": 3,
+    "headings": [
+     "III. EVALUATION"
+    ],
+    "pageno": "5",
+    "w": 1169
+   },
+   {
+    "c": 8064,
+    "pageno": "6",
+    "w": 1175
+   },
+   {
+    "c": 7952,
+    "fs": 4,
+    "headings": [
+     "IV. CONCLUSION"
+    ],
+    "pageno": "7",
+    "w": 1161
+   },
+   {
+    "c": 8111,
+    "pageno": "8",
+    "w": 1181
+   },
+   {
+    "c": 7788,
+    "pageno": "9",
+    "w": 1137
+   },
+   {
+    "c": 2055,
+    "columns": 1,
+    "headings": [
+     "REFERENCES"
+    ],
+    "margin": [
+     52,
+     308,
+     204,
+     48
+    ],
+    "pageno": "10",
+    "reffontsize": 8.3,
+    "w": 302
+   }
+  ],
+  "papersize": [
+   792,
+   612
+  ],
+  "w": 10531
+ },
+ "papers/ieee-refs-start-p10.pdf": {
+  "bodyfontsize": 10.3,
+  "columns": 2,
+  "leading": 12,
+  "margin": [
+   52,
+   48,
+   72,
+   48
+  ],
+  "pages": [
+   {
+    "c": 4939,
+    "fs": 1,
+    "headings": [
+     "A Study of Maintenance Effort",
+     "I. INTRODUCTION"
+    ],
+    "pageno": "1",
+    "w": 726
+   },
+   {
+    "c": 6446,
+    "pageno": "2",
+    "w": 934
+   },
+   {
+    "c": 6508,
+    "fs": 2,
+    "headings": [
+     "II. APPROACH"
+    ],
+    "pageno": "3",
+    "w": 974
+   },
+   {
+    "c": 6619,
+    "pageno": "4",
+    "w": 971
+   },
+   {
+    "c": 6425,
+    "fs": 3,
+    "headings": [
+     "III. EVALUATION"
+    ],
+    "pageno": "5",
+    "w": 936
+   },
+   {
+    "c": 6605,
+    "pageno": "6",
+    "w": 975
+   },
+   {
+    "c": 6682,
+    "pageno": "7",
+    "w": 983
+   },
+   {
+    "c": 6483,
+    "fs": 4,
+    "headings": [
+     "IV. CONCLUSION"
+    ],
+    "pageno": "8",
+    "w": 935
+   },
+   {
+    "c": 6637,
+    "pageno": "9",
+    "w": 971
+   },
+   {
+    "c": 1265,
+    "headings": [
+     "REFERENCES"
+    ],
+    "pageno": "10",
+    "reffontsize": 8.3,
+    "w": 182
+   },
+   {
+    "c": 8800,
+    "leading": 9.1,
+    "margin": [
+     52,
+     48,
+     72,
+     52
+    ],
+    "pageno": "11",
+    "reffontsize": 8.3,
+    "type": "bib"
+   },
+   {
+    "c": 4920,
+    "leading": 9.1,
+    "pageno": "12",
+    "reffontsize": 8.3,
+    "type": "bib"
+   }
+  ],
+  "papersize": [
+   792,
+   612
+  ],
+  "w": 8587
+ },
+ "papers/ieee-refs-start-p10.pdf, page 5 turned": {
+  "bodyfontsize": 10.3,
+  "columns": 2,
+  "leading": 12,
+  "margin": [
+   52,
+   48,
+   72,
+   48
+  ],
+  "pages": [
+   {
+    "c": 4939,
+    "fs": 1,
+    "headings": [
+     "A Study of Maintenance Effort",
+     "I. INTRODUCTION"
+    ],
+    "pageno": "1",
+    "w": 726
+   },
+   {
+    "c": 6446,
+    "pageno": "2",
+    "w": 934
+   },
+   {
+    "c": 6508,
+    "fs": 2,
+    "headings": [
+     "II. APPROACH"
+    ],
+    "pageno": "3",
+    "w": 974
+   },
+   {
+    "c": 6619,
+    "pageno": "4",
+    "w": 971
+   },
+   {
+    "pageno": "5",
+    "papersize": [
+     612,
+     792
+    ],
+    "type": "blank"
+   },
+   {
+    "c": 6605,
+    "pageno": "6",
+    "w": 975
+   },
+   {
+    "c": 6682,
+    "pageno": "7",
+    "w": 983
+   },
+   {
+    "c": 6483,
+    "fs": 4,
+    "headings": [
+     "IV. CONCLUSION"
+    ],
+    "pageno": "8",
+    "w": 935
+   },
+   {
+    "c": 6637,
+    "pageno": "9",
+    "w": 971
+   },
+   {
+    "c": 1265,
+    "headings": [
+     "REFERENCES"
+    ],
+    "pageno": "10",
+    "reffontsize": 8.3,
+    "w": 182
+   },
+   {
+    "c": 8800,
+    "leading": 9.1,
+    "margin": [
+     52,
+     48,
+     72,
+     52
+    ],
+    "pageno": "11",
+    "reffontsize": 8.3,
+    "type": "bib"
+   },
+   {
+    "c": 4920,
+    "leading": 9.1,
+    "pageno": "12",
+    "reffontsize": 8.3,
+    "type": "bib"
+   }
+  ],
+  "papersize": [
+   792,
+   612
+  ],
+  "w": 7651
+ }
+}
