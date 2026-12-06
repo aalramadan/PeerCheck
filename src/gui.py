@@ -137,7 +137,7 @@ class Run:
         """Interrupt the run as Ctrl+C does, and kill it with its child processes where it has not ended in time."""
         self.stopped = True
         _interrupt(self.process)
-        timer = threading.Timer(STOP_SECONDS, self.kill)
+        timer = threading.Timer(STOP_SECONDS, lambda: self.running and self.kill())
         timer.daemon = True
         timer.start()
 
@@ -221,13 +221,13 @@ def _modified(path: Path) -> int | None:
 def _tail(log: Path) -> list[str]:
     try:
         with log.open("rb") as handle:
-            handle.seek(max(0, handle.seek(0, os.SEEK_END) - LOG_TAIL_BYTES))
-            text = handle.read().decode("utf-8", errors="replace")
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - LOG_TAIL_BYTES))
+            lines = handle.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
         return []
-    lines = text.splitlines()
     # The first line of a cut log may start in the middle.
-    return lines[1:] if len(text.encode()) >= LOG_TAIL_BYTES and len(lines) > 1 else lines
+    return lines[1:] if size > LOG_TAIL_BYTES else lines
 
 
 class Server(ThreadingHTTPServer):

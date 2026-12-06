@@ -447,3 +447,14 @@ def test_script_of_the_page_is_valid_javascript(tmp_path):
     checked = subprocess.run(["node", "--check", str(tmp_path / "page.js")], capture_output=True, text=True,
                              check=False)
     assert checked.returncode == 0, checked.stderr
+
+
+def test_log_tail_keeps_whole_lines_of_a_long_log_and_all_of_a_short_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui, "LOG_TAIL_BYTES", 100)
+    log = tmp_path / "log.txt"
+    log.write_text("".join(f"Checking papers: {count} of 50\n" for count in range(1, 51)))
+    tail = gui._tail(log)
+    assert tail[-1] == "Checking papers: 50 of 50" and all(line.startswith("Checking papers: ") for line in tail)
+    assert len(tail) < 50
+    log.write_text("Found authors.csv, which the run reads as --authors.\n")
+    assert gui._tail(log) == ["Found authors.csv, which the run reads as --authors."]
