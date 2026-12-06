@@ -23,8 +23,10 @@ DOIs cited in reviews to the publications of the reviewers in the same way. An i
 publication by DOI (arXiv items through the arXiv DOI 10.48550/arXiv.<id>), by a publication title
 that the item contains, or, for an author-year citation, by the surname of the first author and the
 year. A citation in a bulleted comment also matches a title that the comment spells out. Each
-reviewer with matches gives citations.self-citation-request (WARNING) with the matched dblp records
-and, for the author of the review, the number of that reviewer's reviews with such requests.
+reviewer with matches gives citations.self-citation-request with the matched dblp records: a WARNING
+with, for the author of the review, the number of that reviewer's reviews with such requests, when a
+DOI or a title matches, and an INFO when only the first author and the year match, which a common
+surname often does.
 
 Options (profile key "citations"):
 
@@ -52,6 +54,7 @@ from peercheck.models import Person, Review
 
 DEFAULTS = {"dblp_index": None, "pages": 10, "title_min": 90}
 TITLE_MIN_CHARS = 20
+SURNAME_MATCH = "first author and year"
 # The most characters that an item keeps of the line it stands in.
 LINE_LIMIT = 160
 _DOI = re.compile(r"\b(10\.\d{4,9}/[-._;()/:a-z0-9]+)", re.IGNORECASE)
@@ -147,15 +150,22 @@ def check_reviews(reviews: list[Review], options: dict) -> dict[str, list[Findin
             if matches:
                 hits.append((review, reviewer, matches))
     written = Counter(_key(review.reviewer) for review in reviews if review.reviewer is not None)
-    asking = Counter(_key(review.reviewer) for review, reviewer, _ in hits if _is_author(review, reviewer))
+    asking = Counter(_key(review.reviewer) for review, reviewer, matches in hits
+                     if _is_author(review, reviewer) and not _surname_only(matches))
     for review, reviewer, matches in hits:
         finding = _self_request(review, reviewer, matches, index)
-        if _is_author(review, reviewer):
+        if _is_author(review, reviewer) and finding.severity is Severity.WARNING:
             key = _key(review.reviewer)
             finding = replace(finding, evidence=f"{finding.evidence}; this reviewer asks for own works in "
                                                 f"{asking[key]} of {written[key]} reviews")
         findings[review.review_id].append(finding)
     return findings
+
+
+def known_reviewers(reviews: list[Review], index: DblpIndex) -> tuple[int, int]:
+    """Return how many of the reviewers of the reviews the dblp index knows, and how many there are."""
+    people = {_key(review.reviewer): review.reviewer for review in reviews if review.reviewer is not None}
+    return len(people) - len(index.missing(people.values())), len(people)
 
 
 def extract(text: str) -> list[Item]:
@@ -251,7 +261,7 @@ def _match(item: Item, publication: Publication, title_min: int) -> str:
         # A surname such as O'Brien or Garcia-Molina folds to several words.
         surname = fold(item.surname).split()
         if surname and first[-len(surname):] == surname and publication.year == item.year:
-            return "first author and year"
+            return SURNAME_MATCH
     # A citation holds no title, therefore only the bulleted comment around it can spell one out.
     cited = item.kind == "citation"
     if cited and not item.comment:
@@ -276,15 +286,22 @@ def _self_request(review: Review, reviewer: Person, matches, index: DblpIndex) -
     note = ""
     if identity is not None and identity.ambiguous:
         note = f" The name {reviewer.name} matches {identity.records} dblp person records; confirm the person."
+    weak = _surname_only(matches)
+    asks = (f"may ask for {_works(len(works))} by {who}, since the first author and the year match" if weak
+            else f"asks for {_works(len(works))} by {who}")
     return Finding(
         check="citations.self-citation-request",
-        severity=Severity.WARNING,
-        message=f"The review asks for {_works(len(works))} by {who}.{note}",
+        severity=Severity.INFO if weak else Severity.WARNING,
+        message=f"The review {asks}.{note}",
         evidence="; ".join(
             f"{item.doi or item.text} matches dblp {publication.key} ({publication.year}, {publication.title}) by {how}"
             for item, publication, how in matches
         ),
     )
+
+
+def _surname_only(matches) -> bool:
+    return all(how == SURNAME_MATCH for _, _, how in matches)
 
 
 def _is_author(review: Review, reviewer: Person) -> bool:

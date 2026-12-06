@@ -387,10 +387,27 @@ class TestSelfCitation:
              review("Please also discuss Garcia-Molina et al. (2023).", paper_id=2, reviewer=garcia, review_id="B")],
             {"dblp_index": index},
         )
+        since = "since the first author and the year match."
         assert [f.message for rid in "AB" for f in checks(found[rid], "citations.self-citation-request")] == [
-            "The review asks for 1 work by its own reviewer Liam O'Brien.",
-            "The review asks for 1 work by its own reviewer Maria Garcia-Molina.",
+            f"The review may ask for 1 work by its own reviewer Liam O'Brien, {since}",
+            f"The review may ask for 1 work by its own reviewer Maria Garcia-Molina, {since}",
         ]
+
+    def test_a_match_by_first_author_and_year_alone_is_a_note_while_a_doi_or_a_title_warns(self):
+        doe = Person("Kim", "Doe")
+        index = one_work_each((doe, 2025, RANKING))
+        surname = citations.check_reviews([review("Please cite Doe et al. (2025).", reviewer=doe)],
+                                          {"dblp_index": index})
+        doi = citations.check_reviews([review("Please cite Doe et al. (2025), doi:10.5555/0.", reviewer=doe)],
+                                      {"dblp_index": index})
+        weak = checks(surname["X"], "citations.self-citation-request")
+        assert [f.severity for f in weak] == [Severity.INFO]
+        assert "asks for own works" not in weak[0].evidence
+        assert [f.severity for f in checks(doi["X"], "citations.self-citation-request")] == [Severity.WARNING]
+
+    def test_reviewers_that_the_index_knows_are_counted(self, reviews, index):
+        assert citations.known_reviewers(reviews, index) == (5, 5)
+        assert citations.known_reviewers(reviews, one_work_each((MULLER, 2024, RANKING))) == (1, 5)
 
     def test_reviewers_named_in_a_non_latin_script_stay_apart(self):
         zhang, li = Person("伟", "张", dblp="11/1111"), Person("娜", "李", dblp="22/2222")
