@@ -485,13 +485,15 @@ def _run_with_named_authors(tmp_path, monkeypatch, named, papers=21, **anonymity
     return run, {(f.check, f.severity) for result in run.results for f in result.findings}
 
 
-def test_batch_in_which_most_papers_name_their_authors_gets_the_anonymity_findings_as_notes(tmp_path, monkeypatch):
+def test_batch_in_which_most_papers_name_their_authors_gets_one_anonymity_note_per_paper(tmp_path, monkeypatch):
     run, found = _run_with_named_authors(tmp_path, monkeypatch, named=14)
-    assert found == {("anonymity.author-revealing-email", Severity.INFO), ("anonymity.identity-link", Severity.INFO),
-                     ("anonymity.wrong-template", Severity.ERROR)}
+    assert found == {("anonymity.not-anonymous", Severity.INFO), ("anonymity.wrong-template", Severity.ERROR)}
+    first = [finding for finding in run.results[0].findings if finding.check == "anonymity.not-anonymous"]
+    assert [finding.message for finding in first] == [
+        "The anonymity check found 2 places that may name the authors, which this report leaves out"]
     note = ("14 of the 21 papers name their authors. PeerCheck therefore reads the reviews of this venue as not "
-            "anonymous and gives the findings of the anonymity check as notes. The line required: true under "
-            "anonymity in a template keeps them as errors and warnings.")
+            "anonymous and gives one note per paper in place of the findings of the anonymity check. The line "
+            "required: true under anonymity in a template keeps them as errors and warnings.")
     assert run.notes == [note]
 
 
@@ -513,4 +515,5 @@ def test_template_that_requires_anonymity_keeps_the_errors_of_a_batch_that_names
 
 def test_template_that_does_not_require_anonymity_gives_notes_for_every_batch(tmp_path, monkeypatch):
     run, found = _run_with_named_authors(tmp_path, monkeypatch, named=1, papers=2, required=False)
-    assert ("anonymity.author-revealing-email", Severity.INFO) in found and run.notes == []
+    assert found == {("anonymity.not-anonymous", Severity.INFO), ("anonymity.wrong-template", Severity.ERROR)}
+    assert run.notes == []

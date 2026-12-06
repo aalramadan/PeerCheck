@@ -373,25 +373,29 @@ def _longer_than_most(results: dict[int, PaperResult]) -> list[str]:
 
 
 def _named_authors(results: dict[int, PaperResult], profile: Profile) -> list[str]:
-    """Turn the anonymity findings into notes for a batch in which most papers name their authors, with a note.
+    """Give one note per paper in place of the anonymity findings of a batch in which most papers name their
+    authors, with a note of the run.
 
     The setting required of the anonymity check decides in place of the batch: true keeps every finding and false
-    gives notes."""
+    gives the notes."""
     required = profile.options("anonymity").get("required")
     named = sum(1 for result in results.values() if any(f.check in NAMED_AUTHOR_CODES for f in result.findings))
     from_batch = required is None and len(results) >= MIN_BATCH and named >= NAMED_SHARE * len(results)
     if required or not (from_batch or required is False):
         return []
     for result in results.values():
-        result.findings = [
-            dataclasses.replace(f, severity=Severity.INFO)
-            if f.check.startswith(("anonymity.", "identity.")) and f.check not in APART_FROM_AUTHORS else f
-            for f in result.findings]
+        places = [f for f in result.findings
+                  if f.check.startswith(("anonymity.", "identity.")) and f.check not in APART_FROM_AUTHORS]
+        if places:
+            count = f"{len(places)} place{'s' if len(places) > 1 else ''}"
+            result.findings = [f for f in result.findings if f not in places] + [Finding(
+                "anonymity.not-anonymous", Severity.INFO,
+                f"The anonymity check found {count} that may name the authors, which this report leaves out")]
     if not from_batch:
         return []
     note = (f"{named} of the {len(results)} papers name their authors. PeerCheck therefore reads the reviews of "
-            "this venue as not anonymous and gives the findings of the anonymity check as notes. The line "
-            "required: true under anonymity in a template keeps them as errors and warnings.")
+            "this venue as not anonymous and gives one note per paper in place of the findings of the anonymity "
+            "check. The line required: true under anonymity in a template keeps them as errors and warnings.")
     return [note]
 
 
