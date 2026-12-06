@@ -110,6 +110,20 @@ class TestBuild:
         assert target.read_bytes() == before
         assert sorted(path.name for path in tmp_path.iterdir()) == ["dblp.dtd", "dblp.sqlite", "dblp.xml"]
 
+    def test_second_build_into_the_same_file_leaves_the_first_one_its_own_files(self, tmp_path):
+        target = tmp_path / "dblp.sqlite"
+        started = []
+
+        def start_another(_line):
+            if not started:
+                started.append(True)
+                dblp_database.build(DUMP, target)
+
+        dblp_database.build(DUMP, target, progress=start_another)
+        with Database(target) as opened:
+            assert opened.publications(["Unrelated Person"])
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["dblp.sqlite"]
+
     def test_rows_of_person_records_go_to_sqlite_in_batches_without_publications(self, tmp_path, monkeypatch):
         monkeypatch.setattr(dblp_database, "ROWS", 2)
         held = []

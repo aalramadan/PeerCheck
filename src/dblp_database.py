@@ -12,6 +12,7 @@ import itertools
 import os
 import sqlite3
 import struct
+import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,16 +91,15 @@ def build(dump: Path, target: Path, dtd: Path | None = None,
           progress: Callable[[str], None] | None = None) -> None:
     """Build the database from the dblp dump into a file beside the target that replaces the target once complete.
 
-    progress, when given, gets a line on the share of the dump read and on each later step."""
+    Each build writes files of its own, so that two builds at once leave each other whole. progress, when given,
+    gets a line on the share of the dump read and on each later step."""
     dump, target = Path(dump), Path(target)
     dtd = Path(dtd) if dtd else dump.with_name("dblp.dtd")
     for needed in (dump, dtd):
         if not needed.is_file():
             raise FileNotFoundError(f"{needed} is missing. The DBLP database is built from the dump and its DTD.")
-    partial, staging = Path(f"{target}.partial"), Path(f"{target}.staging")
-    for leftover in (partial, staging):
-        leftover.unlink(missing_ok=True)
     target.parent.mkdir(parents=True, exist_ok=True)
+    partial, staging = _own_file(target, ".partial"), _own_file(target, ".staging")
     try:
         with contextlib.closing(sqlite3.connect(partial, isolation_level=None)) as connection:
             _fill(connection, dump, dtd, staging, progress or (lambda _line: None))
@@ -109,6 +109,13 @@ def build(dump: Path, target: Path, dtd: Path | None = None,
     finally:
         staging.unlink(missing_ok=True)
     partial.replace(target)
+
+
+def _own_file(target: Path, suffix: str) -> Path:
+    """Return a new empty file beside the target that no other build uses, named after the target."""
+    handle, name = tempfile.mkstemp(suffix, f"{target.name}.", target.parent)
+    os.close(handle)
+    return Path(name)
 
 
 def _fill(connection: sqlite3.Connection, dump: Path, dtd: Path, staging: Path, tell: Callable[[str], None]) -> None:

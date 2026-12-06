@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
@@ -110,6 +111,46 @@ def test_database_that_is_cut_off_or_of_an_older_schema_is_built_again_from_the_
     assert reference_setup.dblp_database(cache) == database
     assert served == [reference_setup.DBLP_URL, reference_setup.DBLP_DTD_URL]
     dblp_database.Database(database).close()
+
+
+def test_second_setup_waits_for_the_first_one_and_uses_its_database(tmp_path, monkeypatch, capsys):
+    with_dump(tmp_path)
+    building, release, builds = threading.Event(), threading.Event(), []
+
+    def build(*args, **kwargs):
+        builds.append(args)
+        if len(builds) == 1:
+            building.set()
+            release.wait(10)
+        dblp_database.build(*args, **kwargs)
+
+    monkeypatch.setattr(reference_setup, "build_database", build)
+    found = []
+    first = threading.Thread(target=lambda: found.append(reference_setup.dblp_database(tmp_path)))
+    second = threading.Thread(target=lambda: found.append(reference_setup.dblp_database(tmp_path)))
+    first.start()
+    building.wait(10)
+    second.start()
+    waited = ""
+    for _ in range(100):
+        waited += capsys.readouterr().err
+        if "Waiting" in waited:
+            break
+        time.sleep(0.05)
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert f"Waiting for another run of PeerCheck that sets up the DBLP data in {tmp_path}.\n" in waited
+    assert len(builds) == 1 and found == [reference_setup.database_path(tmp_path)] * 2
+
+
+def test_setup_removes_the_files_that_a_stopped_build_left(tmp_path):
+    with_dump(tmp_path)
+    folder = reference_setup.database_path(tmp_path).parent
+    for name in ("dblp.sqlite.partial", "dblp.sqlite.k3x9.partial", "dblp.sqlite.k3x9.staging"):
+        (folder / name).write_bytes(b"left by a stopped build")
+    reference_setup.dblp_database(tmp_path)
+    assert sorted(path.name for path in folder.iterdir()) == ["dblp.dtd", "dblp.sqlite", "dblp.xml.gz"]
 
 
 def test_build_shows_its_progress_on_the_standard_error_stream(tmp_path, served, capsys):

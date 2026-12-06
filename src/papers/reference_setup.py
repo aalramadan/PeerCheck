@@ -3,12 +3,14 @@ build the offline DBLP database from the dump, and tell when the data is old."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import gzip
 import shutil
 import sys
 import urllib.request
 import zlib
+from collections.abc import Iterator
 from pathlib import Path
 
 from lxml import etree
@@ -18,6 +20,12 @@ from peercheck.dblp_database import Database, DatabaseError
 from peercheck.dblp_database import build as build_database
 from peercheck.papers import retraction_watch
 from peercheck.progress import Progress
+
+try:
+    import fcntl
+except ImportError:
+    # Windows has no such locks, therefore two setups at once are not told apart there.
+    fcntl = None
 
 DBLP_URL = "https://dblp.uni-trier.de/xml/dblp.xml.gz"
 DBLP_DTD_URL = "https://dblp.uni-trier.de/xml/dblp.dtd"
@@ -37,6 +45,8 @@ DAMAGED_DUMP = (EOFError, gzip.BadGzipFile, zlib.error, etree.XMLSyntaxError)
 # Data older than this many days gets a note that names the command that renews it.
 OLD_DAYS = 183
 RENEW = "peercheck --setup --refresh"
+# One run at a time downloads the data and builds the database in a cache folder, while it holds this file.
+SETUP_LOCK = "setup.lock"
 
 
 def database_path(cache: Path) -> Path:
@@ -60,16 +70,17 @@ def install_tools(cache: Path | None = None, retraction_csv: Path | None = None,
     A local CSV replaces the download of the Retraction Watch data. Files already present stay unless refresh is
     set. Returns the paths of the database, the dump, and the CSV."""
     cache = Path(cache or tools.cache_dir()).expanduser()
-    database = dblp_database(cache, refresh)
-    csv_file = cache / "retraction_watch.csv"
-    if refresh or not csv_file.is_file():
-        if retraction_csv:
-            partial = csv_file.with_name(csv_file.name + ".partial")
-            shutil.copyfile(retraction_csv, partial)
-            partial.replace(csv_file)
-        else:
-            _refuse_download("the Retraction Watch data")
-            _fetch(retraction_watch.CSV_URL, csv_file)
+    with _setup_turn(cache):
+        database = _built_database(cache, refresh)
+        csv_file = cache / "retraction_watch.csv"
+        if refresh or not csv_file.is_file():
+            if retraction_csv:
+                partial = csv_file.with_name(csv_file.name + ".partial")
+                shutil.copyfile(retraction_csv, partial)
+                partial.replace(csv_file)
+            else:
+                _refuse_download("the Retraction Watch data")
+                _fetch(retraction_watch.CSV_URL, csv_file)
     return [database, dblp.files(cache)[0], csv_file]
 
 
@@ -77,7 +88,17 @@ def dblp_database(cache: Path, refresh: bool = False) -> Path:
     """Return the DBLP database of a cache, built from the dump where it is missing, cut off, or of an older schema.
 
     The dump stays in the cache after the build. The download, never while tools.offline() is true, and the build
-    show their progress on the standard error stream. Raises OSError or tools.ToolError where it cannot."""
+    show their progress on the standard error stream. A run that finds another one setting up the cache waits for
+    it. Raises OSError or tools.ToolError where it cannot."""
+    target = database_path(cache)
+    if not refresh and _is_usable(target):
+        return target
+    with _setup_turn(cache):
+        return _built_database(cache, refresh)
+
+
+def _built_database(cache: Path, refresh: bool) -> Path:
+    """Return the DBLP database of a cache, downloaded and built where needed, while the run holds the setup."""
     target = database_path(cache)
     if not refresh and _is_usable(target):
         return target
@@ -86,6 +107,10 @@ def dblp_database(cache: Path, refresh: bool = False) -> Path:
         if refresh or not path.is_file():
             _refuse_download("the DBLP dump")
             _fetch(url, path)
+    for leftover in (*target.parent.glob(f"{target.name}.*partial"), *target.parent.glob(f"{target.name}.*staging")):
+        # Windows refuses to delete a file that the build of a run without the lock holds open.
+        with contextlib.suppress(OSError):
+            leftover.unlink()
     print("Building the DBLP database from the dump, which takes several minutes.", file=sys.stderr)
     try:
         build_database(dump, target, dtd, progress=lambda line: print(line, file=sys.stderr))
@@ -124,6 +149,20 @@ def _is_usable(database: Path) -> bool:
     except DatabaseError:
         return False
     return True
+
+
+@contextlib.contextmanager
+def _setup_turn(cache: Path) -> Iterator[None]:
+    """Hold the lock of the setup of a cache folder, which ends with the process, once another run releases it."""
+    cache.mkdir(parents=True, exist_ok=True)
+    with open(cache / SETUP_LOCK, "a") as handle:
+        if fcntl is not None:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                print(f"Waiting for another run of PeerCheck that sets up the DBLP data in {cache}.", file=sys.stderr)
+                fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def _refuse_download(what: str) -> None:
