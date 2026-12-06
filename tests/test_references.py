@@ -16,7 +16,7 @@ import pytest
 from peercheck import profile as profile_module
 from peercheck import tools
 from peercheck.dblp_database import build
-from peercheck.findings import Severity
+from peercheck.findings import Severity, failed_checks
 from peercheck.models import Paper
 from peercheck.papers import open_indexes, reference_entry, reference_list, reference_setup, references
 from peercheck.papers.open_indexes import Work
@@ -1619,9 +1619,11 @@ def test_finding_names_a_reference_by_at_most_90_characters_of_its_title(tmp_pat
         f'Reference [1] "{TITLE} {TITLE} A m..." {NOT_FOUND_ANYWHERE}')
 
 
-def test_pdf_without_references_is_reported_as_an_error(tmp_path, cache, monkeypatch):
-    [error] = run(tmp_path, cache, monkeypatch)
-    assert (error.check, error.message) == ("references.error", "No reference list was found in the PDF")
+def test_pdf_without_a_reference_list_gets_one_note_and_no_failed_check(tmp_path, cache, monkeypatch):
+    findings = run(tmp_path, cache, monkeypatch)
+    assert [(f.check, f.severity, f.message) for f in findings] == [
+        ("references.no-list", Severity.INFO, "No reference list was found in the PDF, therefore no reference was checked.")]
+    assert not failed_checks(findings)
 
 
 def test_missing_retraction_data_is_reported_beside_the_lookup_findings(tmp_path, cache, monkeypatch):

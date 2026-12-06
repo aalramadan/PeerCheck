@@ -280,6 +280,44 @@ def test_entries_without_labels_start_at_the_lines_that_hang_out_to_the_left(tmp
         "B. Author. 2021. A second made-up title on the porting of patches. In Proc. Conf. 11-20."]
 
 
+def test_entries_without_labels_and_indents_start_after_the_wider_gaps_between_them(tmp_path):
+    pdf = draw(tmp_path / "gaps.pdf", [
+        (72, 84, "References"),
+        (72, 100, "A. Author. 2020. A first made-up title on the porting of patches to the"),
+        (72, 111, "stable branches of a made-up project. In Proc. Conf. 1-10."),
+        (72, 127, "B. Author. 2021. A second made-up title on the porting of patches to the"),
+        (72, 138, "stable branches of a made-up project. In Proc. Conf. 11-20."),
+        (72, 154, "C. Author. 2022. A third made-up title on the porting of patches. In Proc. Conf. 21-30.")])
+    assert texts(pdf) == [
+        ("A. Author. 2020. A first made-up title on the porting of patches to the stable branches of a made-up "
+         "project. In Proc. Conf. 1-10."),
+        ("B. Author. 2021. A second made-up title on the porting of patches to the stable branches of a made-up "
+         "project. In Proc. Conf. 11-20."),
+        "C. Author. 2022. A third made-up title on the porting of patches. In Proc. Conf. 21-30."]
+
+
+def test_column_that_holds_one_entry_of_a_list_without_labels_and_indents_keeps_its_lines_in_that_entry(tmp_path):
+    pdf = draw(tmp_path / "entry-column.pdf", [
+        (50, 84, "References"),
+        (50, 100, "A. Author. 2020. A first made-up title on the"),
+        (50, 111, "porting of patches. In Proc. Conf. 1-10."),
+        (50, 127, "B. Author. 2021. A second made-up title on the"),
+        (50, 138, "porting of patches. In Proc. Conf. 11-20."),
+        (332, 100, "C. Author, D. Author, E. Author, F. Author, and"),
+        (332, 111, "G. Author. 2022. A third made-up title on the"),
+        (332, 122, "porting of patches to the stable branches of"),
+        (332, 133, "made-up projects. In Proc. Conf. 21-30.")])
+    assert texts(pdf)[2] == ("C. Author, D. Author, E. Author, F. Author, and G. Author. 2022. A third made-up title "
+                             "on the porting of patches to the stable branches of made-up projects. In Proc. Conf. "
+                             "21-30.")
+
+
+def test_one_line_entries_without_labels_and_indents_at_one_pitch_are_one_entry_each(tmp_path):
+    lines = [f"{name}. Author. 2020. A made-up title on the porting of patches. In Proc. Conf. 1-10." for name in "ABC"]
+    pdf = draw(tmp_path / "one-pitch.pdf", column((72, "References"), *[(72, line) for line in lines]))
+    assert texts(pdf) == lines
+
+
 def test_end_of_an_entry_alone_on_the_next_page_of_a_list_without_labels_stays_in_its_entry(tmp_path):
     pdf = draw(tmp_path / "tail-page.pdf", column(
         (72, "References"),
@@ -345,6 +383,28 @@ def test_heading_that_ends_in_cited_or_in_a_colon_opens_the_list(tmp_path, headi
     assert texts(pdf) == ["A. Author, A made-up title on the porting of patches, in Proc. Conf., 2020, pp. 1-10."]
 
 
+@pytest.mark.parametrize("heading", ["Références bibliographiques", "RÉFÉRENCES", "Bibliographie"])
+def test_french_heading_opens_the_list(tmp_path, heading):
+    pdf = draw(tmp_path / "heading.pdf", column(
+        (72, BODY), (72, heading, 12),
+        (72, "[1] A. Author, A made-up title on the porting of patches, in Proc. Conf., 2020, pp. 1-10.")))
+    assert texts(pdf) == ["A. Author, A made-up title on the porting of patches, in Proc. Conf., 2020, pp. 1-10."]
+
+
+@pytest.mark.parametrize("heading", ["■ References", "■References", "■ REFERENCES"])
+def test_heading_after_a_mark_opens_the_list(tmp_path, heading):
+    pdf = tmp_path / "heading.pdf"
+    with pymupdf.open() as document:
+        page = document.new_page(width=612, height=792)
+        page.insert_text((72, 100), BODY, fontsize=9, fontname="helv")
+        # Helvetica holds no square mark, which a font for Chinese holds.
+        page.insert_text((72, 114), heading, fontsize=12, fontname="china-s")
+        page.insert_text((72, 128), "[1] A. Author, A made-up title on the porting of patches, in Proc. Conf., 2020, "
+                                    "pp. 1-10.", fontsize=9, fontname="helv")
+        document.save(pdf)
+    assert texts(pdf) ==["A. Author, A made-up title on the porting of patches, in Proc. Conf., 2020, pp. 1-10."]
+
+
 @pytest.mark.parametrize("heading", ["Selected References", "Literature", "Further Reading", "References: a list"])
 def test_heading_that_names_a_part_of_the_literature_opens_no_list(tmp_path, heading):
     pdf = draw(tmp_path / "heading.pdf", column(
@@ -402,6 +462,35 @@ def test_running_head_of_a_page_with_an_empty_right_column_stays_out_of_the_entr
         *column((62, "of patches. In Proc. Conf. 81-89."), *hanging_entries(50, "IJ", first=9))],
         EVEN_HEAD)
     assert texts(pdf) == hanging_texts("ABCDEFGHIJ")
+
+
+def test_page_whose_float_crosses_the_gutter_with_narrow_gaps_between_its_cells_is_read_in_two_columns(tmp_path):
+    table = [(x, y, cell) for y in (60, 71) for x, cell in ((100, "Made-up row"), (292, "1.0"), (308, "2.0"))]
+    pdf = draw(tmp_path / "table-across.pdf", [
+        *table, *column(*[(50, GUTTER_BODY)] * 6, (50, "References"), *numbered_entries(50, "AB")),
+        *column(*numbered_entries(320, "CDE", first=3))])
+    assert texts(pdf) == [NUMBERED.format(name=name, year=2019 + number) for number, name in enumerate("ABCDE", 1)]
+
+
+def test_page_below_a_float_across_both_columns_takes_the_gutter_of_the_page_before(tmp_path):
+    body = [*column(*[(50, GUTTER_BODY)] * 8), *column(*[(320, GUTTER_BODY)] * 8)]
+    float_lines = column(*[(50, WIDE_BODY)] * 5, top=60)
+    pdf = draw(tmp_path / "float-across.pdf", body, [
+        *float_lines, *column(*[(50, GUTTER_BODY)] * 4, (50, "References"), *numbered_entries(50, "AB"), top=130),
+        *column(*numbered_entries(320, "CDE", first=3), top=130)])
+    assert texts(pdf) == [NUMBERED.format(name=name, year=2019 + number) for number, name in enumerate("ABCDE", 1)]
+
+
+def test_page_of_a_one_column_paper_with_blocks_side_by_side_below_a_wide_line_stays_in_one_column(tmp_path):
+    entries = [(72, (f"[{number}] {name}. Author, A made-up title on the porting of patches to the stable branches of "
+                     f"made-up projects, in Proc. Conf., {2019 + number}."))
+               for number, name in enumerate("ABCDE", start=1)]
+    blocks = [row for y in range(300, 344, 11) for row in ((72, y, "A made-up label of a figure"),
+                                                           (330, y, "A made-up label of a figure"))]
+    pdf = draw(tmp_path / "side-by-side.pdf", column(*[(72, WIDE_BODY)] * 10, (72, "References"), *entries[:3]),
+               [*column(*entries[3:], (72, WIDE_BODY), top=100), *blocks])
+    found = texts(pdf)
+    assert len(found) == 5 and found[3] == entries[3][1][4:]
 
 
 def test_last_page_whose_right_column_holds_one_line_is_read_in_two_columns(tmp_path):
@@ -618,6 +707,25 @@ def test_entry_of_many_lines_is_whole_when_the_next_entry_follows_it(tmp_path):
     first, second = texts(pdf)
     assert "M. Author39, and N. Author, A made-up title on the porting of patches, in Proc. Conf., 2020" in first
     assert second == "O. Author, A second made-up title on the porting of patches, in Proc. Conf., 2021, pp. 11-20."
+
+
+def test_numbered_list_without_a_heading_at_the_end_of_the_pdf_is_read_from_its_first_label(tmp_path):
+    pdf = draw(tmp_path / "no-heading.pdf", column(*[(72, WIDE_BODY)] * 6, *numbered_entries(72, "ABCD")))
+    assert texts(pdf) == [NUMBERED.format(name=name, year=2019 + number) for number, name in enumerate("ABCD", 1)]
+
+
+def test_numbered_items_without_a_heading_before_further_text_open_no_list(tmp_path):
+    items = [(72, f"[{number}] A made-up requirement number {number} of the studied stable branches.")
+             for number in range(1, 4)]
+    pdf = draw(tmp_path / "items.pdf", column(*[(72, WIDE_BODY)] * 4, *items, *[(72, WIDE_BODY)] * 30, pitch=10))
+    assert reference_list.read(pdf) == []
+
+
+def test_numbered_list_without_a_heading_whose_labels_stand_inside_lines_opens_no_list(tmp_path):
+    merged = [(72, (f"[{number}] {name}. Author, A made-up title on the porting of patches [{number + 4}] "
+                    f"{name}. Author, A made-up title")) for number, name in enumerate("ABCD", start=1)]
+    pdf = draw(tmp_path / "merged.pdf", column(*[(72, WIDE_BODY)] * 4, *merged))
+    assert reference_list.read(pdf) == []
 
 
 def test_pdf_without_a_reference_heading_has_no_entries(tmp_path):

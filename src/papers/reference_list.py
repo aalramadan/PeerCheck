@@ -22,8 +22,8 @@ import pymupdf
 
 from peercheck.papers import line_numbers
 
-HEADING = re.compile(r"(?:\d{1,2}\.?|[IVX]{1,5}\.)?\s*(REFERENCES?(?:CITED)?|BIBLIOGRAPHY|LITERATURECITED|WORKSCITED"
-                     r"|REFERENCESANDNOTES):?", re.IGNORECASE)
+HEADING = re.compile(r"(?:\d{1,2}\.?|[IVX]{1,5}\.|■)?\s*(REFERENCES?(?:CITED)?|BIBLIOGRAPHY|LITERATURECITED|WORKSCITED"
+                     r"|REFERENCESANDNOTES|RÉFÉRENCES(?:BIBLIOGRAPHIQUES)?|BIBLIOGRAPHIE):?", re.IGNORECASE)
 END_HEADING = re.compile(
     r"(?:(?:[A-Z]|\d{1,2}|[IVX]{1,5})\.?\s+)?(?:appendix|appendices|supplementa(?:ry|l)\b.*|acknowledge?ments?"
     r"|author\s+biograph(?:y|ies)|biograph(?:y|ies)|online\s+resources|artifact\s+appendix|received\s+\d)\b.{0,60}",
@@ -31,6 +31,8 @@ END_HEADING = re.compile(
 APPENDIX_SECTION = re.compile(r"[A-Z]\.?\s+[A-Z]\S*(?:\s+\S+){0,8}")
 BRACKET_LABEL = re.compile(r"\[(\d{1,3})\]\s*")
 DOTTED_LABEL = re.compile(r"(\d{1,3})\.\s+(?=\S)")
+# A label inside a line, before the name of an author.
+INNER_LABEL = re.compile(r"\S\s+\[\d{1,3}\]\s+[A-Z]")
 # Without the T1 font encoding, TeX draws an accent as a glyph of its own, which the text holds beside its letter or
 # after the word.
 ACCENTS = "`\u00b4\u02c6\u02dc\u00a8\u00af\u02d8\u02d9\u02da\u00b8\u02dd\u02db\u02c7"
@@ -81,10 +83,14 @@ WIDE_REACH = 30.0
 SAME_LINE = 0.4
 # A page shows two columns by itself when at least this many lines stand on each side of the strip between them.
 MIN_COLUMN_LINES = 3
+# A page whose floats cross every strip takes the gutter of one of this many pages before it.
+EARLIER_PAGES = 3
 # A footnote or a float below the lines of the list starts after a gap of this many line pitches.
 BLOCK_GAP = 1.8
 # An entry of the list starts this many points to the left of its further lines.
 HANG = 3.0
+# In a list without labels and indents, a step wider than this many pitches inside an entry opens the next entry.
+ENTRY_GAP = 1.1
 # The last entry keeps at most this many lines, since text without a heading may follow the list.
 MAX_ENTRY_LINES = 25
 # Line numbers stand at most this many text lines apart for each step of their count, as the ruler of acmart does
@@ -164,7 +170,8 @@ def read(pdf: Path) -> list[Entry]:
 
 
 def _list_lines(document: pymupdf.Document) -> list[Line]:
-    """Return the lines from the last reference heading to the end of the PDF, without headers and footers."""
+    """Return the lines from the last reference heading to the end of the PDF, without headers and footers, or from
+    the first label of a numbered list without a heading at the end of the PDF."""
     pages: dict[int, list[Line]] = {}
     layouts: dict[int, tuple[list[Span], float | None]] = {}
     numbered: dict[int, NumberedPage] = {}
@@ -172,15 +179,41 @@ def _list_lines(document: pymupdf.Document) -> list[Line]:
         pages[number] = _page_lines(document, number, layouts, numbered)
         start = next((i for i in range(len(pages[number]) - 1, -1, -1) if _is_heading(pages[number][i].text)), None)
         if start is not None:
+            first = start + 1
             break
     else:
-        return []
+        place = _unheaded_start(pages)
+        if place is None:
+            return []
+        number, start = place
+        first = start
     for extra in (number - 1, number - 2):
         if extra >= 0:
             pages[extra] = _page_lines(document, extra, layouts, numbered)
     repeated = _repeated_edge_lines(pages, document[number].rect.height, (number, start))
-    body = pages[number][start + 1:] + [line for later in range(number + 1, len(document)) for line in pages[later]]
+    body = pages[number][first:] + [line for later in range(number + 1, len(document)) for line in pages[later]]
     return [line for line in body if line not in repeated]
+
+
+def _unheaded_start(pages: dict[int, list[Line]]) -> tuple[int, int] | None:
+    """Return the page and the index of the first line of a numbered list that ends the PDF without a heading, as
+    the lists of physics journals do, or None.
+
+    The list starts at the last line that opens with the label [1], where lines after it open with [2] and [3], no
+    label stands inside a line after it, as in two columns read as one, and few lines follow its last label."""
+    places = [(number, index) for number in sorted(pages) for index in range(len(pages[number]))]
+    lines = [pages[number][index] for number, index in places]
+    firsts = [index for index, line in enumerate(lines)
+              if (label := BRACKET_LABEL.match(line.text)) and label.group(1) == "1"]
+    if not firsts:
+        return None
+    after = lines[firsts[-1]:]
+    labeled = [(index, int(label.group(1))) for index, line in enumerate(after)
+               if (label := BRACKET_LABEL.match(line.text))]
+    if ([number for _index, number in labeled[:3]] != [1, 2, 3] or len(after) - labeled[-1][0] > MAX_ENTRY_LINES
+            or any(INNER_LABEL.search(line.text) for line in after)):
+        return None
+    return places[firsts[-1]]
 
 
 def _page_lines(document: pymupdf.Document, number: int, layouts: dict[int, tuple[list[Span], float | None]],
@@ -207,7 +240,9 @@ def _layout(document: pymupdf.Document, number: int, layouts: dict[int, tuple[li
     """Return the spans of a page and the middle of the gutter between its two columns, or None for one column.
 
     LaTeX sets the pages of a document in one layout. A page with too few lines to show its columns, such as the last
-    page of a list, therefore takes the gutter of the page before it where its own text leaves that strip free."""
+    page of a list, therefore takes the gutter of the page before it where its own text leaves that strip free. A
+    page whose floats across both columns cross every strip takes the gutter of an earlier page where its text below
+    them shows the two columns."""
     undecided = []
     for page in range(number, -1, -1):
         if page in layouts:
@@ -216,6 +251,8 @@ def _layout(document: pymupdf.Document, number: int, layouts: dict[int, tuple[li
         strip = _free_strip(spans, document[page].rect)
         shown = strip is not None and _shows_columns(spans, *strip)
         layouts[page] = (spans, sum(strip) / 2 if shown else None)
+        if strip is None:
+            layouts[page] = (spans, _gutter_below_floats(spans, _earlier_gutter(document, page, numbered)))
         if shown or strip is None or page == 0:
             break
         undecided.append(page)
@@ -224,6 +261,29 @@ def _layout(document: pymupdf.Document, number: int, layouts: dict[int, tuple[li
         if before is not None and sum(span.x0 < before < span.x1 for span in spans) <= _may_cross(spans):
             layouts[page] = (spans, before)
     return layouts[number]
+
+
+def _earlier_gutter(document: pymupdf.Document, page: int, numbered: dict[int, NumberedPage]) -> float | None:
+    """Return the middle of the gutter of the nearest of the pages before a page that shows two columns by itself,
+    or None."""
+    for earlier in range(page - 1, max(page - 1 - EARLIER_PAGES, -1), -1):
+        spans = _without_line_numbers(document, earlier, numbered)
+        strip = _free_strip(spans, document[earlier].rect)
+        if strip is not None and _shows_columns(spans, *strip):
+            return sum(strip) / 2
+    return None
+
+
+def _gutter_below_floats(spans: list[Span], gutter: float | None) -> float | None:
+    """Return the gutter of an earlier page for a page where the text below its lowest float across both columns
+    shows the two columns at that gutter, or None. A page of one column bears no such text below its last line."""
+    if gutter is None:
+        return None
+    wide = [span.y1 for span in spans if min(gutter - span.x0, span.x1 - gutter) > WIDE_REACH]
+    below = [span for span in spans if wide and span.y0 > max(wide)]
+    crossing = sum(span.x0 < gutter < span.x1 for span in below)
+    shown = bool(below) and crossing <= _may_cross(below) and _shows_columns(below, int(gutter), int(gutter) + 1)
+    return gutter if shown else None
 
 
 def _spans(page: pymupdf.Page) -> list[Span]:
@@ -314,14 +374,22 @@ def _free_strip(spans: list[Span], rect: pymupdf.Rect) -> tuple[int, int] | None
     fewest = min(cover)
     if fewest > _may_cross(spans):
         return None
-    best, start = (0, 0), None
-    for x, count in enumerate(cover + [fewest + 1]):
-        if count <= fewest and start is None:
-            start = x
-        elif count > fewest and start is not None:
-            best, start = max(best, (x - start, start)), None
-    length, begin = best
+    length, begin = _widest_run(cover, fewest)
+    if length < MIN_GUTTER:
+        # The cells of a float across both columns may cross the gutter more often than a narrow gap between them.
+        length, begin = _widest_run(cover, _may_cross(spans))
     return (low + begin, low + begin + length) if length >= MIN_GUTTER else None
+
+
+def _widest_run(cover: list[int], most: int) -> tuple[int, int]:
+    """Return the length and the start of the widest run of places that at most a number of spans cross."""
+    best, start = (0, 0), None
+    for x, count in enumerate(cover + [most + 1]):
+        if count <= most and start is None:
+            start = x
+        elif count > most and start is not None:
+            best, start = max(best, (x - start, start)), None
+    return best
 
 
 def _may_cross(spans: list[Span]) -> int:
@@ -529,21 +597,40 @@ def _hanging_starts(lines: list[Line], foreign: list[bool]) -> dict[int, str]:
     """Return the first line of each entry of a list without labels, by the index of the line.
 
     An entry starts at the left edge of its column, and its further lines stand to the right of that edge. A column
-    whose lines all start at one place shows no edge. Its lines go on with the entry of the column before it when
-    the last line there is not the last line of its entry."""
+    whose lines all start at one place shows no edge. Its entries start after the wider gaps between its lines where
+    it shows them, and its lines go on with the entry of the column before it when the last line there is not the
+    last line of its entry."""
     columns: dict[tuple[int, int], list[int]] = {}
     for index, line in enumerate(lines):
         if not foreign[index]:
             columns.setdefault((line.page, line.column), []).append(index)
+    gaps = _gap_starts(lines, list(columns.values()))
     starts: dict[int, str] = {}
     before: list[int] = []
     for members in columns.values():
         edge = min(lines[index].x0 for index in members)
         hanging = [index for index in members if lines[index].x0 - edge < HANG]
-        if len(hanging) < len(members) or not before or not _goes_on(lines, before):
+        if len(hanging) == len(members) and gaps:
+            hanging = [index for index in members[1:] if index in gaps]
+            if not before or not _goes_on(lines, before):
+                hanging.insert(0, members[0])
+            starts.update({index: lines[index].text for index in hanging})
+        elif len(hanging) < len(members) or not before or not _goes_on(lines, before):
             starts.update({index: lines[index].text for index in hanging})
         before = members
     return starts
+
+
+def _gap_starts(lines: list[Line], columns: list[list[int]]) -> set[int]:
+    """Return each line of a list that follows a step wider than the pitch inside an entry in its column, or no line
+    where the list shows no wider steps, as a list of entries of one line each does."""
+    after = [(below, lines[below].y0 - lines[above].y0) for column in columns
+             for above, below in itertools.pairwise(column)]
+    if not after:
+        return set()
+    # Most entries hold more lines than one, so the lower median of the steps is the pitch inside an entry.
+    pitch = statistics.median_low(step for _below, step in after)
+    return {below for below, step in after if step > ENTRY_GAP * pitch}
 
 
 def _goes_on(lines: list[Line], column: list[int]) -> bool:

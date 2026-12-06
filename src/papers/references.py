@@ -49,7 +49,8 @@ OPENALEX_KEY_NOTE = ("OpenAlex did not answer every request. A free key in OPENA
                      "to 1,000 searches.")
 PASSED_OVER = ("not looked up. Such an entry hides a work for the review, names a web page, or bears no title of four "
                "words or more")
-NOT_IN_DBLP = "The local DBLP copy does not hold {references}, and the online sources were not asked about {them}."
+NO_LIST = "No reference list was found in the PDF, therefore no reference was checked."
+NOT_IN_DBLP ="The local DBLP copy does not hold {references}, and the online sources were not asked about {them}."
 OTHER_AUTHORS_IN_DBLP = ("The local DBLP copy holds the {titles} of {references} under other authors, and the online "
                          "sources were not asked about {them}.")
 LOOKUPS_OFF = ("The online lookups of the reference check are off. The check therefore compares each reference with the "
@@ -239,7 +240,7 @@ def check_batch(papers: list[Paper], profile: Profile, workdir: Path) -> dict[in
         found[:] = [_left_to_dblp(ref, settings) for ref in found]
     return {paper.paper_id: [errors[paper.paper_id]] if paper.paper_id in errors
             else _findings(listed[paper.paper_id], settings) if listed[paper.paper_id]
-            else [Finding("references.error", Severity.WARNING, "No reference list was found in the PDF")]
+            else [Finding("references.no-list", Severity.INFO, NO_LIST)]
             for paper in papers}
 
 
