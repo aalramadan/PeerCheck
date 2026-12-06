@@ -106,6 +106,20 @@ def test_folding_removes_case_and_accents():
     assert anonymity.fold("Jörg MÜLLER Søren Łukasz Strauß") == "jorg muller soren lukasz strauss"
 
 
+@pytest.mark.parametrize(("text", "folded", "places"), [
+    ("Lena Brandt", "lena brandt", list(range(11))),
+    ("Lena \t BRANDT", "lena brandt", [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12]),
+    ("Lena  Brandt", "lena brandt", [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11]),
+    ("Lena\tBrandt", "lena brandt", list(range(11))),
+    ("Ka^stner`", "kastner", [0, 1, 3, 4, 5, 6, 7]),
+    ("Kästner", "kastner", list(range(7))),
+    ("Straße", "strasse", [0, 1, 2, 3, 4, 4, 5]),
+])
+def test_text_is_folded_to_lower_case_without_accents_and_each_character_keeps_its_place(text, folded, places):
+    result = FoldedText(text)
+    assert (result.folded, [result.start(index) for index in range(len(result.folded))]) == (folded, places)
+
+
 def test_folding_drops_the_spacing_accents_of_old_tex_fonts():
     assert anonymity.fold("Ke¨ssler") == "kessler"
 

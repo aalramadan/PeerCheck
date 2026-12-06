@@ -1,14 +1,10 @@
-"""Author identity in a submission PDF that the SIGSOFT checker does not report: figure paths and metadata, the XMP of
+"""Author identity in a submission PDF that the anonymity check does not report: figure paths and metadata, the XMP of
 images, comment authors, link targets, embedded file names, home folders in the document metadata, earlier revisions,
 and on the first page a funding statement, an ORCID iD outside a link, and an email at a domain with a hyphen."""
 
 from __future__ import annotations
 
-import html
 import re
-import unicodedata
-import zlib
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,11 +12,24 @@ import pymupdf
 
 from peercheck.findings import EVIDENCE_LIMIT, Finding, Severity, excerpt
 from peercheck.models import Paper, Person
+from peercheck.papers.anonymity import (
+    FILE_NAME_SEPARATORS,
+    MARKUP,
+    FoldedText,
+    PaperReader,
+    email_pattern,
+    fold,
+    is_placeholder,
+    name_pattern,
+    referenced_xref,
+    stream_data,
+    string_entries,
+    string_value,
+    xmp_values,
+)
 from peercheck.profile import Profile
 
 CHECK = "identity"
-# A small stream may inflate to gigabytes, therefore decoding stops at this size.
-STREAM_LIMIT = 1 << 20
 # Each earlier revision costs a text extraction, and a PDF may hold thousands of incremental saves.
 MAX_REVISIONS = 20
 
@@ -35,9 +44,6 @@ FILE_NAME = "the name of an embedded file"
 FILE_DESCRIPTION = "the description of an embedded file"
 OWNERS = {"/Image": "an image", "/Form": "an included figure", "/Page": "a page", "/Annot": "an annotation",
           "/FontDescriptor": "a font", "/EmbeddedFile": "an embedded file"}
-# The annotations that PDFBox reads as markup, whose author field (/T) the SIGSOFT checker matches.
-MARKUP = frozenset({"/Text", "/FreeText", "/Line", "/Square", "/Circle", "/Polygon", "/PolyLine", "/Highlight",
-                    "/Underline", "/Squiggly", "/StrikeOut", "/Stamp", "/Caret", "/Ink", "/FileAttachment", "/Sound"})
 SEVERITIES = {"author": Severity.ERROR, "home-folder": Severity.WARNING, "comment-author": Severity.WARNING,
               "funding": Severity.WARNING, "orcid": Severity.WARNING, "email": Severity.ERROR}
 MESSAGES = {"author": "Name or email of an author of this paper in {place}",
@@ -50,24 +56,7 @@ HOME_FOLDER = re.compile(
     r"|[a-z]:[\\/]+(?:users|documents and settings)[\\/]+)(?P<user>[^\\/:*?\"<>|\r\n]+)", re.IGNORECASE)
 # Folders of the system and accounts of build services, which name no person.
 SHARED_FOLDERS = frozenset({"shared", "public", "default", "default user", "all users", "guest", "user", "runner"})
-# The placeholder words of the SIGSOFT checker, PLACEHOLDER in PdfChecker.java.
-PLACEHOLDER = re.compile(r"anon|anonymous|anonymi[sz]ed|doe|blind|blinded|nn|nobody|none|email|firstname|lastname|xyz"
-                         r"|x{3,}|authors?|example|domain|address|review")
-PATH_SEPARATORS = re.compile(r"[._/\\-]")
-# The name and email forms of IdentityScanner.java, on text in lower case without accents.
-WORD_BEFORE, WORD_AFTER = r"(?<![^\W_])", r"(?![^\W_])"
-MIDDLE_INITIAL = r"(?:\s[^\W\d_]\.)?"
-MORE_INITIALS = r"(?:\s?-?\s?[^\W\d_]\.)*"
-EMAIL_BEFORE, EMAIL_AFTER = r"(?<![\w.%+-])", r"(?![\w-]|\.\w)"
-LATEX_ACCENT = re.compile(r"\\[`'^\"~=.uvHtcdbkr]\s*\{?\s*([^\W\d_])\s*\}?")
-# What folding changes in ASCII text besides the case: white space other than one space, and the accents ^ and `.
-FOLDED_ASCII = re.compile(r"\s\s|[^\S ]|[\^`]")
-SPECIAL_LETTERS = {"ø": "o", "ł": "l", "æ": "ae", "œ": "oe", "ß": "ss", "đ": "d", "ð": "d", "þ": "th", "ı": "i"}
 XMP_PACKET = re.compile(rb"<x:x[ma]pmeta\b.*?</x:x[ma]pmeta>", re.DOTALL)
-XML_TEXT = re.compile(r">([^<>]+)<")
-XML_ATTRIBUTE = re.compile(r"""([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-XMP_SYNTAX = frozenset({"rdf:about", "rdf:parseType", "x:xmptk"})
-DICT_NAME = re.compile(r"/([^\s/<>\[\]()%{}]+)")
 # An %%EOF without startxref, such as one inside a stream, ends no revision.
 REVISION_END = re.compile(rb"startxref\s+\d+\s+%%EOF")
 # A sentence on who funded the work: This work was supported by, The work of ... was funded by, a sentence that opens
@@ -86,8 +75,8 @@ GRANT = (r"(?:grant|award)s?\s(?:agreements?\s)?(?:(?:nos?\.?|numbers?|#)\s?|(?=
          + r"|contracts?\s(?:nos?\.?|numbers?|#)\s?" + GRANT_NUMBER)
 FUNDING = re.compile(rf"(?i:(?:{FUNDED})(?={FUNDER})|\b(?:{GRANT}))")
 ORCID = re.compile(r"(?<![\w-])\d{4}-\d{4}-\d{4}-\d{3}[\dX](?![\w-])")
-# The email pattern of the SIGSOFT checker, findEmails in PdfChecker.java, stops at a hyphen in the first part of a
-# domain, therefore an address at uni-nowhere.edu gets no finding there.
+# The email pattern of the anonymity check stops at a hyphen in the first part of a domain, therefore an address at
+# uni-nowhere.edu gets no finding there.
 # The last part of a domain stands in lower-case letters, unlike a sentence that follows a measure such as top-5.
 DOMAIN_END = r"\.[a-z]{2,}(?![\w-])"
 HYPHEN_EMAIL = re.compile(r"(?:\{[\w.%+,\s-]+\}|(?<![\w.%+-])[\w.%+-]+)\s?@\s?\w+-[\w-]*(?:\.[\w-]+)*" + DOMAIN_END)
@@ -95,12 +84,12 @@ HYPHEN_EMAIL = re.compile(r"(?:\{[\w.%+,\s-]+\}|(?<![\w.%+-])[\w.%+-]+)\s?@\s?\w
 
 @dataclass(frozen=True)
 class Value:
-    """A text of the PDF with its place, its page, and whether the SIGSOFT checker matches the authors in it."""
+    """A text of the PDF with its place, its page, and whether the anonymity check matches the authors in it."""
 
     place: str
     text: str
     page: int | None = None
-    read_by_sigsoft: bool = False
+    read_by_anonymity: bool = False
 
 
 def check(paper: Paper, profile: Profile, workdir: Path) -> list[Finding]:
@@ -122,98 +111,42 @@ def _author_patterns(authors: tuple[Person, ...]) -> list[tuple[int, re.Pattern[
     """Return the patterns of the name and the email of each author, with the number of the author."""
     patterns = []
     for number, person in enumerate(authors):
-        for regex in (_name_regex(person.first, person.last), _email_regex(person.email)):
+        for regex in (name_pattern(person.first.strip(), person.last.strip()), email_pattern(person.email.strip())):
             if regex:
                 patterns.append((number, re.compile(regex)))
     return patterns
-
-
-def _name_regex(first: str, last: str) -> str:
-    """Return a regex of the name in the forms First Last, Last, First, F. Last, and Last, F."""
-    given, family = _fold_name(first), _fold_name(last)
-    if not (given and family):
-        return WORD_BEFORE + _words(given or family) + WORD_AFTER if given or family else ""
-    family_words = _words(family)
-    forms = []
-    for given_words in dict.fromkeys((_words(given), _words(given.split()[0]))):
-        forms += [given_words + MIDDLE_INITIAL + r"\s" + family_words, family_words + r"\s?,\s?" + given_words]
-    if given[0].isalpha():
-        initial = re.escape(given[0])
-        forms += [initial + r"\." + MORE_INITIALS + r"\s?" + family_words, family_words + r"\s?,\s?" + initial + r"\."]
-    return WORD_BEFORE + "(?:" + "|".join(forms) + ")" + WORD_AFTER
-
-
-def _email_regex(email: str) -> str:
-    folded = _fold(email)[0].strip()
-    local, at, domain = folded.partition("@")
-    if not (local and at and domain) or " " in folded:
-        return ""
-    return EMAIL_BEFORE + re.escape(local) + r"\s?@\s?" + re.escape(domain) + EMAIL_AFTER
-
-
-def _fold_name(name: str) -> str:
-    """Fold a name of the author list, where LaTeX accents such as K{\\"a}stner stand for their letters."""
-    return _fold(LATEX_ACCENT.sub(r"\1", name).replace("{", "").replace("}", ""))[0].strip()
-
-
-def _words(folded: str) -> str:
-    return r"\s".join(map(re.escape, folded.split()))
-
-
-def _fold(text: str) -> tuple[str, Sequence[int]]:
-    """Return the text in lower case without accents and with single spaces, and the place of each character."""
-    if text.isascii() and not FOLDED_ASCII.search(text):
-        return text.lower(), range(len(text))
-    chars: list[str] = []
-    places: list[int] = []
-    for place, char in enumerate(text):
-        if char.isspace():
-            if chars and chars[-1] == " ":
-                continue
-            folded = " "
-        elif unicodedata.category(char) == "Sk":
-            # Old TeX fonts set an accent as a character of its own, as in Ka¨stner.
-            continue
-        else:
-            lower = char.lower()
-            folded = SPECIAL_LETTERS.get(lower) or "".join(
-                c for c in unicodedata.normalize("NFKD", lower) if not unicodedata.combining(c))
-        chars.extend(folded)
-        places.extend([place] * len(folded))
-    return "".join(chars), places
 
 
 def _matches(text: str, patterns: list[tuple[int, re.Pattern[str]]], separators: bool) -> list[tuple[int, int, int]]:
     """Return the number of the author and the span of each match, also with path separators read as spaces."""
     if not patterns:
         return []
-    readings = (text, PATH_SEPARATORS.sub(" ", text)) if separators else (text,)
+    readings = (text, FILE_NAME_SEPARATORS.sub(" ", text)) if separators else (text,)
     found = []
-    for reading in readings:
-        folded, places = _fold(reading)
+    for reading in map(FoldedText, readings):
         for number, pattern in patterns:
-            found += [(number, places[m.start()], places[m.end() - 1] + 1) for m in pattern.finditer(folded)]
+            found += [(number, reading.start(m.start()), reading.end(m.end())) for m in pattern.finditer(reading.folded)]
     return found
 
 
 def _values(document: pymupdf.Document) -> list[Value]:
     """Return the texts of the metadata, figures, images, comments, links, and embedded files of the PDF with their
     places."""
-    pages, figures = _first_pages(document)
+    pages = _first_pages(document)
     catalog = document.pdf_catalog()
     values = _document_values(document)
     for xref in range(1, document.xref_length()):
         keys = document.xref_get_keys(xref)
-        page, read = pages.get(xref), xref in figures
+        page = pages.get(xref)
         if "PTEX.FileName" in keys:
-            values.append(Value(FIGURE_FILE, _string(document, xref, "PTEX.FileName"), page, read))
+            values.append(Value(FIGURE_FILE, string_value(document, xref, "PTEX.FileName"), page))
         if "PTEX.InfoDict" in keys:
-            values += [Value(FIGURE_INFO.format(key=key), text, page, read)
-                       for key, text in _entries(document, xref, "PTEX.InfoDict")]
-        metadata = _reference(document, xref, "Metadata") if "Metadata" in keys and xref != catalog else 0
+            values += [Value(FIGURE_INFO.format(key=key), text, page)
+                       for key, text in string_entries(document, xref, "PTEX.InfoDict")]
+        metadata = referenced_xref(document, xref, "Metadata") if "Metadata" in keys and xref != catalog else 0
         if metadata:
             place = OBJECT_XMP.format(owner=_owner(document, xref))
-            values += [Value(place, text, page, read) for text in _xmp_texts(_stream(document, metadata))]
+            values += [Value(place, text, page) for text in _xmp_texts(stream_data(document, metadata))]
         if "Filter" in keys and document.xref_get_key(xref, "Filter")[1].strip("[] ") in ("/DCTDecode", "/JPXDecode"):
             for packet in XMP_PACKET.findall(document.xref_stream_raw(xref) or b""):
                 values += [Value(IMAGE_XMP, text, page) for text in _xmp_texts(packet)]
@@ -225,31 +158,40 @@ def _values(document: pymupdf.Document) -> list[Value]:
         info = document.embfile_info(name)
         values += [Value(FILE_NAME, text) for text in dict.fromkeys((name, info["filename"], info["ufilename"]))]
         values.append(Value(FILE_DESCRIPTION, info["description"]))
-    return [value for value in values if value.text.strip()]
+    read = _read_by_anonymity(document)
+    return [Value(value.place, value.text, value.page, value.text.strip() in read) for value in values
+            if value.text.strip()]
+
+
+def _read_by_anonymity(document: pymupdf.Document) -> set[str]:
+    """Return the texts outside the pages that the anonymity check matches the authors in, also line by line."""
+    try:
+        sources = PaperReader(document).embedded_sources()
+    except Exception:  # noqa: BLE001 - what the anonymity check cannot read, this check reports
+        return set()
+    return {line.strip() for source in sources for line in (source.text, *source.text.splitlines())}
 
 
 def _document_values(document: pymupdf.Document) -> list[Value]:
     """Return the entries of the document information and the texts of the XMP packet of the document."""
-    values = [Value(DOCUMENT_INFO.format(key=key), text, None, True) for key, text in _entries(document, -1, "Info")]
-    metadata = _reference(document, document.pdf_catalog(), "Metadata")
+    values = [Value(DOCUMENT_INFO.format(key=key), text) for key, text in string_entries(document, -1, "Info")]
+    metadata = referenced_xref(document, document.pdf_catalog(), "Metadata")
     if metadata:
         place = OBJECT_XMP.format(owner="the document")
-        values += [Value(place, text, None, True) for text in _xmp_texts(_stream(document, metadata))]
+        values += [Value(place, text) for text in _xmp_texts(stream_data(document, metadata))]
     return values
 
 
-def _first_pages(document: pymupdf.Document) -> tuple[dict[int, int], set[int]]:
-    """Return the first page of each page, figure, image, and annotation, and the figures that the pages reach."""
+def _first_pages(document: pymupdf.Document) -> dict[int, int]:
+    """Return the first page of each page, figure, image, and annotation."""
     pages: dict[int, int] = {}
-    figures: set[int] = set()
     for number, page in enumerate(document, start=1):
         forms = [item[0] for item in document.get_page_xobjects(number - 1)]
-        figures.update(forms)
         images = [item[0] for item in document.get_page_images(number - 1, full=True)]
         annotations = [item[0] for item in page.annot_xrefs()]
         for xref in [page.xref, *forms, *images, *annotations]:
             pages.setdefault(xref, number)
-    return pages, figures
+    return pages
 
 
 def _annotation_values(document: pymupdf.Document, xref: int, page: int) -> list[Value]:
@@ -257,36 +199,14 @@ def _annotation_values(document: pymupdf.Document, xref: int, page: int) -> list
     subtype = document.xref_get_key(xref, "Subtype")[1]
     values = []
     if subtype in MARKUP:
-        values.append(Value(COMMENT_AUTHOR, _string(document, xref, "T"), page, True))
+        values.append(Value(COMMENT_AUTHOR, string_value(document, xref, "T"), page))
     if subtype == "/Link":
-        values.append(Value(LINK_TARGET, _string(document, xref, "A/URI"), page, True))
+        values.append(Value(LINK_TARGET, string_value(document, xref, "A/URI"), page))
         values += [Value(LINK_TARGET, name, page) for name in _file_names(document, xref, "A/F")]
     if subtype == "/FileAttachment":
         values += [Value(FILE_NAME, name, page) for name in _file_names(document, xref, "FS")]
-        values.append(Value(FILE_DESCRIPTION, _string(document, xref, "FS/Desc"), page))
+        values.append(Value(FILE_DESCRIPTION, string_value(document, xref, "FS/Desc"), page))
     return values
-
-
-def _string(document: pymupdf.Document, xref: int, key: str) -> str:
-    kind, value = document.xref_get_key(xref, key)
-    return value if kind == "string" else ""
-
-
-def _reference(document: pymupdf.Document, xref: int, key: str) -> int:
-    kind, value = document.xref_get_key(xref, key)
-    return int(value.split()[0]) if kind == "xref" else 0
-
-
-def _entries(document: pymupdf.Document, xref: int, key: str) -> list[tuple[str, str]]:
-    """Return the string entries of the dictionary at the key, held in the object or referenced from it."""
-    kind, value = document.xref_get_key(xref, key)
-    if kind == "xref":
-        names = document.xref_get_keys(int(value.split()[0]))
-    elif kind == "dict":
-        names = DICT_NAME.findall(value)
-    else:
-        return []
-    return [(name, text) for name in dict.fromkeys(names) if (text := _string(document, xref, f"{key}/{name}"))]
 
 
 def _file_names(document: pymupdf.Document, xref: int, key: str) -> list[str]:
@@ -296,7 +216,7 @@ def _file_names(document: pymupdf.Document, xref: int, key: str) -> list[str]:
         return [value]
     if kind == "null":
         return []
-    return list(dict.fromkeys(_string(document, xref, f"{key}/{name}") for name in ("UF", "F", "DOS", "Mac", "Unix")))
+    return list(dict.fromkeys(string_value(document, xref, f"{key}/{name}") for name in ("UF", "F", "DOS", "Mac", "Unix")))
 
 
 def _owner(document: pymupdf.Document, xref: int) -> str:
@@ -308,27 +228,9 @@ def _owner(document: pymupdf.Document, xref: int) -> str:
     return "a PDF object"
 
 
-def _stream(document: pymupdf.Document, xref: int) -> bytes:
-    """Return the data of a stream without a filter or in FlateDecode, at most STREAM_LIMIT bytes of it."""
-    raw = document.xref_stream_raw(xref) or b""
-    kind, value = document.xref_get_key(xref, "Filter")
-    if kind == "null":
-        return raw[:STREAM_LIMIT]
-    if value.strip("[] ") != "/FlateDecode":
-        return b""
-    try:
-        return zlib.decompressobj().decompress(raw, STREAM_LIMIT)
-    except zlib.error:
-        return b""
-
-
-def _xmp_texts(data: bytes) -> list[str]:
-    """Return the text values and the attribute values of an XMP packet, without its syntax attributes."""
-    text = data.decode("utf-16" if data[:2] in (b"\xfe\xff", b"\xff\xfe") else "utf-8", "replace")
-    values = XML_TEXT.findall(text)
-    values += [double or single for name, double, single in XML_ATTRIBUTE.findall(text)
-               if name not in XMP_SYNTAX and not name.startswith("xmlns")]
-    return [html.unescape(value).strip() for value in values]
+def _xmp_texts(packet: bytes) -> list[str]:
+    """Return the text values and the attribute values of an XMP packet."""
+    return xmp_values(packet)[0].splitlines()
 
 
 def _value_findings(values: list[Value], patterns: list[tuple[int, re.Pattern[str]]]) -> list[Finding]:
@@ -350,7 +252,7 @@ def _value_findings(values: list[Value], patterns: list[tuple[int, re.Pattern[st
 
 def _hit(value: Value, patterns: list[tuple[int, re.Pattern[str]]]) -> tuple[str, object, str] | None:
     """Return the code, the group key, and the evidence of what a value reveals, or None if it reveals nothing new."""
-    if not value.read_by_sigsoft:
+    if not value.read_by_anonymity:
         match = next(iter(_matches(value.text, patterns, True)), None)
         if match:
             number, start, end = match
@@ -359,18 +261,18 @@ def _hit(value: Value, patterns: list[tuple[int, re.Pattern[str]]]) -> tuple[str
     comment = value.place == COMMENT_AUTHOR and _is_name(value.text)
     if not (home or comment):
         return None
-    # The SIGSOFT checker reports an author match in this value, and it reads only a figure path with separators.
-    if value.read_by_sigsoft and _matches(value.text, patterns, value.place == FIGURE_FILE):
+    # The anonymity check reports an author match in this value, and it reads only a figure path with separators.
+    if value.read_by_anonymity and _matches(value.text, patterns, value.place == FIGURE_FILE):
         return None
     if home:
         return "home-folder", home["user"].strip().casefold(), _around(value.text, home.start(), home.end())
-    return "comment-author", _fold(value.text)[0].strip(), " ".join(value.text.split())
+    return "comment-author", fold(value.text), " ".join(value.text.split())
 
 
 def _first_page_findings(document: pymupdf.Document, values: list[Value], patterns: list[tuple[int, re.Pattern[str]]],
                          funding: bool) -> list[Finding]:
     """Return a finding for a funding statement, for the ORCID iDs outside a link, and for the emails at a domain with
-    a hyphen on the first page. An email of an author of the paper is left to the SIGSOFT checker."""
+    a hyphen on the first page. An email of an author of the paper is left to the anonymity check."""
     if not len(document):
         return []
     text = " ".join(document[0].get_text().split())
@@ -401,9 +303,8 @@ def _home_folder(text: str) -> re.Match[str] | None:
 
 
 def _is_name(text: str) -> bool:
-    """Return True if the text holds a letter and none of the placeholder words of the SIGSOFT checker."""
-    words = [re.sub(r"\d+$", "", word) for word in re.split(r"[\W_]+", text.lower())]
-    return any(c.isalpha() for c in text) and not any(word and PLACEHOLDER.fullmatch(word) for word in words)
+    """Return True if the text holds a letter and is no placeholder of the anonymity check."""
+    return any(c.isalpha() for c in text) and not is_placeholder(text)
 
 
 def _revision_findings(document: pymupdf.Document, pdf: Path,

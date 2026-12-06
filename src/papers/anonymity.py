@@ -683,7 +683,7 @@ class PaperReader:
 
     def info(self, key: str) -> str:
         """Return an entry of the document information, or an empty text."""
-        return _string(self.document, -1, f"Info/{key}")
+        return string_value(self.document, -1, f"Info/{key}")
 
     def metadata_authors(self) -> list[Source]:
         """Return the Author of the document information, the creators of the XMP, and the authors of the figures."""
@@ -693,7 +693,7 @@ class PaperReader:
 
     def embedded_sources(self) -> list[Source]:
         """Return the document information, the XMP, the figure metadata and file names, and the annotations."""
-        sources = [source for key, text in _entries(self.document, -1, "Info")
+        sources = [source for key, text in string_entries(self.document, -1, "Info")
                    for source in _sources(INFO, f"document information {key}", None, [text])]
         xmp_text = self.xmp()[0]
         if xmp_text.strip():
@@ -712,7 +712,7 @@ class PaperReader:
         if self._xmp is None:
             self._xmp = ("", [])
             try:
-                metadata = _reference(self.document, self.document.pdf_catalog(), "Metadata")
+                metadata = referenced_xref(self.document, self.document.pdf_catalog(), "Metadata")
                 if metadata:
                     self._xmp = xmp_values(stream_data(self.document, metadata))
             except Exception as exc:  # noqa: BLE001 - damaged metadata must not hide the rest of the PDF
@@ -743,14 +743,14 @@ class PaperReader:
             if xref in seen or document.xref_get_key(xref, "Subtype")[1] != "/Form":
                 continue
             seen.append(xref)
-            for key, text in _entries(document, xref, "PTEX.InfoDict"):
+            for key, text in string_entries(document, xref, "PTEX.InfoDict"):
                 label = f"figure metadata (PTEX.InfoDict {key})"
                 sources += _sources(FIGURE_INFO, label, number, [text])
                 if key == "Author":
                     authors += _sources(FIGURE_INFO, label, number, [text])
             sources += _sources(FIGURE_FILE, "figure file name (PTEX.FileName)", number,
-                                [_string(document, xref, "PTEX.FileName")])
-            metadata = _reference(document, xref, "Metadata")
+                                [string_value(document, xref, "PTEX.FileName")])
+            metadata = referenced_xref(document, xref, "Metadata")
             if metadata:
                 text, creators = xmp_values(stream_data(document, metadata))
                 sources += _sources(XMP, "figure XMP metadata", number, [text])
@@ -779,10 +779,10 @@ def _annotation_sources(document: pymupdf.Document, xref: int, page: int) -> lis
     subtype = document.xref_get_key(xref, "Subtype")[1]
     found = []
     if subtype == "/Link" and document.xref_get_key(xref, "A/S")[1] == "/URI":
-        found += _sources(ANNOTATION, "link target", page, [_string(document, xref, "A/URI")])
-    found += _sources(ANNOTATION, "annotation text", page, [_string(document, xref, "Contents")])
+        found += _sources(ANNOTATION, "link target", page, [string_value(document, xref, "A/URI")])
+    found += _sources(ANNOTATION, "annotation text", page, [string_value(document, xref, "Contents")])
     if subtype in MARKUP:
-        found += _sources(ANNOTATION, "annotation author", page, [_string(document, xref, "T")])
+        found += _sources(ANNOTATION, "annotation author", page, [string_value(document, xref, "T")])
     return found
 
 
@@ -791,7 +791,7 @@ def _resources_owner(document: pymupdf.Document, xref: int) -> int:
     for _ in range(64):
         if document.xref_get_key(xref, "Resources")[0] != "null":
             return xref
-        parent = _reference(document, xref, "Parent")
+        parent = referenced_xref(document, xref, "Parent")
         if not parent:
             return 0
         xref = parent
@@ -810,20 +810,17 @@ def _xobjects(document: pymupdf.Document, owner: int) -> list[int]:
 
 def string_value(document: pymupdf.Document, xref: int, key: str) -> str:
     """Return the text of a string entry of an object, or an empty text for an entry of another type."""
-    return _string(document, xref, key)
-
-
-def _string(document: pymupdf.Document, xref: int, key: str) -> str:
     kind, value = document.xref_get_key(xref, key)
     return value if kind == "string" else ""
 
 
-def _reference(document: pymupdf.Document, xref: int, key: str) -> int:
+def referenced_xref(document: pymupdf.Document, xref: int, key: str) -> int:
+    """Return the object number that an entry refers to, or 0 for an entry of another type."""
     kind, value = document.xref_get_key(xref, key)
     return int(value.split()[0]) if kind == "xref" else 0
 
 
-def _entries(document: pymupdf.Document, xref: int, key: str) -> list[tuple[str, str]]:
+def string_entries(document: pymupdf.Document, xref: int, key: str) -> list[tuple[str, str]]:
     """Return the string entries of the dictionary at the key, held in the object or referenced from it."""
     kind, value = document.xref_get_key(xref, key)
     if kind == "xref":
@@ -832,7 +829,7 @@ def _entries(document: pymupdf.Document, xref: int, key: str) -> list[tuple[str,
         names = DICT_NAME.findall(value)
     else:
         return []
-    return [(name, text) for name in dict.fromkeys(names) if (text := _string(document, xref, f"{key}/{name}"))]
+    return [(name, text) for name in dict.fromkeys(names) if (text := string_value(document, xref, f"{key}/{name}"))]
 
 
 def stream_data(document: pymupdf.Document, xref: int) -> bytes:

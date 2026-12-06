@@ -9,11 +9,10 @@ import pikepdf
 import pymupdf
 import pytest
 
-from peercheck import tools
 from peercheck.findings import Severity
 from peercheck.inputs import read_people
 from peercheck.models import Paper, Person
-from peercheck.papers import embedded_identity, sigsoft
+from peercheck.papers import anonymity, embedded_identity
 from peercheck.profile import load
 
 FIXTURES = Path(__file__).parent / "fixtures" / "identity"
@@ -28,8 +27,6 @@ CLEAN = sorted((SAMPLES / "papers").glob("*.pdf")) + sorted(p for p in PAPERS.gl
 XMP_CREATOR = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
                '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator><rdf:Seq>'
                '<rdf:li>{name}</rdf:li></rdf:Seq></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>')
-needs_jar = pytest.mark.skipif(not shutil.which("java") or not tools.submission_checker().is_file(),
-                               reason="needs Java and the bundled jar")
 
 
 def run(pdf: str | Path, *authors: Person, profile=PROFILE) -> list:
@@ -74,7 +71,7 @@ def show_figure(document: pymupdf.Document, page: pymupdf.Page, keys: dict[str, 
 
 
 @pytest.mark.parametrize("authors", [(), (LENA,)])
-def test_figure_in_a_home_folder_gives_a_warning_and_leaves_its_author_to_the_sigsoft_checker(authors):
+def test_figure_in_a_home_folder_gives_a_warning_and_leaves_its_author_to_the_anonymity_check(authors):
     found = run("figure-author-home", *authors)
     assert summary(found) == {("identity.home-folder", WARNING, "/Users/lbrandt/paper/figures/pipeline.pdf")}
     assert found[0].page == 1
@@ -95,7 +92,7 @@ def test_comment_authors_are_warnings_without_an_author_list_except_placeholders
                                                ("identity.comment-author", WARNING, "lbrandt")}
 
 
-def test_comment_by_an_author_of_the_paper_is_left_to_the_sigsoft_checker():
+def test_comment_by_an_author_of_the_paper_is_left_to_the_anonymity_check():
     found = run("comment-authors", LENA)
     assert summary(found) == {("identity.comment-author", WARNING, "lbrandt")}
     assert found[0].page == 1
@@ -136,7 +133,7 @@ def test_author_removed_from_the_document_metadata_by_an_incremental_save_is_an_
     assert "the document metadata of an earlier revision" in found[0].message
 
 
-def test_author_name_that_the_final_revision_still_shows_is_left_to_the_sigsoft_checker(tmp_path):
+def test_author_name_that_the_final_revision_still_shows_is_left_to_the_anonymity_check(tmp_path):
     pdf = write_pdf(tmp_path / "named.pdf", lambda document, page: page.insert_text((72, 100), "Lena Brandt"))
     with pymupdf.open(pdf) as document:
         document.set_metadata({"title": "Order-Dependent Flaky Tests"})
@@ -163,7 +160,7 @@ def test_anonymous_paper_with_placeholders_and_an_anonymized_artifact_gives_no_f
     assert run("anonymous-artifact", LENA) == []
 
 
-def test_author_in_the_page_text_and_the_document_metadata_is_left_to_the_sigsoft_checker():
+def test_author_in_the_page_text_and_the_document_metadata_is_left_to_the_anonymity_check():
     pdf = SAMPLES / "papers" / "conf2027-paper3.pdf"
     with pymupdf.open(pdf) as document:
         assert document.metadata["author"] == "Lena Brandt"
@@ -229,7 +226,7 @@ def test_metadata_stream_is_read_only_up_to_the_stream_limit(tmp_path):
         xref = page.insert_image(pymupdf.Rect(72, 100, 144, 172), pixmap=pixmap)
         metadata = document.get_new_xref()
         document.update_object(metadata, "<< /Type /Metadata /Subtype /XML >>")
-        padding = " " * embedded_identity.STREAM_LIMIT
+        padding = " " * anonymity.STREAM_LIMIT
         document.update_stream(metadata, (padding + XMP_CREATOR.format(name="Lena Brandt")).encode())
         document.xref_set_key(xref, "Metadata", f"{metadata} 0 R")
 
@@ -250,13 +247,13 @@ def test_figure_that_no_page_shows_is_checked_for_author_names(tmp_path):
     assert run(pdf) == []
 
 
-def test_figure_author_on_a_page_is_left_to_the_sigsoft_checker(tmp_path):
+def test_figure_author_on_a_page_is_left_to_the_anonymity_check(tmp_path):
     pdf = write_pdf(tmp_path / "shown.pdf",
                     lambda document, page: show_figure(document, page, {"PTEX.InfoDict": "<< /Author (Lena Brandt) >>"}))
     assert run(pdf, LENA) == []
 
 
-def test_home_folder_named_after_an_author_is_left_to_the_sigsoft_checker(tmp_path):
+def test_home_folder_named_after_an_author_is_left_to_the_anonymity_check(tmp_path):
     path = "/home/lena_brandt/paper/plot.pdf"
     pdf = write_pdf(tmp_path / "home.pdf", lambda document, page: show_figure(
         document, page, {"PTEX.FileName": pymupdf.get_pdf_str(path)}))
@@ -300,7 +297,7 @@ def test_shared_relative_and_web_folders_are_no_home_folder(tmp_path, path):
     "Lena Brandt", "Brandt, Lena", "L. Brandt", "Brandt, L.", "Lena M. Brandt", "LENA BRANDT", "Lëna Brandt",
     "lena.brandt@uni-nowhere.edu",
 ])
-def test_author_name_and_email_match_in_the_forms_of_the_sigsoft_checker(tmp_path, text):
+def test_author_name_and_email_match_in_the_forms_of_the_anonymity_check(tmp_path, text):
     found = run(write_pdf(tmp_path / "name.pdf", described(text)), LENA)
     assert summary(found) == {("identity.author", ERROR, text)}
 
@@ -308,20 +305,6 @@ def test_author_name_and_email_match_in_the_forms_of_the_sigsoft_checker(tmp_pat
 @pytest.mark.parametrize("text", ["Lena", "Brandt", "Lena Brandtner", "Magdalena Brandt", "Helena Brandt"])
 def test_part_of_a_name_or_a_longer_name_is_no_author_match(tmp_path, text):
     assert run(write_pdf(tmp_path / "name.pdf", described(text)), LENA) == []
-
-
-@pytest.mark.parametrize(("text", "folded", "places"), [
-    ("Lena Brandt", "lena brandt", list(range(11))),
-    ("Lena \t BRANDT", "lena brandt", [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12]),
-    ("Lena  Brandt", "lena brandt", [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11]),
-    ("Lena\tBrandt", "lena brandt", list(range(11))),
-    ("Ka^stner`", "kastner", [0, 1, 3, 4, 5, 6, 7]),
-    ("Kästner", "kastner", list(range(7))),
-    ("Straße", "strasse", [0, 1, 2, 3, 4, 4, 5]),
-])
-def test_text_is_folded_to_lower_case_without_accents_and_each_character_keeps_its_place(text, folded, places):
-    result, where = embedded_identity._fold(text)
-    assert (result, list(where)) == (folded, places)
 
 
 @pytest.mark.parametrize("text", ["Jürgen König", "Jurgen Konig", "J. König"])
@@ -440,11 +423,11 @@ def test_orcid_number_whose_record_only_a_later_page_links_is_a_warning(tmp_path
     assert [(f.check, f.page) for f in found] == [("identity.orcid", 1)]
 
 
-def test_orcid_number_inside_a_link_of_the_text_is_left_to_the_sigsoft_checker(tmp_path):
+def test_orcid_number_inside_a_link_of_the_text_is_left_to_the_anonymity_check(tmp_path):
     assert run(write_pdf(tmp_path / "orcid.pdf", shown("https://orcid.org/0000-0002-1825-0097"))) == []
 
 
-def test_orcid_number_under_a_link_to_its_record_is_left_to_the_sigsoft_checker(tmp_path):
+def test_orcid_number_under_a_link_to_its_record_is_left_to_the_anonymity_check(tmp_path):
     def linked(document, page):
         page.insert_text((72, 100), "0000-0002-1825-0097")
         page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 90, 200, 104),
@@ -460,12 +443,12 @@ def test_email_at_a_domain_with_a_hyphen_on_the_first_page_is_an_error():
     assert found[0].message == "Email address on the first page"
 
 
-def test_email_of_an_author_of_the_paper_is_left_to_the_sigsoft_checker():
+def test_email_of_an_author_of_the_paper_is_left_to_the_anonymity_check():
     assert run("email-hyphen-domain", LENA) == []
 
 
 @pytest.mark.parametrize("text", ["anonymous@uni-nowhere.edu", "lena.brandt@nowhere.edu", "uni-nowhere.edu"])
-def test_placeholder_email_and_email_that_the_sigsoft_checker_reads_are_no_finding(tmp_path, text):
+def test_placeholder_email_and_email_that_the_anonymity_check_reads_are_no_finding(tmp_path, text):
     assert run(write_pdf(tmp_path / "email.pdf", shown(text))) == []
 
 
@@ -507,20 +490,26 @@ def test_group_of_emails_at_a_domain_with_a_hyphen_is_an_error(tmp_path):
     assert summary(found) == {("identity.email", ERROR, "{lena.brandt, omar.haddad}@uni-nowhere.edu")}
 
 
-@needs_jar
-def test_no_value_is_reported_by_both_this_check_and_the_sigsoft_checker(tmp_path):
-    papers = []
+def test_author_in_a_link_target_that_the_anonymity_check_skips_is_an_error(tmp_path):
+    def link_without_action_type(document, page):
+        page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 90, 200, 104),
+                          "uri": "https://nowhere.edu/~lena.brandt/tool"})
+        document.xref_set_key(page.annot_xrefs()[0][0], "A/S", "null")
+
+    pdf = write_pdf(tmp_path / "link.pdf", link_without_action_type)
+    assert not [f for f in anonymity.check(Paper(1, pdf, "", (LENA,)), PROFILE) if "brandt" in f.evidence]
+    assert summary(run(pdf, LENA)) == {("identity.author", ERROR, "https://nowhere.edu/~lena.brandt/tool")}
+
+
+def test_no_value_is_reported_by_both_this_check_and_the_anonymity_check(tmp_path):
     cases = ("figure-author-home", "comment-authors", "earlier-revision", "jpeg-xmp", "email-hyphen-domain",
              "orcid-number", "document-home-folder")
-    for number, case in enumerate(cases, start=1):
-        copy = tmp_path / f"conf-paper{number}.pdf"
-        shutil.copy(FIXTURES / f"{case}.pdf", copy)
-        papers.append(Paper(number, copy, "", (LENA,)))
-    jar = sigsoft.check_batch(papers, PROFILE, tmp_path)
-    for paper in papers:
-        theirs = " ".join(f.evidence for f in jar[paper.paper_id])
+    reported = set()
+    for case in cases:
+        paper = Paper(1, FIXTURES / f"{case}.pdf", "", (LENA,))
+        theirs = anonymity.check(paper, PROFILE)
+        reported |= {f.evidence for f in theirs}
         for finding in embedded_identity.check(paper, PROFILE, tmp_path):
-            assert not any(value in theirs for value in finding.evidence.split(" | "))
-    reported = {f.evidence for f in jar[1] + jar[2]}
+            assert not any(value in f.evidence for f in theirs for value in finding.evidence.split(" | "))
     assert "Lena Brandt (figure metadata (PTEX.InfoDict Author))" in reported
     assert "Lena Brandt (annotation author)" in reported
