@@ -40,6 +40,8 @@ _PACKAGE = Path(__file__).resolve().parent
 PROFILES = _PACKAGE / "templates" if (_PACKAGE / "templates").is_dir() else _PACKAGE.parent / "templates"
 # Options of the checks that hold a list of strings.
 LIST_OPTIONS = {"anonymity": ("allowed_hosts",), "hidden_text": ("extra_phrases",)}
+# The settings that decide between two readings of a batch and therefore take true or false and nothing else.
+SWITCH_OPTIONS = {"anonymity": ("required",)}
 
 
 class ProfileError(ValueError):
@@ -224,6 +226,9 @@ def _check_options(name: str, options: Any, where: str) -> dict[str, Any]:
         raise ProfileError(f"{where} must hold settings or nothing; a # before the key {name} turns the check off")
     if "enabled" in options:
         raise ProfileError(f"{where}.enabled is no setting; a # before the key {name} turns the check off")
+    for option in SWITCH_OPTIONS.get(name, ()):
+        if options.get(option) is not None and not isinstance(options[option], bool):
+            raise ProfileError(f"{where}.{option} must be true or false")
     lists = {option: list(strings(options[option], f"{where}.{option}"))
              for option in LIST_OPTIONS.get(name, ()) if option in options}
     return {**options, **lists}

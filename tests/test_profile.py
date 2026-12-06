@@ -271,3 +271,18 @@ def test_earlier_key_beside_the_settings_of_the_anonymity_check_keeps_the_settin
     path = tmp_path / "earlier.yaml"
     path.write_text("checks:\n  sigsoft:\n  anonymity:\n    flag_acknowledgments: false\n", encoding="utf-8")
     assert profile.load(str(path)).options("anonymity") == {"flag_acknowledgments": False}
+
+
+@pytest.mark.parametrize("value", ["yes please", 1, 0, "[true]"])
+def test_required_of_the_anonymity_check_takes_only_true_or_false(tmp_path, value):
+    path = tmp_path / "venue.yaml"
+    path.write_text(f"checks:\n  anonymity:\n    required: {value}\n", encoding="utf-8")
+    with pytest.raises(profile.ProfileError, match="checks.anonymity.required must be true or false"):
+        profile.load(str(path))
+
+
+@pytest.mark.parametrize(("line", "value"), [("required: true", True), ("required: false", False), ("", None)])
+def test_required_of_the_anonymity_check_is_true_false_or_left_to_the_batch(tmp_path, line, value):
+    path = tmp_path / "venue.yaml"
+    path.write_text(f"checks:\n  anonymity:\n    flag_acknowledgments: true\n    {line}\n", encoding="utf-8")
+    assert profile.load(str(path)).options("anonymity").get("required") is value

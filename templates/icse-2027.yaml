@@ -37,6 +37,8 @@ checks:
     # (tests/fixtures/density/template-ieee.pdf).
     template_characters: 6422
   anonymity:
+    # The findings stay errors and warnings, also for a batch in which most papers name their authors.
+    required: true
     allowed_hosts: [anonymous.4open.science, zenodo.org, figshare.com, osf.io, doi.org]
     flag_acknowledgments: true
   hidden_text:

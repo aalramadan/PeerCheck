@@ -47,6 +47,8 @@ checks:
   anonymity:                                        # the anonymity check; a venue whose reviews are not anonymous turns it off
     # Runs with it: author names and home folders hidden in the PDF, and a funding statement, an ORCID iD, and an
     # email address on the first page.
+    # required: true                                # default read from the PDFs: true keeps every finding, false gives each finding as a note
+    # Without the line, the findings become notes where two thirds of 20 or more papers name their authors.
     flag_acknowledgments: true                      # default true: report an acknowledgments section and a funding statement on the first page
     # allowed_hosts: [anonymous.4open.science, zenodo.org, figshare.com, osf.io, doi.org]   # default none: hosts that links may name
   hidden_text:                                      # the hidden-text check

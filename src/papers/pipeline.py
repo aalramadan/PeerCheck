@@ -62,6 +62,14 @@ PAPER_SECONDS = 900
 FORMAT_CODES = ("layout.", "fonts.", "margins.")
 # The fewest papers of a batch for a note on a rule that most papers break or on the papers that are longer than most.
 MIN_BATCH = 20
+# The findings that show an author on the pages of a paper. A batch in which two thirds of the papers hold one comes
+# from a venue whose reviews are not anonymous: of 120 public papers that print their authors, 97 hold one without
+# an authors file and all 120 with one.
+NAMED_AUTHOR_CODES = {"anonymity.author-revealing-email", "anonymity.possibly-identity-revealing-data",
+                      "identity.email"}
+NAMED_SHARE = 2 / 3
+# The anonymity findings that say nothing about the authors and keep their severity in such a batch.
+APART_FROM_AUTHORS = {"anonymity.wrong-template", "anonymity.error", "identity.error"}
 # The part of the papers that share the most common length before that length reads as the page limit of the venue,
 # and the largest part of the papers that may be longer.
 COMMON_LENGTH, LONGER = 0.3, 0.1
@@ -172,7 +180,7 @@ def run_papers(pdf_folder: Path, profile: Profile, submissions: Path | None = No
             if profile.format.main_pages is None:
                 notes += _longer_than_most(results)
     failed = _failed_on_every_paper(results)
-    notes += _misfit_notes(results) + [note for _name, note in failed]
+    notes += _named_authors(results, profile) + _misfit_notes(results) + [note for _name, note in failed]
     return PapersRun(list(results.values()), titles, found.numbered, found.duplicates, names,
                      sorted(set(titles) - set(found.papers)), notes, [name for name, _note in failed])
 
@@ -359,6 +367,29 @@ def _longer_than_most(results: dict[int, PaperResult]) -> list[str]:
     note = (f"The template sets no page limit. {count} of the {len(lengths)} papers have {common} pages of main "
             f"text, and the {len(longer)} longer ones carry a warning. Set main_pages in a template to check the "
             "limit of the venue.")
+    return [note]
+
+
+def _named_authors(results: dict[int, PaperResult], profile: Profile) -> list[str]:
+    """Turn the anonymity findings into notes for a batch in which most papers name their authors, with a note.
+
+    The setting required of the anonymity check decides in place of the batch: true keeps every finding and false
+    gives notes."""
+    required = profile.options("anonymity").get("required")
+    named = sum(1 for result in results.values() if any(f.check in NAMED_AUTHOR_CODES for f in result.findings))
+    from_batch = required is None and len(results) >= MIN_BATCH and named >= NAMED_SHARE * len(results)
+    if required or not (from_batch or required is False):
+        return []
+    for result in results.values():
+        result.findings = [
+            dataclasses.replace(f, severity=Severity.INFO)
+            if f.check.startswith(("anonymity.", "identity.")) and f.check not in APART_FROM_AUTHORS else f
+            for f in result.findings]
+    if not from_batch:
+        return []
+    note = (f"{named} of the {len(results)} papers name their authors. PeerCheck therefore reads the reviews of "
+            "this venue as not anonymous and gives the findings of the anonymity check as notes. The line "
+            "required: true under anonymity in a template keeps them as errors and warnings.")
     return [note]
 
 

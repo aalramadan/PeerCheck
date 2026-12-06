@@ -45,6 +45,8 @@ checks:
     # and anonymous options and continuous text (tests/fixtures/density/template-acmsmall.pdf).
     template_characters: 4234
   anonymity:
+    # The findings stay errors and warnings, also for a batch in which most papers name their authors.
+    required: true
     allowed_hosts: [anonymous.4open.science, zenodo.org, figshare.com, osf.io, doi.org]
     # The call encourages authors to omit acknowledgments.
     flag_acknowledgments: true

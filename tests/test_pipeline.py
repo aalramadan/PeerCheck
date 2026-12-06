@@ -1,5 +1,6 @@
 """Tests of the paper pipeline: which checks run under the keys of the template and the command line."""
 
+import dataclasses
 import os
 import shutil
 import time
@@ -419,3 +420,52 @@ def test_pdfs_without_a_paper_number_stop_a_run_that_names_the_papers_by_number(
     authors.write_text("paper,first,last\n1,Ada,Example\n", encoding="utf-8")
     with pytest.raises(inputs.InputError, match=r"1 PDF\(s\) hold no paper number in their names, such as notes.pdf"):
         pipeline.run_papers(pdfs, profile.load("icse-2027"), authors=authors, checks=["hidden-text"])
+
+
+def _run_with_named_authors(tmp_path, monkeypatch, named, papers=21, **anonymity_options):
+    """Run the anonymity check on a batch whose first papers show an author email and an identifying link."""
+    def fixed(paper, venue, folder):
+        if paper.paper_id > named:
+            return [Finding("anonymity.wrong-template", Severity.ERROR, "made-up")]
+        return [Finding("anonymity.author-revealing-email", Severity.ERROR, "made-up"),
+                Finding("anonymity.identity-link", Severity.WARNING, "made-up")]
+
+    monkeypatch.setitem(pipeline.SINGLE_CHECKS, "anonymity", fixed)
+    monkeypatch.setattr(pipeline, "COMPANION_CHECKS", {})
+    monkeypatch.setattr(pipeline, "_pool", lambda papers: pipeline._SameProcess())
+    venue = profile.load("icse-2027")
+    venue = dataclasses.replace(venue, checks={**venue.checks, "anonymity": anonymity_options})
+    pdfs = _hidden_text_papers(tmp_path, *["h01-white.pdf"] * papers)
+    run = pipeline.run_papers(pdfs, venue, checks=["anonymity"])
+    return run, {(f.check, f.severity) for result in run.results for f in result.findings}
+
+
+def test_batch_in_which_most_papers_name_their_authors_gets_the_anonymity_findings_as_notes(tmp_path, monkeypatch):
+    run, found = _run_with_named_authors(tmp_path, monkeypatch, named=14)
+    assert found == {("anonymity.author-revealing-email", Severity.INFO), ("anonymity.identity-link", Severity.INFO),
+                     ("anonymity.wrong-template", Severity.ERROR)}
+    note = ("14 of the 21 papers name their authors. PeerCheck therefore reads the reviews of this venue as not "
+            "anonymous and gives the findings of the anonymity check as notes. The line required: true under "
+            "anonymity in a template keeps them as errors and warnings.")
+    assert run.notes == [note]
+
+
+def test_batch_in_which_fewer_than_two_thirds_of_the_papers_name_their_authors_keeps_its_errors(tmp_path,
+                                                                                                monkeypatch):
+    run, found = _run_with_named_authors(tmp_path, monkeypatch, named=13)
+    assert ("anonymity.author-revealing-email", Severity.ERROR) in found and run.notes == []
+
+
+def test_batch_of_fewer_than_twenty_papers_keeps_its_anonymity_errors(tmp_path, monkeypatch):
+    run, found = _run_with_named_authors(tmp_path, monkeypatch, named=19, papers=19)
+    assert ("anonymity.author-revealing-email", Severity.ERROR) in found and run.notes == []
+
+
+def test_template_that_requires_anonymity_keeps_the_errors_of_a_batch_that_names_its_authors(tmp_path, monkeypatch):
+    run, found = _run_with_named_authors(tmp_path, monkeypatch, named=21, required=True)
+    assert ("anonymity.author-revealing-email", Severity.ERROR) in found and run.notes == []
+
+
+def test_template_that_does_not_require_anonymity_gives_notes_for_every_batch(tmp_path, monkeypatch):
+    run, found = _run_with_named_authors(tmp_path, monkeypatch, named=1, papers=2, required=False)
+    assert ("anonymity.author-revealing-email", Severity.INFO) in found and run.notes == []
