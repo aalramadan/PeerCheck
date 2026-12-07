@@ -34,30 +34,28 @@ pip install git+https://github.com/aalramadan/PeerCheck.git          # install P
 ```
 
 PeerCheck requires no other program. Each check downloads what it needs at its first run and reuses the downloaded files
-in later runs. The paper checks, the conflict check, and the review checks of a reviews file with a `reviewer` column
-download DBLP. For retracted works, the paper checks also download the Retraction Watch data. From these two downloads,
-PeerCheck builds a local database in `~/.cache/peercheck`. The review checks download the models of the two AI detectors
-to `~/.cache/huggingface`. `peercheck --setup` downloads DBLP and the Retraction Watch data ahead of the first run.
+in later runs.
 
-Four environment variables adjust the downloads and the online lookups. Each takes effect once the shell exports it,
-such as with `export HF_TOKEN=<token>` before the run.
+```bash
+~/.cache/peercheck/     # a local database of DBLP and the Retraction Watch data of retracted works,
+                        # for the paper checks, the conflict check, and a reviews file with a reviewer column
+~/.cache/huggingface/   # the models of the two AI detectors, for the review checks
+```
 
-| Variable | Value | Effect |
-|---|---|---|
-| `HF_TOKEN` | Free [Hugging Face token](https://huggingface.co/settings/tokens) | Download of the EditLens model at the first review check |
-| `CROSSREF_MAILTO` | Email address sent to CrossRef, the database of DOIs | Three CrossRef queries per second in place of one |
-| `OPENALEX_KEY` | Free [OpenAlex key](https://openalex.org/rest-api) | 1,000 OpenAlex searches per day in place of 100 |
-| `PEERCHECK_OFFLINE` | `1` | No download and no online lookup |
+Four environment variables, exported before a run, adjust the downloads and the online lookups.
 
-References beyond the daily limit of OpenAlex searches receive their result in a run on a later day.
+```bash
+export HF_TOKEN=<token>          # Hugging Face token for the first download of the EditLens model
+export CROSSREF_MAILTO=<email>   # optional, an address sent to CrossRef, the database of DOIs, for 3 queries per second in place of 1
+export OPENALEX_KEY=<key>        # optional, 1,000 OpenAlex searches per day in place of 100, with later references on a later day
+export PEERCHECK_OFFLINE=1       # optional, no download and no online lookup, such as for submissions that must stay local;
+                                 # PeerCheck then uses only the files downloaded before and skips a check whose files are missing
+```
 
-Hugging Face releases the EditLens model only to accounts that accept its terms on its
+The [Hugging Face token](https://huggingface.co/settings/tokens) and the [OpenAlex key](https://openalex.org/rest-api) are
+free. Hugging Face releases the EditLens model only to accounts that accept its terms on its
 [model page](https://huggingface.co/pangram/editlens_roberta-large). Without the token or the accepted terms,
 PeerCheck skips EditLens.
-
-`PEERCHECK_OFFLINE=1` keeps every check on the local machine, such as for submissions that must not reach an online
-service. PeerCheck then uses only the files that `peercheck --setup` or an earlier run downloaded, such as DBLP and
-the detector models. It skips each check whose files are missing.
 
 ## 🐳 Docker
 
@@ -65,12 +63,9 @@ The image `ghcr.io/aalramadan/peercheck` contains PeerCheck and its requirements
 
 ```bash
 docker pull ghcr.io/aalramadan/peercheck   # pull or update the image
-alias peercheck='docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN -e CROSSREF_MAILTO -e OPENALEX_KEY -e PEERCHECK_OFFLINE ghcr.io/aalramadan/peercheck'  # run PeerCheck inside the container
+# run PeerCheck as the current user, with the four environment variables, on the current folder and its subfolders only
+alias peercheck='docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN -e CROSSREF_MAILTO -e OPENALEX_KEY -e PEERCHECK_OFFLINE ghcr.io/aalramadan/peercheck'
 ```
-
-The alias runs PeerCheck as the current user on the current folder and passes the four environment variables. The
-container reads no file outside this folder. Therefore, every input of a run lies in the current folder or in one of
-its subfolders.
 
 ## 📂 Input format
 
@@ -80,7 +75,7 @@ gives, since PeerCheck finds each file by its name.
 ```bash
 my-venue/
 ├── submissions/       # one PDF per paper, for the paper checks
-│   ├── paper1.pdf
+│   ├── paper1.pdf     # paper<N>.pdf, where N is the number in the paper column of the CSV files
 │   └── paper2.pdf
 ├── authors.csv        # the authors of each paper, for the anonymity check and the conflict check
 ├── committee.csv      # the committee members, for the conflict check
@@ -88,58 +83,59 @@ my-venue/
 └── reviews.csv        # the reviews, for the review checks
 ```
 
-Each PDF name ends with `paper` and the paper number, such as `paper12.pdf` for paper 12. The `paper` column of each CSV
-file contains the same number. This number links each PDF to the rows of its paper in the authors file, the submissions
-file, and the reviews file.
-
-Each CSV file has a header line and one row per entry. The authors file requires the columns `paper`, `first`, and
-`last`, the committee file `first` and `last`, the submissions file `paper` and `title`, and the reviews file only
-`paper`. Every other column is optional. The files of the same names in [`examples/`](examples/) serve as starting
-points. These samples show the columns of each file.
+Each CSV file has a header line and one row per entry, as in these samples and the files of the same names in
+[`examples/`](examples/).
 
 ```bash
-# authors.csv, as examples/authors.csv
-paper,first,last,email,affiliation
-1,Maria,Okafor,maria.okafor@lakeside.example,Lakeside Institute of Technology
+# authors.csv, one row per author of each paper
+# required paper, first, last; optional email, affiliation, dblp
+# dblp is the DBLP person ID, such as 12/3456 of https://dblp.org/pid/12/3456.html, or an ORCID iD
+paper,first,last,email,affiliation,dblp
+1,Maria,Okafor,maria.okafor@lakeside.example,Lakeside Institute of Technology,
 
-# committee.csv, as examples/committee.csv, with an optional dblp person ID
+# committee.csv, one row per committee member
+# required first, last; optional email, affiliation, dblp
 first,last,email,affiliation,dblp
 Paul,Meier,paul.meier@uni-nowhere.edu,University of Nowhere,
 
-# submissions.csv
+# submissions.csv, one row per paper
+# required paper, title
 paper,title
 1,A Study of Flaky Tests
 
-# reviews.csv, as examples/reviews.csv, here with the optional reviewer column
+# reviews.csv, one row per review
+# required paper; optional review (the review ID, such as A) and reviewer (the name of the reviewer)
+# with reviewer, the citation check also finds requests for works of the reviewers of the paper in DBLP
+# every further column is one field of the review form; fields for the committee alone, such as Comments for PC, stay unchecked
 paper,review,reviewer,Overall evaluation,Comments for authors
 1,A,Paul Meier,2,"The paper proposes ..."
 ```
 
-In the reviews file, `review` contains the ID of each review, such as A. Each further column is one field of the review
-form, such as a score or the comments for the authors. PeerCheck checks the text of every field except those meant for
-the committee, such as `Confidential comments` or `Comments for PC`. With a `reviewer` column, the citation check also
-matches the requested works against the DBLP records of the reviewers of the paper.
-
 ## 🚀 Usage
 
 ```bash
-cd my-venue   # enter the venue folder with the PDFs and the CSV files
-peercheck     # check everything that the folder contains
+cd my-venue   # enter the venue folder
+peercheck     # check every input of the folder and write the reports into it, with Ctrl+C to stop
 ```
 
-Without a command such as `--papers`, PeerCheck checks each input that the venue folder contains under its usual
-name. Each kind of input yields an HTML report and a CSV file in the venue folder, with one row per paper, review, or
-conflict. Their names are `papers-report`, `reviews-report`, and `conflicts-report`, each with the extensions `.html`
-and `.csv`.
+PeerCheck writes one report per kind of input, as an HTML page and a CSV file. A stopped run continues where it stopped
+once the command runs again.
+
+```bash
+my-venue/
+├── papers-report.html            # one row per paper
+├── papers-report.csv
+├── papers-report.resume.jsonl    # the saved result of each paper; a rerun checks only new or changed PDFs
+├── reviews-report.html           # one row per review
+├── reviews-report.csv
+├── reviews-report.resume.jsonl   # the saved result of each review; deleting a resume file starts the check over
+├── conflicts-report.html         # one row per conflict of interest
+└── conflicts-report.csv
+```
 
 Each finding in a report is an error (a broken rule of the venue, to check against the call for papers), a warning
 (a likely problem, to confirm in the PDF or the review), or an info note (context that requires no action). The run
 ends with the number of papers or reviews that need review, namely those with at least one error or warning.
-
-During the run, PeerCheck saves the result of each paper and of each review in a file next to the report, such as
-`papers-report.resume.jsonl`. Therefore, a run stopped with Ctrl+C continues where it stopped once the command runs
-again. A later run checks only the PDFs and the reviews that are new or changed. Deleting this file starts the check
-over from the first paper or review.
 
 ### Templates
 
@@ -163,8 +159,13 @@ and is passed by its name, such as `--template icse-2027`.
 | `icse-2027` | ICSE 2027 Research Track | IEEE, two columns, US Letter | 10 plus 2 for references |
 | `fse-2027` | FSE 2027 Research Track | ACM acmsmall, one column | 18 plus 4 for references |
 
-Each check has a key under `checks:` in the template and runs while the key is present. A `#` before the key and
-before each of its settings turns the check off.
+The tables of the checks name the key of each check under `checks:` in the template.
+
+```bash
+checks:
+  layout:          # the format check runs while its key is present
+  # hidden_text:   # a # before the key and before each of its settings turns the check off
+```
 
 #### Papers (`--papers`)
 
@@ -201,9 +202,7 @@ requests works of a reviewer of the same paper. Every other citation request rec
 | Conflicts of interest | `conflicts` | Co-authorship of the last three years, shared email domains and affiliations, and, once the template sets `advisor_papers`, likely advisors |
 
 A name that several DBLP authors bear yields only a possible co-authorship, the weakest kind of conflict. A DBLP
-person ID in the `dblp` column of the authors file or the committee file identifies such a person. The ID is the
-part `12/3456` of the address `https://dblp.org/pid/12/3456.html` of a DBLP profile. The column also accepts the
-full address or an ORCID iD.
+person ID in the `dblp` column of the authors file or the committee file identifies such a person.
 
 ### Examples
 
@@ -216,29 +215,25 @@ peercheck                          # check the papers, the reviews, and the conf
 peercheck --papers submissions/    # check only the PDFs, with --template, --authors, --submissions, and --out
 peercheck --reviews reviews.csv    # check only the reviews, with --template, --canaries, and --out
 peercheck --conflicts              # find only the conflicts of interest, with --template, --authors, --pc, and --out
-peercheck --canary submissions/    # plant a fictitious citation in a copy of each PDF
 peercheck --setup                  # download DBLP and the Retraction Watch data ahead of the first run
-peercheck --gui                    # open the browser interface
+peercheck --gui                    # open the browser interface at the address that PeerCheck prints, until Ctrl+C
+docker run --rm -p 127.0.0.1:8765:8765 -v peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui   # the same with Docker
 ```
 
-An option such as `--authors people.csv` names a file whose name differs from its usual name. With Docker, the
-browser interface requires a published port, as in `docker run --rm -p 127.0.0.1:8765:8765 -v
-peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui`. PeerCheck then prints the address to open in
-the browser. Ctrl+C stops the interface.
+An option such as `--authors people.csv` names a file whose name differs from its usual name.
 
 The planted citation detects reviews that a language model wrote from the PDF of the paper. `--canary` writes a copy of
 each PDF with a hidden instruction for a language model to open its review with a fictitious citation, such as
 "Following Miller et al. (2018), this paper ...". A review that contains the planted citation of its paper receives a
 warning. The check takes four steps.
 
-1. Check the original PDFs with `--papers`, since the hidden-text check reports the hidden instruction in every marked
-   copy.
-2. Run `--canary` on the folder of the original PDFs. It writes the marked copies to `marked/` and the key file
-   `canaries.csv` to the venue folder.
-3. Upload the marked copies to the submission system in place of the originals, before the reviewers download the
-   papers.
-4. Once the reviews arrive, run `--reviews`. It finds `canaries.csv` in the venue folder or in the folder of the reviews
-   file.
+```bash
+peercheck --papers submissions/   # 1. check the original PDFs, since the hidden-text check reports the instruction in each marked copy
+peercheck --canary submissions/   # 2. write the marked copies to marked/ and the key file canaries.csv to the venue folder
+                                  # 3. upload the marked copies to the submission system in place of the originals,
+                                  #    before the reviewers download the papers
+peercheck --reviews reviews.csv   # 4. once the reviews arrive, check them, with canaries.csv from the venue folder
+```
 
 > [!WARNING]
 > Keep the key file of `--canary` private, since it reveals the planted citation of each paper.
