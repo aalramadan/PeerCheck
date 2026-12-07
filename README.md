@@ -74,32 +74,35 @@ its subfolders.
 
 ## 📂 Input format
 
-The venue folder holds the PDFs and the CSV files that PeerCheck checks, each under its usual name.
+The inputs sit in one folder per venue, the venue folder, in this layout. Each file bears the name that the layout
+gives, since PeerCheck finds each file by its name.
 
-| Input | Usual name | Used by |
-|---|---|---|
-| Submission PDFs | The venue folder or a subfolder, such as `submissions/` | Paper checks |
-| Authors file | `authors.csv` | Anonymity check and conflict check |
-| Committee file | `pc.csv` or `committee.csv` | Conflict check |
-| Submissions file | `submissions.csv` | Title check of the format check |
-| Reviews file | `reviews.csv` | Review checks |
+```bash
+my-venue/
+├── submissions/       # one PDF per paper, for the paper checks
+│   ├── paper1.pdf
+│   └── paper2.pdf
+├── authors.csv        # the authors of each paper, for the anonymity check and the conflict check
+├── committee.csv      # the committee members, for the conflict check
+├── submissions.csv    # the title of each paper, for the format check
+└── reviews.csv        # the reviews, for the review checks
+```
 
-PDFs may have any names. The number after `paper` or `submission` in the name, such as 12 in `CONF_2027_paper_12.pdf`,
-becomes the paper number, as does a name of digits only, such as `12.pdf`. PeerCheck assigns a number to each remaining
-PDF. The planted citation of Examples skips these PDFs, since no review names their numbers.
+Each PDF name ends with `paper` and the paper number, such as `paper12.pdf` for paper 12. The `paper` column of each CSV
+file contains the same number. This number links each PDF to the rows of its paper in the authors file, the submissions
+file, and the reviews file.
 
-The other inputs are CSV files with a header and one row per entry. PeerCheck also accepts the column names of the
-exports of submission systems, such as `Submission #` and `First Name`. The authors file requires the columns
-`paper`, `first`, and `last`, the committee file `first` and `last`, the submissions file `paper` and `title`, and
-the reviews file only `paper`. Every other column is optional. The files of the same names in
-[`examples/`](examples/) serve as starting points. These samples show the columns of each file.
+Each CSV file has a header line and one row per entry. The authors file requires the columns `paper`, `first`, and
+`last`, the committee file `first` and `last`, the submissions file `paper` and `title`, and the reviews file only
+`paper`. Every other column is optional. The files of the same names in [`examples/`](examples/) serve as starting
+points. These samples show the columns of each file.
 
 ```bash
 # authors.csv, as examples/authors.csv
 paper,first,last,email,affiliation
 1,Maria,Okafor,maria.okafor@lakeside.example,Lakeside Institute of Technology
 
-# pc.csv or committee.csv, as examples/committee.csv, with an optional dblp person ID
+# committee.csv, as examples/committee.csv, with an optional dblp person ID
 first,last,email,affiliation,dblp
 Paul,Meier,paul.meier@uni-nowhere.edu,University of Nowhere,
 
