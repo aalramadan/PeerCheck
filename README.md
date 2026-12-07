@@ -72,6 +72,51 @@ The alias runs PeerCheck as the current user on the current folder and passes th
 container reads no file outside this folder. Therefore, every input of a run lies in the current folder or in one of
 its subfolders.
 
+## 📂 Input format
+
+The venue folder holds the PDFs and the CSV files that PeerCheck checks, each under its usual name.
+
+| Input | Usual name | Used by |
+|---|---|---|
+| Submission PDFs | The venue folder or a subfolder, such as `submissions/` | Paper checks |
+| Authors file | `authors.csv` | Anonymity check and conflict check |
+| Committee file | `pc.csv` or `committee.csv` | Conflict check |
+| Submissions file | `submissions.csv` | Title check of the format check |
+| Reviews file | `reviews.csv` | Review checks |
+
+PDFs may have any names. The number after `paper` or `submission` in the name, such as 12 in `CONF_2027_paper_12.pdf`,
+becomes the paper number, as does a name of digits only, such as `12.pdf`. PeerCheck assigns a number to each remaining
+PDF. The planted citation of Examples skips these PDFs, since no review names their numbers.
+
+The other inputs are CSV files with a header and one row per entry. PeerCheck also accepts the column names of the
+exports of submission systems, such as `Submission #` and `First Name`. The authors file requires the columns
+`paper`, `first`, and `last`, the committee file `first` and `last`, the submissions file `paper` and `title`, and
+the reviews file only `paper`. Every other column is optional. The files of the same names in
+[`examples/`](examples/) serve as starting points. These samples show the columns of each file.
+
+```bash
+# authors.csv, as examples/authors.csv
+paper,first,last,email,affiliation
+1,Maria,Okafor,maria.okafor@lakeside.example,Lakeside Institute of Technology
+
+# pc.csv or committee.csv, as examples/committee.csv, with an optional dblp person ID
+first,last,email,affiliation,dblp
+Paul,Meier,paul.meier@uni-nowhere.edu,University of Nowhere,
+
+# submissions.csv
+paper,title
+1,A Study of Flaky Tests
+
+# reviews.csv, as examples/reviews.csv, here with the optional reviewer column
+paper,review,reviewer,Overall evaluation,Comments for authors
+1,A,Paul Meier,2,"The paper proposes ..."
+```
+
+In the reviews file, `review` contains the ID of each review, such as A. Each further column is one field of the review
+form, such as a score or the comments for the authors. PeerCheck checks the text of every field except those meant for
+the committee, such as `Confidential comments` or `Comments for PC`. With a `reviewer` column, the citation check also
+matches the requested works against the DBLP records of the reviewers of the paper.
+
 ## 🚀 Usage
 
 ```bash
@@ -81,13 +126,8 @@ peercheck     # check everything that the folder contains
 
 Without a command such as `--papers`, PeerCheck checks each input that the venue folder contains under its usual
 name. Each kind of input yields an HTML report and a CSV file in the venue folder, with one row per paper, review, or
-conflict.
-
-| Input | Usual name | Reports |
-|---|---|---|
-| Submission PDFs | The venue folder or a subfolder, such as `submissions/`, with the optional `authors.csv` and `submissions.csv` | `papers-report.html` and `papers-report.csv` |
-| Reviews file | `reviews.csv` | `reviews-report.html` and `reviews-report.csv` |
-| Authors file with the committee file | `authors.csv` with `pc.csv` or `committee.csv` | `conflicts-report.html` and `conflicts-report.csv` |
+conflict. Their names are `papers-report`, `reviews-report`, and `conflicts-report`, each with the extensions `.html`
+and `.csv`.
 
 Each finding in a report is an error (a broken rule of the venue, to check against the call for papers), a warning
 (a likely problem, to confirm in the PDF or the review), or an info note (context that requires no action). The run
@@ -161,41 +201,6 @@ A name that several DBLP authors bear yields only a possible co-authorship, the 
 person ID in the `dblp` column of the authors file or the committee file identifies such a person. The ID is the
 part `12/3456` of the address `https://dblp.org/pid/12/3456.html` of a DBLP profile. The column also accepts the
 full address or an ORCID iD.
-
-### Input format
-
-PDFs may have any names. The number after `paper` or `submission` in the name, such as 12 in `CONF_2027_paper_12.pdf`,
-becomes the paper number, as does a name of digits only, such as `12.pdf`. PeerCheck assigns a number to each remaining
-PDF. The planted citation of Examples skips these PDFs, since no review names their numbers.
-
-The other inputs are CSV files with a header and one row per entry. PeerCheck also accepts the column names of the
-exports of submission systems, such as `Submission #` and `First Name`. The authors file requires the columns
-`paper`, `first`, and `last`, the committee file `first` and `last`, the submissions file `paper` and `title`, and
-the reviews file only `paper`. Every other column is optional. The files of the same names in
-[`examples/`](examples/) serve as starting points. These samples show the columns of each file.
-
-```bash
-# authors.csv, the authors of each paper for the anonymity check and the conflict check, as examples/authors.csv
-paper,first,last,email,affiliation
-1,Maria,Okafor,maria.okafor@lakeside.example,Lakeside Institute of Technology
-
-# pc.csv or committee.csv, the committee members for the conflict check, as examples/committee.csv, with an optional dblp person ID
-first,last,email,affiliation,dblp
-Paul,Meier,paul.meier@uni-nowhere.edu,University of Nowhere,
-
-# submissions.csv, the title of each paper, which the format check compares with the title in the PDF
-paper,title
-1,A Study of Flaky Tests
-
-# reviews.csv, the reviews for the review checks, as examples/reviews.csv, here with the optional reviewer column
-paper,review,reviewer,Overall evaluation,Comments for authors
-1,A,Paul Meier,2,"The paper proposes ..."
-```
-
-In the reviews file, `review` contains the ID of each review, such as A. Each further column is one field of the review
-form, such as a score or the comments for the authors. PeerCheck checks the text of every field except those meant for
-the committee, such as `Confidential comments` or `Comments for PC`. With a `reviewer` column, the citation check also
-matches the requested works against the DBLP records of the reviewers of the paper.
 
 ### Examples
 
