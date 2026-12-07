@@ -47,7 +47,7 @@ Four environment variables, exported before a run, adjust the downloads and the 
 export HF_TOKEN=<token>          # Hugging Face token for the first download of the EditLens model
 export CROSSREF_MAILTO=<email>   # optional, an address sent to CrossRef, the database of DOIs, for 3 queries per second in place of 1
 export OPENALEX_KEY=<key>        # optional, 1,000 OpenAlex searches per day in place of 100, with later references on a later day
-export PEERCHECK_OFFLINE=1       # optional, turns off the online lookup of references and every download
+export PEERCHECK_OFFLINE=1       # optional, turns off the online lookup of references and the downloads of DBLP, Retraction Watch, and the AI detector models
 ```
 
 The [Hugging Face token](https://huggingface.co/settings/tokens) and the [OpenAlex key](https://openalex.org/rest-api) are
@@ -274,7 +274,8 @@ python -m pytest          # run every test
   detectors.
 - The reference check first looks up each cited work in a local copy of DBLP and of the Retraction Watch data.
 - The conflict check uses the same local copy of DBLP and no online database.
-- `PEERCHECK_OFFLINE=1` in the environment keeps PeerCheck from every download and every online lookup.
+- `PEERCHECK_OFFLINE=1` in the environment turns off the online lookup of references and the downloads of DBLP,
+  Retraction Watch, and the AI detector models.
 - Without the online lookups, a reference that DBLP does not confirm receives an info note in place of a
   warning.
 - Two settings under `references` in the template control the data that the reference check sends. Each is `true`
