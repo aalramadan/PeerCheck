@@ -27,19 +27,20 @@
 ## 🔧 Installation
 
 ```bash
-python3 -m venv peercheck-env                                        # create a virtual environment
-source peercheck-env/bin/activate                                    # activate the virtual environment
-pip install torch --index-url https://download.pytorch.org/whl/cpu   # optional, a smaller PyTorch without GPU support
-pip install git+https://github.com/aalramadan/PeerCheck.git          # install PeerCheck and its two AI detectors
+python3 -m venv peercheck-env                                 # create a virtual environment
+source peercheck-env/bin/activate                             # activate the virtual environment
+# optional, on a machine without a GPU and before the next command,
+# a CPU-only PyTorch in place of the default one with its large NVIDIA libraries
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install git+https://github.com/aalramadan/PeerCheck.git   # install PeerCheck, its two AI detectors, and PyTorch if absent
 ```
 
 PeerCheck requires no other program. Each check downloads what it needs at its first run and reuses the downloaded files
 in later runs.
 
 ```bash
-~/.cache/peercheck/     # a local database of DBLP and the Retraction Watch data of retracted works,
-                        # for the paper checks, the conflict check, and a reviews file with a reviewer column
-~/.cache/huggingface/   # the models of the two AI detectors, for the review checks
+~/.cache/peercheck/     # DBLP and Retraction Watch, for the checks References, Citation requests, and Conflicts of interest
+~/.cache/huggingface/   # the models of the two AI detectors, for the check AI detection
 ```
 
 Four environment variables, exported before a run, adjust the downloads and the online lookups.
