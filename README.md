@@ -49,8 +49,7 @@ Four environment variables, exported before a run, adjust the downloads and the 
 export HF_TOKEN=<token>          # Hugging Face token for the first download of the EditLens model
 export CROSSREF_MAILTO=<email>   # optional, an address sent to CrossRef, the database of DOIs, for 3 queries per second in place of 1
 export OPENALEX_KEY=<key>        # optional, 1,000 OpenAlex searches per day in place of 100, with later references on a later day
-export PEERCHECK_OFFLINE=1       # optional, no download and no online lookup, such as for submissions that must stay local;
-                                 # PeerCheck then uses only the files downloaded before and skips a check whose files are missing
+export PEERCHECK_OFFLINE=1       # optional, turns off the online lookup of references and every download
 ```
 
 The [Hugging Face token](https://huggingface.co/settings/tokens) and the [OpenAlex key](https://openalex.org/rest-api) are
