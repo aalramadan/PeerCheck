@@ -27,12 +27,10 @@
 ## 🔧 Installation
 
 ```bash
-python3 -m venv peercheck-env                                 # create a virtual environment
-source peercheck-env/bin/activate                             # activate the virtual environment
-# optional, on a machine without a GPU and before the next command,
-# a CPU-only PyTorch in place of the default one with its large NVIDIA libraries
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install git+https://github.com/aalramadan/PeerCheck.git   # install PeerCheck, its two AI detectors, and PyTorch if absent
+python3 -m venv peercheck-env                                        # create a virtual environment
+source peercheck-env/bin/activate                                    # activate the virtual environment
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # optional, before the next command, a smaller PyTorch without GPU support
+pip install git+https://github.com/aalramadan/PeerCheck.git          # install PeerCheck and its two AI detectors
 ```
 
 PeerCheck requires no other program. Each check downloads what it needs at its first run and reuses the downloaded files
@@ -40,7 +38,7 @@ in later runs.
 
 ```bash
 ~/.cache/peercheck/     # DBLP and Retraction Watch, for the checks References, Citation requests, and Conflicts of interest
-~/.cache/huggingface/   # the models of the two AI detectors, for the check AI detection
+~/.cache/huggingface/   # models of the two AI detectors, for the check AI detection
 ```
 
 Four environment variables, exported before a run, adjust the downloads and the online lookups.
@@ -77,10 +75,10 @@ my-venue/
 ├── submissions/       # one PDF per paper, for the paper checks
 │   ├── paper1.pdf     # paper<N>.pdf, where N is the number in the paper column of the CSV files
 │   └── paper2.pdf
-├── authors.csv        # the authors of each paper, for the anonymity check and the conflict check
-├── committee.csv      # the committee members, for the conflict check
-├── submissions.csv    # the title of each paper, for the format check
-└── reviews.csv        # the reviews, for the review checks
+├── authors.csv        # authors of each paper, for the anonymity check and the conflict check
+├── committee.csv      # committee members, for the conflict check
+├── submissions.csv    # title of each paper, for the format check
+└── reviews.csv        # reviews of each paper, for the review checks
 ```
 
 Each CSV file has a header line and one row per entry, as in these samples and the files of the same names in
@@ -125,10 +123,10 @@ once the command runs again.
 my-venue/
 ├── papers-report.html            # one row per paper
 ├── papers-report.csv
-├── papers-report.resume.jsonl    # the saved result of each paper; a rerun checks only new or changed PDFs
+├── papers-report.resume.jsonl    # saved result of each paper; a rerun checks only new or changed PDFs
 ├── reviews-report.html           # one row per review
 ├── reviews-report.csv
-├── reviews-report.resume.jsonl   # the saved result of each review; deleting a resume file starts the check over
+├── reviews-report.resume.jsonl   # saved result of each review; deleting a resume file starts the check over
 ├── conflicts-report.html         # one row per conflict of interest
 └── conflicts-report.csv
 ```
@@ -163,7 +161,7 @@ The tables of the checks name the key of each check under `checks:` in the templ
 
 ```bash
 checks:
-  layout:          # the format check runs while its key is present
+  layout:          # format check, active while its key is present
   # hidden_text:   # a # before the key and before each of its settings turns the check off
 ```
 
@@ -217,7 +215,7 @@ peercheck --reviews reviews.csv    # check only the reviews, with --template, --
 peercheck --conflicts              # find only the conflicts of interest, with --template, --authors, --pc, and --out
 peercheck --setup                  # download DBLP and the Retraction Watch data ahead of the first run
 peercheck --gui                    # open the browser interface at the address that PeerCheck prints, until Ctrl+C
-docker run --rm -p 127.0.0.1:8765:8765 -v peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui   # the same with Docker
+docker run --rm -p 127.0.0.1:8765:8765 -v peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui   # browser interface with Docker
 ```
 
 An option such as `--authors people.csv` names a file whose name differs from its usual name.
