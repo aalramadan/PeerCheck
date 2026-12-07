@@ -115,8 +115,7 @@ cd my-venue   # enter the venue folder
 peercheck     # check every input and write the reports; Ctrl+C stops the run
 ```
 
-PeerCheck writes one report per kind of input, as an HTML page and a CSV file. A stopped run continues where it stopped
-once the command runs again.
+PeerCheck writes one report per kind of input, as an HTML page and a CSV file.
 
 ```bash
 my-venue/
