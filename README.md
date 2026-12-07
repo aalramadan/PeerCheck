@@ -112,20 +112,18 @@ paper,review,reviewer,Overall evaluation,Comments for authors
 
 ```bash
 cd my-venue   # enter the venue folder
-peercheck     # check every input and write the reports; Ctrl+C stops the run
+peercheck     # check every input and write the reports
 ```
 
 PeerCheck writes one report per kind of input, as an HTML page and a CSV file.
 
 ```bash
 my-venue/
-├── papers-report.html            # one row per paper
+├── papers-report.html       # one row per paper
 ├── papers-report.csv
-├── papers-report.resume.jsonl    # saved results; a rerun checks only new or changed PDFs
-├── reviews-report.html           # one row per review
+├── reviews-report.html      # one row per review
 ├── reviews-report.csv
-├── reviews-report.resume.jsonl   # saved results; delete to start over
-├── conflicts-report.html         # one row per conflict of interest
+├── conflicts-report.html    # one row per conflict of interest
 └── conflicts-report.csv
 ```
 
