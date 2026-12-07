@@ -30,24 +30,24 @@
 python3 -m venv peercheck-env                                        # create a virtual environment
 source peercheck-env/bin/activate                                    # activate the virtual environment
 pip install torch --index-url https://download.pytorch.org/whl/cpu   # optional, before the next command, a smaller PyTorch without GPU support
-pip install git+https://github.com/aalramadan/PeerCheck.git          # install PeerCheck and its two AI detectors
+pip install git+https://github.com/aalramadan/PeerCheck.git          # install PeerCheck
 ```
 
 PeerCheck requires no other program. Each check downloads what it needs at its first run and reuses the downloaded files
 in later runs.
 
 ```bash
-~/.cache/peercheck/     # DBLP and Retraction Watch, for the checks References, Citation requests, and Conflicts of interest
-~/.cache/huggingface/   # models of the two AI detectors, for the check AI detection
+~/.cache/peercheck/     # DBLP and Retraction Watch
+~/.cache/huggingface/   # two AI detectors
 ```
 
 Four environment variables, exported before a run, adjust the downloads and the online lookups.
 
 ```bash
-export HF_TOKEN=<token>          # Hugging Face token for the first download of the EditLens model
-export CROSSREF_MAILTO=<email>   # optional, an address sent to CrossRef, the database of DOIs, for 3 queries per second in place of 1
-export OPENALEX_KEY=<key>        # optional, 1,000 OpenAlex searches per day in place of 100, with later references on a later day
-export PEERCHECK_OFFLINE=1       # optional, turns off the online lookup of references and the downloads of DBLP, Retraction Watch, and the AI detector models
+export HF_TOKEN=<token>          # Hugging Face token for EditLens
+export CROSSREF_MAILTO=<email>   # optional, 3 CrossRef queries per second in place of 1
+export OPENALEX_KEY=<key>        # optional, 1,000 OpenAlex searches per day in place of 100
+export PEERCHECK_OFFLINE=1       # optional, no internet access; every check runs on the files downloaded before
 ```
 
 The [Hugging Face token](https://huggingface.co/settings/tokens) and the [OpenAlex key](https://openalex.org/rest-api) are
@@ -61,7 +61,7 @@ The image `ghcr.io/aalramadan/peercheck` contains PeerCheck and its requirements
 
 ```bash
 docker pull ghcr.io/aalramadan/peercheck   # pull or update the image
-# run PeerCheck as the current user, with the four environment variables, on the current folder and its subfolders only
+# run PeerCheck on the current folder and its subfolders only
 alias peercheck='docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN -e CROSSREF_MAILTO -e OPENALEX_KEY -e PEERCHECK_OFFLINE ghcr.io/aalramadan/peercheck'
 ```
 
@@ -72,26 +72,26 @@ gives, since PeerCheck finds each file by its name.
 
 ```bash
 my-venue/
-├── submissions/       # one PDF per paper, for the paper checks
-│   ├── paper1.pdf     # paper<N>.pdf, where N is the number in the paper column of the CSV files
+├── submissions/       # one PDF per paper
+│   ├── paper1.pdf     # paper<N>.pdf, with N from the paper column of the CSV files
 │   └── paper2.pdf
-├── authors.csv        # authors of each paper, for the anonymity check and the conflict check
-├── committee.csv      # committee members, for the conflict check
-├── submissions.csv    # title of each paper, for the format check
-└── reviews.csv        # reviews of each paper, for the review checks
+├── authors.csv        # authors of each paper
+├── committee.csv      # committee members
+├── submissions.csv    # title of each paper
+└── reviews.csv        # reviews of each paper
 ```
 
 Each CSV file has a header line and one row per entry, as in these samples and the files of the same names in
 [`examples/`](examples/).
 
 ```bash
-# authors.csv, one row per author of each paper
+# authors.csv, one row per author and paper
 # required paper, first, last; optional email, affiliation, dblp
-# dblp is the DBLP person ID, such as 12/3456 of https://dblp.org/pid/12/3456.html, or an ORCID iD
+# dblp, a DBLP person ID such as 12/3456 of https://dblp.org/pid/12/3456.html, or an ORCID iD
 paper,first,last,email,affiliation,dblp
 1,Maria,Okafor,maria.okafor@lakeside.example,Lakeside Institute of Technology,
 
-# committee.csv, one row per committee member
+# committee.csv, one row per member
 # required first, last; optional email, affiliation, dblp
 first,last,email,affiliation,dblp
 Paul,Meier,paul.meier@uni-nowhere.edu,University of Nowhere,
@@ -102,9 +102,8 @@ paper,title
 1,A Study of Flaky Tests
 
 # reviews.csv, one row per review
-# required paper; optional review (the review ID, such as A) and reviewer (the name of the reviewer)
-# with reviewer, the citation check also finds requests for works of the reviewers of the paper in DBLP
-# every further column is one field of the review form; fields for the committee alone, such as Comments for PC, stay unchecked
+# required paper; optional review (review ID) and reviewer (reviewer name)
+# other columns, fields of the review form; confidential fields such as Comments for PC stay unchecked
 paper,review,reviewer,Overall evaluation,Comments for authors
 1,A,Paul Meier,2,"The paper proposes ..."
 ```
@@ -113,7 +112,7 @@ paper,review,reviewer,Overall evaluation,Comments for authors
 
 ```bash
 cd my-venue   # enter the venue folder
-peercheck     # check every input of the folder and write the reports into it, with Ctrl+C to stop
+peercheck     # check every input and write the reports; Ctrl+C stops the run
 ```
 
 PeerCheck writes one report per kind of input, as an HTML page and a CSV file. A stopped run continues where it stopped
@@ -123,10 +122,10 @@ once the command runs again.
 my-venue/
 ├── papers-report.html            # one row per paper
 ├── papers-report.csv
-├── papers-report.resume.jsonl    # saved result of each paper; a rerun checks only new or changed PDFs
+├── papers-report.resume.jsonl    # saved results; a rerun checks only new or changed PDFs
 ├── reviews-report.html           # one row per review
 ├── reviews-report.csv
-├── reviews-report.resume.jsonl   # saved result of each review; deleting a resume file starts the check over
+├── reviews-report.resume.jsonl   # saved results; delete to start over
 ├── conflicts-report.html         # one row per conflict of interest
 └── conflicts-report.csv
 ```
@@ -161,8 +160,8 @@ The tables of the checks name the key of each check under `checks:` in the templ
 
 ```bash
 checks:
-  layout:          # format check, active while its key is present
-  # hidden_text:   # a # before the key and before each of its settings turns the check off
+  layout:          # on
+  # hidden_text:   # off, with a # before the key and each of its settings
 ```
 
 #### Papers (`--papers`)
@@ -209,12 +208,12 @@ describes every option.
 
 ```bash
 cd my-venue
-peercheck                          # check the papers, the reviews, and the conflicts of interest
-peercheck --papers submissions/    # check only the PDFs, with --template, --authors, --submissions, and --out
-peercheck --reviews reviews.csv    # check only the reviews, with --template, --canaries, and --out
-peercheck --conflicts              # find only the conflicts of interest, with --template, --authors, --pc, and --out
-peercheck --setup                  # download DBLP and the Retraction Watch data ahead of the first run
-peercheck --gui                    # open the browser interface at the address that PeerCheck prints, until Ctrl+C
+peercheck                          # check every input
+peercheck --papers submissions/    # only the PDFs, with --template, --authors, --submissions, and --out
+peercheck --reviews reviews.csv    # only the reviews, with --template, --canaries, and --out
+peercheck --conflicts              # only the conflicts of interest, with --template, --authors, --pc, and --out
+peercheck --setup                  # download DBLP and Retraction Watch before the first run
+peercheck --gui                    # browser interface at the printed address
 docker run --rm -p 127.0.0.1:8765:8765 -v peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui   # browser interface with Docker
 ```
 
@@ -226,11 +225,10 @@ each PDF with a hidden instruction for a language model to open its review with 
 warning. The check takes four steps.
 
 ```bash
-peercheck --papers submissions/   # 1. check the original PDFs, since the hidden-text check reports the instruction in each marked copy
-peercheck --canary submissions/   # 2. write the marked copies to marked/ and the key file canaries.csv to the venue folder
-                                  # 3. upload the marked copies to the submission system in place of the originals,
-                                  #    before the reviewers download the papers
-peercheck --reviews reviews.csv   # 4. once the reviews arrive, check them, with canaries.csv from the venue folder
+peercheck --papers submissions/   # 1. check the original PDFs first
+peercheck --canary submissions/   # 2. write the marked copies to marked/ and the key to canaries.csv
+                                  # 3. upload the marked copies in place of the originals, before the reviews start
+peercheck --reviews reviews.csv   # 4. check the reviews against canaries.csv
 ```
 
 > [!WARNING]
@@ -274,8 +272,8 @@ python -m pytest          # run every test
   detectors.
 - The reference check first looks up each cited work in a local copy of DBLP and of the Retraction Watch data.
 - The conflict check uses the same local copy of DBLP and no online database.
-- `PEERCHECK_OFFLINE=1` in the environment turns off the online lookup of references and the downloads of DBLP,
-  Retraction Watch, and the AI detector models.
+- `PEERCHECK_OFFLINE=1` in the environment keeps PeerCheck off the internet. Every check then runs on the files
+  downloaded before.
 - Without the online lookups, a reference that DBLP does not confirm receives an info note in place of a
   warning.
 - Two settings under `references` in the template control the data that the reference check sends. Each is `true`
