@@ -41,13 +41,12 @@ in later runs.
 ~/.cache/huggingface/   # two AI detectors
 ```
 
-Four environment variables, exported before a run, adjust the downloads and the online lookups.
+Three environment variables, exported before a run, adjust the downloads and the online lookups.
 
 ```bash
 export HF_TOKEN=<token>          # Hugging Face token for EditLens
 export CROSSREF_MAILTO=<email>   # optional, 3 CrossRef queries per second in place of 1
 export OPENALEX_KEY=<key>        # optional, 1,000 OpenAlex searches per day in place of 100
-export PEERCHECK_OFFLINE=1       # optional, no internet access; every check runs on the files downloaded before
 ```
 
 The [Hugging Face token](https://huggingface.co/settings/tokens) and the [OpenAlex key](https://openalex.org/rest-api) are
@@ -62,7 +61,7 @@ The image `ghcr.io/aalramadan/peercheck` contains PeerCheck and its requirements
 ```bash
 docker pull ghcr.io/aalramadan/peercheck   # pull or update the image
 # run PeerCheck on the current folder and its subfolders only
-alias peercheck='docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN -e CROSSREF_MAILTO -e OPENALEX_KEY -e PEERCHECK_OFFLINE ghcr.io/aalramadan/peercheck'
+alias peercheck='docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN -e CROSSREF_MAILTO -e OPENALEX_KEY ghcr.io/aalramadan/peercheck'
 ```
 
 ## 📂 Input format
@@ -269,8 +268,6 @@ python -m pytest          # run every test
   detectors.
 - The reference check first looks up each cited work in a local copy of DBLP and of the Retraction Watch data.
 - The conflict check uses the same local copy of DBLP and no online database.
-- `PEERCHECK_OFFLINE=1` in the environment keeps PeerCheck off the internet. Every check then runs on the files
-  downloaded before.
 - Without the online lookups, a reference that DBLP does not confirm receives an info note in place of a
   warning.
 - Two settings under `references` in the template control the data that the reference check sends. Each is `true`

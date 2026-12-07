@@ -249,10 +249,6 @@ def _reference_data(names: list[str]) -> list[str]:
     of the run and return a note with the reason."""
     if "references" not in names or not reference_setup.missing(tools.cache_dir()):
         return []
-    if tools.offline():
-        names.remove("references")
-        reason = f"its data is not downloaded and {tools.OFFLINE} keeps PeerCheck from downloads"
-        return [f"The reference check stayed out of this run, since {reason}."]
     print("The reference check runs for the first time. It downloads a copy of DBLP and the Retraction Watch data, "
           "about 1.2 GB, and builds its database, which takes several minutes.", file=sys.stderr)
     try:
@@ -268,11 +264,8 @@ def run_reviews(args: argparse.Namespace) -> int:
     """Run the review checks in their own process, since they load PyTorch and the detector models."""
     options = [*_option("--template", args.template), *_option("--canaries", args.canaries),
                *_option("--out", args.out)]
-    # The Hugging Face Hub reads its own switch, with which the detectors load only what the cache holds.
-    environment = {**os.environ, "HF_HUB_OFFLINE": "1"} if tools.offline() else None
     # The double dash keeps a file whose name starts with a dash from reading as an option.
-    return subprocess.call([sys.executable, "-m", "peercheck.reviews", *options, "--", str(args.reviews)],
-                           env=environment)
+    return subprocess.call([sys.executable, "-m", "peercheck.reviews", *options, "--", str(args.reviews)])
 
 
 def run_conflicts(args: argparse.Namespace) -> int:

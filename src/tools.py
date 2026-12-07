@@ -1,13 +1,9 @@
-"""Locations of the data in external/ and of the cache that the checks read, and the switch for a run without
-downloads."""
+"""Locations of the data in external/ and of the cache that the checks read."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
-
-# The variable that keeps PeerCheck from every download of its own, such as on a machine without a network.
-OFFLINE = "PEERCHECK_OFFLINE"
 
 
 class ToolError(RuntimeError):
@@ -28,11 +24,6 @@ def external(relative: str) -> Path:
 def census_surnames() -> Path:
     """Return the path of the surnames of the 2010 US Census, from which the canary check draws its citations."""
     return external("census-surnames/census_surnames.txt")
-
-
-def offline() -> bool:
-    """Tell whether the environment keeps PeerCheck from the downloads that it starts by itself."""
-    return os.environ.get(OFFLINE, "").strip().lower() not in ("", "0", "false", "no")
 
 
 def cache_dir() -> Path:

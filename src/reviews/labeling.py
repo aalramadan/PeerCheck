@@ -2,27 +2,22 @@
 verdicts that an earlier run saved, and labels the other reviews under one progress line, saving each verdict at once.
 
 A detector that cannot run, such as one without its Python packages, without access to its model, or with a download
-that breaks off, leaves a note and no verdicts, and the other detectors and checks go on. Under PEERCHECK_OFFLINE the
-detectors load only what the cache of the Hugging Face Hub holds.
+that breaks off, leaves a note and no verdicts, and the other detectors and checks go on.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import importlib
-import os
 import sys
 from types import ModuleType
 
-from peercheck import tools
 from peercheck.papers.saved_results import NoResults, SavedResults, digest
 from peercheck.progress import Progress
 
 # The module of each detector, imported only when its key stands in the template, since it loads PyTorch.
 MODULES = {"cocodet": "peercheck.reviews.cocodet", "editlens": "peercheck.reviews.editlens"}
 NAMES = {"cocodet": "CoCoDet", "editlens": "EditLens"}
-# The switch of the Hugging Face Hub, which it reads once, when a detector imports it.
-HUB_OFFLINE = "HF_HUB_OFFLINE"
 # Texts per call of a detector, after which their verdicts are saved.
 CHUNK = 64
 # The saved results keep the verdicts, with the review text in place of a paper.
@@ -40,8 +35,6 @@ def label_reviews(texts: list[str], names: tuple[str, ...], saved: SavedResults 
     notes: list[str] = []
     results: dict[str, list] = {}
     pending: dict[str, tuple[ModuleType, list[str], list[int], str]] = {}
-    if tools.offline():
-        os.environ[HUB_OFFLINE] = "1"
     for name in names:
         # PyTorch and the HTTP client of the Hugging Face Hub raise errors of their own, so any error leaves a note.
         try:
@@ -104,21 +97,9 @@ def _label(name: str, module: ModuleType, texts: list[str], new: list[int], keys
 
 def _not_run(name: str, module: ModuleType, exc: Exception) -> str:
     """Return the note on a detector whose model could not be downloaded or loaded."""
-    if tools.offline() and _missing_file(exc):
-        return (f"{NAMES[name]} did not run, since its model is not downloaded and {tools.OFFLINE} keeps PeerCheck "
-                "from downloads.")
     if isinstance(exc, module.ModelError):
         return f"{NAMES[name]} did not run. {exc}"
     return f"{NAMES[name]} did not run, since its model could not be downloaded or loaded ({_error(exc)})."
-
-
-def _missing_file(exc: BaseException | None) -> bool:
-    """Tell whether an error comes from a file that the cache lacks, which transformers wraps in an OSError."""
-    while exc is not None:
-        if isinstance(exc, FileNotFoundError):
-            return True
-        exc = exc.__cause__ or exc.__context__
-    return False
 
 
 def _error(exc: Exception) -> str:

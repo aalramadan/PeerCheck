@@ -18,9 +18,11 @@ from urllib.parse import quote
 
 import pytest
 
-from peercheck import cli, gui
+from peercheck import cli, dblp_database, gui
+from peercheck.papers import reference_setup
 
 SAMPLES = Path(__file__).resolve().parents[1] / "examples"
+DBLP_DUMP = Path(__file__).resolve().parent / "fixtures" / "dblp" / "dblp.xml"
 # A stand-in for peercheck that prints progress lines, waits for a file where one is named, writes its reports, and
 # ends with the status that the environment gives.
 STAND_IN = """
@@ -256,8 +258,10 @@ def test_page_deletes_the_folder_of_uploads_when_a_signal_stops_it(tmp_path, num
 
 
 def test_page_runs_the_conflict_check_and_returns_its_rows(server, monkeypatch, tmp_path):
-    # An empty cache keeps the run from the DBLP copy of the machine.
+    # A cache with the DBLP database of the fixture dump keeps the run from the DBLP copy of the machine and from the
+    # download of the first run, which the command of the page would start.
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    dblp_database.build(DBLP_DUMP, reference_setup.database_path(tmp_path / "cache" / "peercheck"))
     outcome = finished_run(server, [("authors", SAMPLES / "authors.csv"), ("pc", SAMPLES / "committee.csv")],
                            {"kind": "conflicts", "profile": "icse-2027"})
     assert outcome["status"] == "done", outcome["log"]

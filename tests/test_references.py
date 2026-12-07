@@ -14,7 +14,6 @@ from xml.sax.saxutils import escape
 import pytest
 
 from peercheck import profile as profile_module
-from peercheck import tools
 from peercheck.dblp_database import build
 from peercheck.findings import Finding, Severity, failed_checks
 from peercheck.models import Paper
@@ -102,7 +101,7 @@ def indexes(monkeypatch):
         monkeypatch.setitem(open_indexes.TITLE_SEARCHES, source, fake.title_search(source))
     monkeypatch.setattr(open_indexes, "PAUSES", (0.0, 0.0, 0.0))
     monkeypatch.setattr(references, "WORKERS", 1)
-    for name in ("CROSSREF_MAILTO", "OPENALEX_KEY", tools.OFFLINE):
+    for name in ("CROSSREF_MAILTO", "OPENALEX_KEY"):
         monkeypatch.delenv(name, raising=False)
     return fake
 
@@ -203,17 +202,6 @@ def test_title_that_dblp_holds_under_other_authors_while_the_online_lookups_are_
     assert note.message == ("The local DBLP copy holds the title of reference [1] under other authors, and the online "
                             "sources were not asked about it.")
     assert note.evidence == f"[1] {TITLE} (DBLP: Petra Zeller, Hana Novak)"
-
-
-def test_offline_switch_turns_what_dblp_alone_does_not_confirm_into_notes(tmp_path, cache, monkeypatch, indexes):
-    monkeypatch.setenv(tools.OFFLINE, "1")
-    second = "A second made-up title on the review of fixes"
-    dblp(cache, (TITLE, OTHERS))
-    findings = run(tmp_path, cache, monkeypatch, ENTRY, ENTRY.replace(TITLE, second))
-    assert indexes.nothing_asked()
-    assert [(finding.check, finding.message.split(",")[0]) for finding in findings[:-1]] == [
-        ("references.unconfirmed", "The local DBLP copy does not hold reference [2]"),
-        ("references.unconfirmed", "The local DBLP copy holds the title of reference [1] under other authors")]
 
 
 def test_reference_without_an_identifier_gets_a_note_and_no_warning_while_the_title_lookups_are_off(
@@ -1687,12 +1675,3 @@ def test_cache_defaults_to_the_peercheck_cache_folder(monkeypatch, tmp_path):
     assert settings.database == tmp_path / "peercheck" / "dblp" / "dblp.sqlite"
     assert settings.retraction_csv == tmp_path / "peercheck" / "retraction_watch.csv"
     assert settings.index_cache == tmp_path / "peercheck" / "index-lookups.sqlite"
-
-
-def test_offline_switch_keeps_the_reference_check_from_its_online_lookups(monkeypatch):
-    monkeypatch.setenv(tools.OFFLINE, "1")
-    settings = references.settings_from({})
-    assert (settings.online, settings.online_titles) == (False, False)
-    monkeypatch.delenv(tools.OFFLINE)
-    settings = references.settings_from({})
-    assert (settings.online, settings.online_titles) == (True, True)

@@ -164,15 +164,6 @@ def test_canary_command_reads_the_template_of_the_working_folder(tmp_path, monke
     assert venues[0].name == "A venue"
 
 
-def test_review_checks_get_the_offline_switch_of_the_hugging_face_hub(monkeypatch):
-    environments = []
-    monkeypatch.setattr(cli.subprocess, "call", lambda command, env=None: environments.append(env) or 0)
-    assert cli.main(["--reviews", "reviews.csv"]) == 0
-    monkeypatch.delenv(cli.tools.OFFLINE)
-    assert cli.main(["--reviews", "reviews.csv"]) == 0
-    assert environments[0]["HF_HUB_OFFLINE"] == "1" and environments[1] is None
-
-
 def _served(monkeypatch):
     served = []
     monkeypatch.setattr(cli.gui, "serve", lambda *args: served.append(args) or 0)
@@ -391,7 +382,6 @@ def test_check_that_ran_on_no_paper_gives_its_note_and_the_exit_status_1(monkeyp
 
 def test_first_run_of_the_reference_check_downloads_its_data(monkeypatch, tmp_path, capsys):
     calls = []
-    monkeypatch.delenv(cli.tools.OFFLINE)
     monkeypatch.setattr(cli.reference_setup, "missing", lambda cache: [tmp_path / "dblp.db"])
     monkeypatch.setattr(cli.reference_setup, "install_tools", lambda cache: calls.append(cache) or [])
     used = []
@@ -402,27 +392,16 @@ def test_first_run_of_the_reference_check_downloads_its_data(monkeypatch, tmp_pa
 
 
 def test_reference_check_stays_out_of_a_run_whose_data_cannot_be_downloaded(monkeypatch, tmp_path, capsys):
-    def offline(cache):
+    def no_connection(cache):
         raise OSError("no connection")
 
-    monkeypatch.delenv(cli.tools.OFFLINE)
     monkeypatch.setattr(cli.reference_setup, "missing", lambda cache: [tmp_path / "dblp.db"])
-    monkeypatch.setattr(cli.reference_setup, "install_tools", offline)
+    monkeypatch.setattr(cli.reference_setup, "install_tools", no_connection)
     used = []
     monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **named: used.append(named) or _papers_run())
     assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 1
     assert "references" not in used[0]["checks"] and "layout" in used[0]["checks"]
     assert "since its data could not be set up: no connection" in capsys.readouterr().err
-
-
-def test_offline_switch_keeps_the_reference_check_from_its_download(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(cli.reference_setup, "missing", lambda cache: [tmp_path / "dblp.db"])
-    monkeypatch.setattr(cli.reference_setup, "install_tools", lambda cache: pytest.fail("a download started"))
-    used = []
-    monkeypatch.setattr(cli.pipeline, "run_papers", lambda *args, **named: used.append(named) or _papers_run())
-    assert cli.main(["--papers", str(tmp_path), "--out", str(tmp_path / "r.csv")]) == 1
-    assert "references" not in used[0]["checks"]
-    assert "PEERCHECK_OFFLINE keeps PeerCheck from downloads" in capsys.readouterr().err
 
 
 def test_run_without_a_command_ends_at_the_check_that_ctrl_c_stops(tmp_path, monkeypatch, capsys):
