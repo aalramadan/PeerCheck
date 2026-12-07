@@ -45,7 +45,7 @@ such as with `export HF_TOKEN=<token>` before the run.
 | Variable | Value | Effect |
 |---|---|---|
 | `HF_TOKEN` | Free [Hugging Face token](https://huggingface.co/settings/tokens) | Download of the EditLens model at the first review check |
-| `CROSSREF_MAILTO` | Email address | Three CrossRef queries per second in place of one |
+| `CROSSREF_MAILTO` | Email address sent to CrossRef, the database of DOIs | Three CrossRef queries per second in place of one |
 | `OPENALEX_KEY` | Free [OpenAlex key](https://openalex.org/rest-api) | 1,000 OpenAlex searches per day in place of 100 |
 | `PEERCHECK_OFFLINE` | `1` | No download and no online lookup |
 
@@ -54,6 +54,10 @@ References beyond the daily limit of OpenAlex searches receive their result in a
 Hugging Face releases the EditLens model only to accounts that accept its terms on its
 [model page](https://huggingface.co/pangram/editlens_roberta-large). Without the token or the accepted terms,
 PeerCheck skips EditLens.
+
+`PEERCHECK_OFFLINE=1` keeps every check on the local machine, such as for submissions that must not reach an online
+service. PeerCheck then uses only the files that `peercheck --setup` or an earlier run downloaded, such as DBLP and
+the detector models. It skips each check whose files are missing.
 
 ## 🐳 Docker
 
