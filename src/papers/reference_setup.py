@@ -76,10 +76,10 @@ def missing(cache: Path | None = None) -> list[Path]:
 
 
 def install_tools(cache: Path | None = None, retraction_csv: Path | None = None, refresh: bool = False) -> list[Path]:
-    """Fill the cache with the DBLP dump and its offline database and with the Retraction Watch CSV.
+    """Fill the cache with the DBLP database, built from the DBLP dump, and with the Retraction Watch CSV.
 
     A local CSV replaces the download of the Retraction Watch data. Files already present stay unless refresh is
-    set. Returns the paths of the database, the dump, and the CSV."""
+    set. Returns the paths of the database and the CSV."""
     cache = Path(cache or tools.cache_dir()).expanduser()
     with _setup_turn(cache):
         database = _built_database(cache, refresh)
@@ -96,14 +96,14 @@ def install_tools(cache: Path | None = None, retraction_csv: Path | None = None,
                 partial.replace(csv_file)
             else:
                 _fetch(retraction_watch.CSV_URL, csv_file)
-    return [database, dblp.files(cache)[0], csv_file]
+    return [database, csv_file]
 
 
 def dblp_database(cache: Path, refresh: bool = False) -> Path:
     """Return the DBLP database of a cache, built from the dump where it is missing, cut off, or of an older schema.
 
-    The dump stays in the cache after the build. The download and the build show their progress on the standard
-    error stream. A run that finds another one setting up the cache waits for it. Raises OSError or tools.ToolError
+    The build deletes the dump, which only a new build reads. The download and the build show their progress on the
+    standard error stream. A run that finds another one setting up the cache waits for it. Raises OSError or tools.ToolError
     where it cannot."""
     target = database_path(cache)
     if not refresh and _is_usable(target):
@@ -139,6 +139,8 @@ def _built_database(cache: Path, refresh: bool) -> Path:
             raise
         raise tools.ToolError(f"the DBLP database could not be built in {target.parent} ({exc}); run peercheck "
                               "--setup again") from exc
+    # The dump takes about 1.1 GB, and only a new build reads it.
+    dump.unlink(missing_ok=True)
     return target
 
 

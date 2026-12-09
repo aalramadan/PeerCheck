@@ -66,18 +66,19 @@ def test_database_lives_beside_the_dump_in_the_cache(tmp_path):
     assert reference_setup.database_path(tmp_path) == tmp_path / "dblp" / "dblp.sqlite"
 
 
-def test_install_tools_downloads_the_data_builds_the_database_and_keeps_the_dump(tmp_path, served):
-    database, dump, csv_file = reference_setup.install_tools(tmp_path / "cache")
+def test_install_tools_downloads_the_data_builds_the_database_and_deletes_the_dump(tmp_path, served):
+    database, csv_file = reference_setup.install_tools(tmp_path / "cache")
     assert served == [reference_setup.DBLP_URL, reference_setup.DBLP_DTD_URL, retraction_watch.CSV_URL]
     with dblp_database.Database(database) as opened:
         assert opened.dump_date == datetime.date(2026, 1, 10)
-    assert dump.is_file() and dump.with_name("dblp.dtd").is_file()
+    dump, dtd = dblp.files(tmp_path / "cache")
+    assert not dump.exists() and dtd.is_file()
     assert csv_file.read_bytes() == CSV.read_bytes()
 
 
 def test_install_tools_builds_the_database_from_a_dump_in_the_cache_and_copies_a_local_csv(tmp_path, served):
     with_dump(tmp_path / "cache")
-    database, _dump, csv_file = reference_setup.install_tools(tmp_path / "cache", retraction_csv=CSV)
+    database, csv_file = reference_setup.install_tools(tmp_path / "cache", retraction_csv=CSV)
     assert served == []
     assert database.is_file() and csv_file.read_bytes() == CSV.read_bytes()
 
@@ -99,7 +100,7 @@ def test_refresh_downloads_every_file_again_and_builds_the_database_anew(tmp_pat
 
 
 @pytest.mark.parametrize("spoil", ["cut", "schema"])
-def test_database_that_is_cut_off_or_of_an_older_schema_is_built_again_from_the_kept_dump(tmp_path, served, spoil):
+def test_database_that_is_cut_off_or_of_an_older_schema_is_built_again_from_a_new_dump(tmp_path, served, spoil):
     cache = tmp_path / "cache"
     database = reference_setup.dblp_database(cache)
     if spoil == "cut":
@@ -110,7 +111,7 @@ def test_database_that_is_cut_off_or_of_an_older_schema_is_built_again_from_the_
             connection.execute(f"pragma user_version={dblp_database.SCHEMA + 1}")
     assert MISSING(cache) == [database, cache / "retraction_watch.csv"]
     assert reference_setup.dblp_database(cache) == database
-    assert served == [reference_setup.DBLP_URL, reference_setup.DBLP_DTD_URL]
+    assert served == [reference_setup.DBLP_URL, reference_setup.DBLP_DTD_URL, reference_setup.DBLP_URL]
     dblp_database.Database(database).close()
 
 
@@ -151,7 +152,7 @@ def test_setup_removes_the_files_that_a_stopped_build_left(tmp_path):
     for name in ("dblp.sqlite.partial", "dblp.sqlite.k3x9.partial", "dblp.sqlite.k3x9.staging"):
         (folder / name).write_bytes(b"left by a stopped build")
     reference_setup.dblp_database(tmp_path)
-    assert sorted(path.name for path in folder.iterdir()) == ["dblp.dtd", "dblp.sqlite", "dblp.xml.gz"]
+    assert sorted(path.name for path in folder.iterdir()) == ["dblp.dtd", "dblp.sqlite"]
 
 
 def test_build_shows_its_progress_on_the_standard_error_stream(tmp_path, served, capsys):

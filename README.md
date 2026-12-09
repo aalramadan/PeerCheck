@@ -23,7 +23,7 @@
 
 - **Python 3.10** or newer with venv (`python3-venv`)
 - **git**, for the installation from GitHub
-- Approximately **7 GB** of disk space for the open bibliographic database DBLP and the two AI detectors
+- Approximately **6 GB** of disk space for the open bibliographic database DBLP and the two AI detectors
 
 ## 🔧 Installation
 
