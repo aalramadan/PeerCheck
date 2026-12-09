@@ -107,7 +107,7 @@ def parser() -> argparse.ArgumentParser:
                                   description="Check the submissions, the reviews, and the conflicts of interest of "
                                               "IEEE and ACM venues. Without a command, PeerCheck checks what the "
                                               "working folder holds: a folder of PDFs, reviews.csv, and authors.csv "
-                                              "with pc.csv.")
+                                              "with committee.csv.")
     commands = top.add_argument_group("commands, one per run").add_mutually_exclusive_group()
     commands.add_argument("--papers", type=Path, metavar="FOLDER", help="check the submission PDFs of a folder")
     commands.add_argument("--reviews", type=Path, metavar="FILE", help="check the reviews of a CSV file")

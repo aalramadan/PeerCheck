@@ -22,6 +22,7 @@
 ## 📦 Requirements
 
 - **Python 3.10** or newer with venv (`python3-venv`)
+- **git**, for the installation from GitHub
 - Approximately **7 GB** of disk space for the open bibliographic database DBLP and the two AI detectors
 
 ## 🔧 Installation
@@ -37,15 +38,15 @@ PeerCheck requires no other program. Each check downloads what it needs at its f
 in later runs.
 
 ```bash
-~/.cache/peercheck/     # DBLP and the Retraction Watch database of retractions
+~/.cache/peercheck/     # DBLP and Retraction Watch, a database of retracted papers
 ~/.cache/huggingface/   # two AI detectors
 ```
 
 Three environment variables, exported before a run, adjust the downloads and the online lookups.
 
 ```bash
-export HF_TOKEN=<token>          # Hugging Face token for EditLens
-export CROSSREF_MAILTO=<email>   # optional, 3 CrossRef queries per second in place of 1
+export HF_TOKEN=<token>          # optional, Hugging Face token
+export CROSSREF_MAILTO=<email>   # optional, 3 Crossref queries per second in place of 1
 export OPENALEX_KEY=<key>        # optional, 1,000 OpenAlex searches per day in place of 100
 ```
 
@@ -56,7 +57,8 @@ PeerCheck skips EditLens.
 
 ## 🐳 Docker
 
-The image `ghcr.io/aalramadan/peercheck` contains PeerCheck and its requirements.
+The image `ghcr.io/aalramadan/peercheck` contains PeerCheck and its requirements. It takes the place of the installation
+above.
 
 ```bash
 docker pull ghcr.io/aalramadan/peercheck   # pull or update the image
@@ -102,7 +104,7 @@ paper,title
 
 # reviews.csv, one row per review
 # required paper; optional review (review ID) and reviewer (reviewer name)
-# other columns, fields of the review form; confidential fields and fields for the program committee (PC) stay unchecked
+# other columns, fields of the review form; fields whose names hold confidential, private, PC, AC, or chair stay unchecked
 paper,review,reviewer,Overall evaluation,Comments for authors
 1,A,Paul Meier,2,"The paper proposes ..."
 ```
@@ -129,7 +131,8 @@ my-venue/
 Each finding in the paper and review reports is an error (a broken rule of the venue, to check against the call for
 papers), a warning (a likely problem, to confirm in the PDF or the review), or an info note (context that requires no
 action). A run of these checks ends with the number of papers or reviews that need review, namely those with at least
-one error or warning. The conflict report ranks each conflict by its strongest kind, from an author of the paper to a possible
+one error or warning. The conflict report ranks each conflict by its strongest kind, namely a committee member who is an author of
+the paper, a co-author, the same name, an advisor, a shared email domain, a shared affiliation, and a possible
 co-author.
 
 ### Templates
@@ -138,11 +141,11 @@ A template is a YAML file with the rules of a venue and the settings of every ch
 venue folder, PeerCheck applies the default template [`templates/default.yaml`](templates/default.yaml), which derives
 the format from the PDFs, namely IEEE or ACM, the paper size, and the number of columns. A paper that departs from the
 format that at least two thirds of the papers share receives a warning. The default template sets no page limit.
-Instead, a paper much longer than most papers of the batch receives a warning.
+Instead, where 20 or more papers are checked, a paper longer than the most common length receives a warning.
 
-To apply the call for papers, save the default template as `template.yaml` in the venue folder and set each rule
-according to the call, such as the page limit `main_pages`. PeerCheck reads `template.yaml` without an option. A paper
-that breaks a rule of the template receives an error.
+To apply the call for papers, save the default template as `template.yaml` in the venue folder. Then set each rule
+according to the call, such as the page limit `main_pages`, by removing the `#` before the rule and giving its value. A
+paper that breaks a rule of the template receives an error.
 
 ```bash
 curl -o template.yaml https://raw.githubusercontent.com/aalramadan/PeerCheck/main/templates/default.yaml   # save the default template in the venue folder
@@ -176,7 +179,7 @@ checks:
 | Accessibility | `accessibility` | Missing tags, language, title, and figure descriptions, off by default |
 
 Where at least two thirds of 20 or more papers show author names, PeerCheck assumes a venue without anonymous
-review and reports one info note per paper in place of the findings of the anonymity check. The line
+review and reports one info note per paper in place of the findings that reveal an author. The line
 `required: true` under `anonymity` keeps these findings as errors and warnings.
 
 #### Reviews (`--reviews`)
@@ -187,24 +190,26 @@ review and reports one info note per paper in place of the findings of the anony
 | Copied text | `duplicates` | Paragraphs shared between reviews |
 | Citation requests | `citations` | Requests to cite works, including works of the reviewer |
 | Short reviews | `short_reviews` | Reviews of one or two sentences |
-| Planted citation | `canary` | Reviews that cite the planted work |
+| Planted citation | `canary` | Reviews that cite the made-up work that `--canary` hides in their paper |
 
 A review that CoCoDet labels as *AI* receives a warning. EditLens, the second detector, estimates how much of a review a
 language model wrote or edited. It labels each review as *Human*, *AI-Edited*, or *AI*. An info note reports each label
 other than *Human*.
 
-A review that requests more works than the main pages that the template allows receives a warning, with a threshold of
-ten works where the template sets no page limit. A request for works of a reviewer of the same paper receives a warning
-where a DOI or a title matches and an info note where only the first author and the year match or where several DBLP
+A review that requests more works than the page limit `main_pages` of the template receives a warning. Without a page
+limit, the threshold is ten works. A request for works of a reviewer of the same paper, named in the `reviewer` column,
+receives a warning where a DOI or a title matches and an info note where only the first author and the year match or where several DBLP
 authors bear the name of the reviewer. Every other citation request receives an info note.
 
 #### Conflicts of interest (`--conflicts`)
 
 | Check | Template key | Detects |
 |---|---|---|
-| Conflicts of interest | `conflicts` | Co-authorship of the last three years, shared email domains and affiliations, and likely advisors, once `advisor_papers` sets how many of a person's first ten DBLP papers a senior co-author must have co-written |
+| Conflicts of interest | `conflicts` | Co-authorship of the last three years, shared email domains and affiliations, and likely advisors |
 
-A name that several DBLP authors bear yields only a possible co-authorship, the weakest kind of conflict. A DBLP
+The advisor rule runs once the template sets `advisor_papers`, the number of a person's first ten DBLP papers that a
+senior co-author must have co-written. A name that several DBLP authors bear yields only a possible co-authorship, the
+weakest kind of conflict. A DBLP
 person ID in the `dblp` column of the authors file or the committee file identifies such a person.
 
 ### Examples
@@ -220,12 +225,12 @@ peercheck --reviews reviews.csv    # only the reviews, with --template, --canari
 peercheck --conflicts              # only the conflicts of interest, with --template, --authors, --pc, and --out
 peercheck --setup                  # optional, download DBLP and Retraction Watch before the first run
 peercheck --gui                    # browser interface at the printed address
-docker run --rm -p 127.0.0.1:8765:8765 --user "$(id -u):$(id -g)" -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui   # browser interface with Docker
+docker run --rm -p 127.0.0.1:8765:8765 --user "$(id -u):$(id -g)" -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN -e CROSSREF_MAILTO -e OPENALEX_KEY ghcr.io/aalramadan/peercheck --gui   # browser interface with Docker
 ```
 
 An option such as `--authors people.csv` names a file whose name differs from its usual name. `--submissions`,
 `--authors`, `--pc`, and `--canaries` name `submissions.csv`, `authors.csv`, `committee.csv`, and `canaries.csv`,
-while `--out` names the report.
+while `--out` names the report, or the folder of the marked copies of `--canary`.
 
 The planted citation detects reviews that a language model wrote from the PDF of the paper. `--canary` writes a copy of
 each PDF with a hidden instruction for a language model to open its review with a fictitious citation, such as
@@ -284,13 +289,14 @@ python -m pytest          # run every test
 - The conflict check uses the same local copy of DBLP and no online database.
 - Without the online lookups, a reference that DBLP does not confirm receives an info note in place of a
   warning.
+- `CROSSREF_MAILTO` and `OPENALEX_KEY`, once exported, go with each request to Crossref and OpenAlex.
 - Two settings under `references` in the template control the data that the reference check sends. Each is `true`
   by default.
 
 | Setting | Data sent | Destination |
 |---|---|---|
-| `online: true` and `online_titles: true` | Titles, DOIs, and arXiv IDs of references missing from DBLP | CrossRef, DataCite, doi.org, OpenAlex, and OpenReview |
-| `online: true` and `online_titles: false` | DOIs and arXiv IDs of references missing from DBLP | CrossRef, DataCite, and doi.org |
+| `online: true` and `online_titles: true` | Titles, first authors, years, DOIs, and arXiv IDs of references missing from DBLP | Crossref, DataCite, doi.org, OpenAlex, and OpenReview |
+| `online: true` and `online_titles: false` | DOIs and arXiv IDs of references missing from DBLP | Crossref, DataCite, and doi.org |
 | `online: false` | None | None |
 
 ## 📜 License
