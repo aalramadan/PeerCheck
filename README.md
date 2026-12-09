@@ -251,7 +251,7 @@ peercheck --reviews reviews.csv   # 4. check the reviews against canaries.csv
 
 We tested the two AI detectors on 1,409 reviews of ICLR 2017 papers. The human reviews, written in 2016 before AI
 writing tools, are the official reviews in [PeerRead](https://github.com/allenai/PeerRead), a public dataset of
-peer reviews. The table counts the reviews that each detector labels as AI or AI-Edited.
+peer reviews. Each of the five models in the table also polished the English of 19 or 20 human reviews, 98 in total, with the instruction to keep their content, structure, and opinions. The table counts the reviews that each detector labels as AI or AI-Edited.
 
 | Written by | Reviews | CoCoDet (AI) | EditLens (AI-Edited) | EditLens (AI) |
 |---|---|---|---|---|
