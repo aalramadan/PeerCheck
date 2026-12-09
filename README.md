@@ -37,7 +37,7 @@ PeerCheck requires no other program. Each check downloads what it needs at its f
 in later runs.
 
 ```bash
-~/.cache/peercheck/     # DBLP and Retraction Watch
+~/.cache/peercheck/     # DBLP and the Retraction Watch database of retractions
 ~/.cache/huggingface/   # two AI detectors
 ```
 
@@ -102,7 +102,7 @@ paper,title
 
 # reviews.csv, one row per review
 # required paper; optional review (review ID) and reviewer (reviewer name)
-# other columns, fields of the review form; confidential fields such as Comments for PC stay unchecked
+# other columns, fields of the review form; confidential fields and fields for the program committee (PC) stay unchecked
 paper,review,reviewer,Overall evaluation,Comments for authors
 1,A,Paul Meier,2,"The paper proposes ..."
 ```
@@ -126,19 +126,23 @@ my-venue/
 └── conflicts-report.csv
 ```
 
-Each finding in a report is an error (a broken rule of the venue, to check against the call for papers), a warning
-(a likely problem, to confirm in the PDF or the review), or an info note (context that requires no action). The run
-ends with the number of papers or reviews that need review, namely those with at least one error or warning.
+Each finding in the paper and review reports is an error (a broken rule of the venue, to check against the call for
+papers), a warning (a likely problem, to confirm in the PDF or the review), or an info note (context that requires no
+action). A run of these checks ends with the number of papers or reviews that need review, namely those with at least
+one error or warning. The conflict report ranks each conflict by its strongest kind, from an author of the paper to a possible
+co-author.
 
 ### Templates
 
-A template is a YAML file with the rules of a venue and the settings of every check. Without a template, PeerCheck
-derives the format from the PDFs, namely IEEE or ACM, the paper size, and the number of columns. A paper that
-departs from the format that at least two thirds of the papers share receives a warning.
+A template is a YAML file with the rules of a venue and the settings of every check. Without `template.yaml` in the
+venue folder, PeerCheck applies the default template [`templates/default.yaml`](templates/default.yaml), which derives
+the format from the PDFs, namely IEEE or ACM, the paper size, and the number of columns. A paper that departs from the
+format that at least two thirds of the papers share receives a warning. The default template sets no page limit.
+Instead, a paper much longer than most papers of the batch receives a warning.
 
-A file `template.yaml` in the venue folder contains these rules, each set according to the call for papers. A paper that
-breaks a rule of the template receives an error. The default template [`templates/default.yaml`](templates/default.yaml)
-describes every setting and serves as the starting point.
+To apply the call for papers, save the default template as `template.yaml` in the venue folder and set each rule
+according to the call, such as the page limit `main_pages`. PeerCheck reads `template.yaml` without an option. A paper
+that breaks a rule of the template receives an error.
 
 ```bash
 curl -o template.yaml https://raw.githubusercontent.com/aalramadan/PeerCheck/main/templates/default.yaml   # save the default template in the venue folder
@@ -152,12 +156,13 @@ and is passed by its name, such as `--template icse-2027`.
 | `icse-2027` | ICSE 2027 Research Track | IEEE, two columns, US Letter | 10 plus 2 for references |
 | `fse-2027` | FSE 2027 Research Track | ACM acmsmall, one column | 18 plus 4 for references |
 
-The tables of the checks name the key of each check under `checks:` in the template.
+The tables of the checks name the key of each check under `checks:` in the template. A `#` before the key and before
+each of its settings turns the check off.
 
-```bash
+```yaml
 checks:
   layout:          # on
-  # hidden_text:   # off, with a # before the key and each of its settings
+  # hidden_text:   # off
 ```
 
 #### Papers (`--papers`)
@@ -165,9 +170,10 @@ checks:
 | Check | Template key | Detects |
 |---|---|---|
 | Format | `layout` | Page size, columns, margins, fonts, page limits, unusual density, damaged files, unresolved cross-references, title mismatches, and oversized images |
-| Anonymity and template | `anonymity` | Author names, email addresses, affiliations, ORCID iDs, funding statements, and identifying links in the text and the metadata, and a wrong IEEE or ACM template |
+| Anonymity and style | `anonymity` | Author names, email addresses, affiliations, ORCID iDs, funding statements, and identifying links in the text and the metadata, and a wrong IEEE or ACM style |
 | Hidden text | `hidden_text` | White, invisible, or tiny text, replacement text that differs from the visible text, hidden prompts, and embedded scripts |
 | References | `references` | References that no database finds and retracted works |
+| Accessibility | `accessibility` | Missing tags, language, title, and figure descriptions, off by default |
 
 Where at least two thirds of 20 or more papers show author names, PeerCheck assumes a venue without anonymous
 review and reports one info note per paper in place of the findings of the anonymity check. The line
@@ -185,14 +191,18 @@ review and reports one info note per paper in place of the findings of the anony
 
 A review that CoCoDet labels as *AI* receives a warning. EditLens, the second detector, estimates how much of a review a
 language model wrote or edited. It labels each review as *Human*, *AI-Edited*, or *AI*. An info note reports each label
-other than *Human*. A review that requests more works than the paper has pages receives a warning, as does a review that
-requests works of a reviewer of the same paper. Every other citation request receives an info note.
+other than *Human*.
+
+A review that requests more works than the main pages that the template allows receives a warning, with a threshold of
+ten works where the template sets no page limit. A request for works of a reviewer of the same paper receives a warning
+where a DOI or a title matches and an info note where only the first author and the year match or where several DBLP
+authors bear the name of the reviewer. Every other citation request receives an info note.
 
 #### Conflicts of interest (`--conflicts`)
 
 | Check | Template key | Detects |
 |---|---|---|
-| Conflicts of interest | `conflicts` | Co-authorship of the last three years, shared email domains and affiliations, and, once the template sets `advisor_papers`, likely advisors |
+| Conflicts of interest | `conflicts` | Co-authorship of the last three years, shared email domains and affiliations, and likely advisors, once `advisor_papers` sets how many of a person's first ten DBLP papers a senior co-author must have co-written |
 
 A name that several DBLP authors bear yields only a possible co-authorship, the weakest kind of conflict. A DBLP
 person ID in the `dblp` column of the authors file or the committee file identifies such a person.
@@ -208,12 +218,14 @@ peercheck                          # check every input
 peercheck --papers submissions/    # only the PDFs, with --template, --authors, --submissions, and --out
 peercheck --reviews reviews.csv    # only the reviews, with --template, --canaries, and --out
 peercheck --conflicts              # only the conflicts of interest, with --template, --authors, --pc, and --out
-peercheck --setup                  # download DBLP and Retraction Watch before the first run
+peercheck --setup                  # optional, download DBLP and Retraction Watch before the first run
 peercheck --gui                    # browser interface at the printed address
-docker run --rm -p 127.0.0.1:8765:8765 -v peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui   # browser interface with Docker
+docker run --rm -p 127.0.0.1:8765:8765 --user "$(id -u):$(id -g)" -v "$PWD:/data" -v peercheck-cache:/cache -e HF_TOKEN ghcr.io/aalramadan/peercheck --gui   # browser interface with Docker
 ```
 
-An option such as `--authors people.csv` names a file whose name differs from its usual name.
+An option such as `--authors people.csv` names a file whose name differs from its usual name. `--submissions`,
+`--authors`, `--pc`, and `--canaries` name `submissions.csv`, `authors.csv`, `committee.csv`, and `canaries.csv`,
+while `--out` names the report.
 
 The planted citation detects reviews that a language model wrote from the PDF of the paper. `--canary` writes a copy of
 each PDF with a hidden instruction for a language model to open its review with a fictitious citation, such as
@@ -248,16 +260,18 @@ peer reviews. The table counts the reviews that each detector labels as AI or AI
 | **Total** | **1,409** | **273** | **436** | **0** |
 
 - CoCoDet detected 273 of the 297 AI reviews (91.9%) and flagged none of the human or polished reviews.
-- EditLens, the second detector, labeled 296 of the 297 AI reviews (99.7%) as AI-Edited. It also detected AI
+- EditLens labeled 296 of the 297 AI reviews (99.7%) as AI-Edited. It also detected AI
   polishing in 89 of the 98 polished reviews (90.8%). Of the 1,014 human reviews, it labeled 51 (5.0%) as
   AI-Edited.
 
 ## 🧪 Tests
 
-The tests reside in `tests/` and run offline in a clone of the repository. GitHub Actions runs the full suite on
-every push. The tests of the review checks require PyTorch, which `pip install` provides.
+The tests reside in `tests/` and run offline in a clone of the repository. GitHub Actions runs the full suite on each
+push to `main` and on each pull request.
 
 ```bash
+git clone https://github.com/aalramadan/PeerCheck.git
+cd PeerCheck
 pip install -e ".[dev]"   # install PeerCheck in editable mode with pytest and ruff
 python -m pytest          # run every test
 ```
