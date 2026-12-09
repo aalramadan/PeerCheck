@@ -15,7 +15,7 @@ from peercheck.profile import load
 
 FIXTURES = Path(__file__).parent / "fixtures" / "integrity"
 PAPERS = Path(__file__).parent / "fixtures" / "papers"
-SAMPLES = Path(__file__).resolve().parents[1] / "examples" / "papers"
+SAMPLES = Path(__file__).resolve().parents[1] / "examples" / "submissions"
 CLEAN = [FIXTURES / "paper.pdf", *sorted(SAMPLES.glob("*.pdf")),
          *sorted(pdf for pdf in PAPERS.glob("*.pdf") if pdf.name != "corrupt.pdf")]
 

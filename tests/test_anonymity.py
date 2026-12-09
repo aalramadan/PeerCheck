@@ -18,7 +18,7 @@ from peercheck.profile import load
 FIXTURES = Path(__file__).parent / "fixtures"
 IDENTITY = FIXTURES / "identity"
 PAPERS = FIXTURES / "papers"
-SAMPLES = Path(__file__).parents[1] / "examples" / "papers"
+SAMPLES = Path(__file__).parents[1] / "examples" / "submissions"
 PROFILE = load("icse-2027")
 ERROR, WARNING, INFO = Severity.ERROR, Severity.WARNING, Severity.INFO
 LENA = Person("Lena", "Brandt", "lena.brandt@nowhere.edu", "University of Nowhere")

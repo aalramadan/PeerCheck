@@ -277,7 +277,7 @@ def test_page_runs_a_papers_check_and_serves_its_report(server, tmp_path):
     template = tmp_path / "venue.yaml"
     template.write_text("checks:\n  hidden_text:\n", encoding="utf-8")
     server.profile = str(template)
-    outcome = finished_run(server, [("pdfs", SAMPLES / "papers" / "conf2027-paper4.pdf")],
+    outcome = finished_run(server, [("pdfs", SAMPLES / "submissions" / "paper4.pdf")],
                            {"kind": "papers", "profile": str(template)})
     assert outcome["status"] == "done", outcome["log"]
     assert outcome["summary"] == "1 paper checked, 1 needs review."
@@ -332,7 +332,7 @@ def test_papers_command_refuses_a_pdf_folder_that_does_not_exist(tmp_path):
 def test_start_returns_at_once_and_the_state_shows_the_newest_progress_line(stand_in, tmp_path, monkeypatch):
     release = tmp_path / "release"
     monkeypatch.setenv("STAND_IN_RELEASE", str(release))
-    status, data = start_run(stand_in, [("pdfs", SAMPLES / "papers" / "conf2027-paper4.pdf")],
+    status, data = start_run(stand_in, [("pdfs", SAMPLES / "submissions" / "paper4.pdf")],
                              {"kind": "papers", "profile": "icse-2027"})
     assert status == 200 and data["run"]["running"]
     running = wait_for(stand_in, lambda current: current["progress"])
@@ -420,7 +420,7 @@ def test_stop_without_a_run_going_is_refused(stand_in):
 def test_run_of_a_pdf_folder_copies_nothing_and_keeps_its_reports_in_the_named_folder(stand_in, tmp_path):
     pdfs, kept = tmp_path / "submissions", tmp_path / "kept"
     pdfs.mkdir()
-    (pdfs / "conf2027-paper1.pdf").write_bytes(b"%PDF-1.4\n")
+    (pdfs / "paper1.pdf").write_bytes(b"%PDF-1.4\n")
     run = json.loads(call(stand_in, "POST", "/api/new")[1])["run"]
     options = {"run": run, "kind": "papers", "profile": "icse-2027", "pdf_folder": str(pdfs),
                "report_folder": str(kept)}

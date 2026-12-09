@@ -23,7 +23,7 @@ LENA = Person("Lena", "Brandt", "lena.brandt@uni-nowhere.edu", "University of No
 ERROR, WARNING, INFO = Severity.ERROR, Severity.WARNING, Severity.INFO
 NO_ACKNOWLEDGMENT_RULE = dataclasses.replace(
     PROFILE, checks={**PROFILE.checks, "anonymity": {"flag_acknowledgments": False}})
-CLEAN = sorted((SAMPLES / "papers").glob("*.pdf")) + sorted(p for p in PAPERS.glob("*.pdf") if p.name != "corrupt.pdf")
+CLEAN = sorted((SAMPLES / "submissions").glob("*.pdf")) + sorted(p for p in PAPERS.glob("*.pdf") if p.name != "corrupt.pdf")
 XMP_CREATOR = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
                '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator><rdf:Seq>'
                '<rdf:li>{name}</rdf:li></rdf:Seq></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>')
@@ -151,7 +151,7 @@ def test_author_name_in_jpeg_xmp_is_an_error_and_its_home_folder_a_warning():
 def test_clean_paper_gives_no_finding_with_or_without_authors(pdf):
     authors = [person for people in read_people(SAMPLES / "authors.csv", with_paper=True).values() for person in people]
     assert run(pdf, *authors) == []
-    if pdf.name != "conf2027-paper3.pdf":
+    if pdf.name != "paper3.pdf":
         assert run(pdf) == []
 
 
@@ -161,7 +161,7 @@ def test_anonymous_paper_with_placeholders_and_an_anonymized_artifact_gives_no_f
 
 
 def test_author_in_the_page_text_and_the_document_metadata_is_left_to_the_anonymity_check():
-    pdf = SAMPLES / "papers" / "conf2027-paper3.pdf"
+    pdf = SAMPLES / "submissions" / "paper3.pdf"
     with pymupdf.open(pdf) as document:
         assert document.metadata["author"] == "Lena Brandt"
     assert run(pdf, LENA) == []

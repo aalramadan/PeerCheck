@@ -19,7 +19,7 @@ from peercheck.profile import ProfileError, load
 FIXTURES = Path(__file__).parent / "fixtures" / "active"
 PAPERS = Path(__file__).parent / "fixtures" / "papers"
 FONTS = Path(__file__).parent / "fixtures" / "fonts"
-SAMPLES = Path(__file__).parents[1] / "examples" / "papers"
+SAMPLES = Path(__file__).parents[1] / "examples" / "submissions"
 PROFILE = load("icse-2027")
 ERROR, WARNING, INFO = Severity.ERROR, Severity.WARNING, Severity.INFO
 CLEAN = [*sorted(SAMPLES.glob("*.pdf")), *sorted(p for p in PAPERS.glob("*.pdf") if p.name != "corrupt.pdf"),
