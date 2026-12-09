@@ -16,6 +16,7 @@ from peercheck.models import Paper
 from peercheck.papers import style_rules
 from peercheck.profile import FormatRules, Profile
 
+# The scan follows check_page_margin of aclpubcheck (external/aclpubcheck/formatchecker.py) and judges visible ink.
 CHECK = "margins"
 # A line of the acmart sample paper and a table of a Word paper reach 9 pt past the profile margins, other clean papers
 # 5.5 pt. HotCRP flags a text block 9 pt larger than the template.

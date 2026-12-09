@@ -9,7 +9,8 @@ AI-written reviews in `src/reviews/editlens.py`. PeerCheck runs no file of this 
   (2026-03-23). The data folder of that commit, about 94 MB, stays out.
 - The gated weights come from `huggingface.co/pangram/editlens_roberta-large` at revision `f93e1ac`.
 - The README of the repository licenses the code, the data, and the weights under CC BY-NC-SA 4.0, for
-  non-commercial use only. PeerCheck itself uses GPL-3.0 and therefore runs its own code.
+  non-commercial use only. PeerCheck itself uses GPL-3.0. Therefore, it runs code of its own. The repository has no
+  license file. `LICENSE` in this folder holds the text of CC BY-NC-SA 4.0 from creativecommons.org.
 
 ## What PeerCheck takes
 

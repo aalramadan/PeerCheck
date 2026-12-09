@@ -1,6 +1,6 @@
-"""Reference check: each entry of a reference list is split into its fields and looked up in the offline DBLP
-database, by its DOI or arXiv ID in the registries, and by its title in open indexes, and the Retraction Watch data
-marks the cited works that carry a retraction notice."""
+"""Reference check: each entry of a reference list is split into its fields and looked up first in the offline DBLP
+database, as Hallucinator (github.com/gianlucasb/hallucinator) does, then by its DOI or arXiv ID in the registries and
+by its title in open indexes. The Retraction Watch data marks the cited works that carry a retraction notice."""
 
 from __future__ import annotations
 
@@ -248,7 +248,6 @@ def settings_from(options: dict) -> Settings:
     """Resolve the options of a profile against the cache and the defaults."""
     cache = Path(options.get("cache") or tools.cache_dir()).expanduser()
     online, online_titles = (_switch(options, name) for name in ("online", "online_titles"))
-    online = online and not tools.offline()
     return Settings(
         online=online,
         online_titles=online and online_titles,

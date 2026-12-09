@@ -25,4 +25,6 @@ The one other paper holds a font name with a line break, after which banal stops
 `pdfinfo` count 15 pages. The paper size, the columns, the body font size, and the line spacing agree on all 600
 papers, and the margins agree within 1 pt on 595.
 
-`affiliationmatchers.json` in this folder is unrelated to banal. The conflict check reads its word lists.
+`affiliationmatchers.json` and `authormatcher.php` in this folder are unrelated to banal. The conflict check reads
+the word lists of `affiliationmatchers.json`. Its affiliation match in `src/conflicts.py` follows
+`AuthorMatcher::test_affiliation` of `authormatcher.php` with code of its own.

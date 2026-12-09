@@ -18,7 +18,7 @@ from peercheck.profile import load
 
 TEXT = Path(__file__).parent / "fixtures" / "text"
 PAPERS = Path(__file__).parent / "fixtures" / "papers"
-SAMPLES = Path(__file__).parents[1] / "examples" / "papers"
+SAMPLES = Path(__file__).parents[1] / "examples" / "submissions"
 ENGLISH = ("Flaky tests pass and fail on the same version of the code, and a developer who sees such a failure "
            "cannot tell whether the change under review broke the program or whether the test fails at random. ")
 
@@ -43,7 +43,7 @@ def gray_page(document: pymupdf.Document, cover: float) -> pymupdf.Page:
     return page
 
 
-@pytest.mark.parametrize("pdf", [TEXT / "clean.pdf", SAMPLES / "conf2027-paper1.pdf"], ids=["clean", "sample-paper"])
+@pytest.mark.parametrize("pdf", [TEXT / "clean.pdf", SAMPLES / "paper1.pdf"], ids=["clean", "sample-paper"])
 def test_clean_english_paper_gives_no_finding(pdf):
     assert run(pdf) == []
 

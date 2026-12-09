@@ -18,9 +18,11 @@ from urllib.parse import quote
 
 import pytest
 
-from peercheck import cli, gui
+from peercheck import cli, dblp_database, gui
+from peercheck.papers import reference_setup
 
 SAMPLES = Path(__file__).resolve().parents[1] / "examples"
+DBLP_DUMP = Path(__file__).resolve().parent / "fixtures" / "dblp" / "dblp.xml"
 # A stand-in for peercheck that prints progress lines, waits for a file where one is named, writes its reports, and
 # ends with the status that the environment gives.
 STAND_IN = """
@@ -256,8 +258,10 @@ def test_page_deletes_the_folder_of_uploads_when_a_signal_stops_it(tmp_path, num
 
 
 def test_page_runs_the_conflict_check_and_returns_its_rows(server, monkeypatch, tmp_path):
-    # An empty cache keeps the run from the DBLP copy of the machine.
+    # A cache with the DBLP database of the fixture dump keeps the run from the DBLP copy of the machine and from the
+    # download of the first run, which the command of the page would start.
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    dblp_database.build(DBLP_DUMP, reference_setup.database_path(tmp_path / "cache" / "peercheck"))
     outcome = finished_run(server, [("authors", SAMPLES / "authors.csv"), ("pc", SAMPLES / "committee.csv")],
                            {"kind": "conflicts", "profile": "icse-2027"})
     assert outcome["status"] == "done", outcome["log"]
@@ -273,7 +277,7 @@ def test_page_runs_a_papers_check_and_serves_its_report(server, tmp_path):
     template = tmp_path / "venue.yaml"
     template.write_text("checks:\n  hidden_text:\n", encoding="utf-8")
     server.profile = str(template)
-    outcome = finished_run(server, [("pdfs", SAMPLES / "papers" / "conf2027-paper4.pdf")],
+    outcome = finished_run(server, [("pdfs", SAMPLES / "submissions" / "paper4.pdf")],
                            {"kind": "papers", "profile": str(template)})
     assert outcome["status"] == "done", outcome["log"]
     assert outcome["summary"] == "1 paper checked, 1 needs review."
@@ -328,7 +332,7 @@ def test_papers_command_refuses_a_pdf_folder_that_does_not_exist(tmp_path):
 def test_start_returns_at_once_and_the_state_shows_the_newest_progress_line(stand_in, tmp_path, monkeypatch):
     release = tmp_path / "release"
     monkeypatch.setenv("STAND_IN_RELEASE", str(release))
-    status, data = start_run(stand_in, [("pdfs", SAMPLES / "papers" / "conf2027-paper4.pdf")],
+    status, data = start_run(stand_in, [("pdfs", SAMPLES / "submissions" / "paper4.pdf")],
                              {"kind": "papers", "profile": "icse-2027"})
     assert status == 200 and data["run"]["running"]
     running = wait_for(stand_in, lambda current: current["progress"])
@@ -416,7 +420,7 @@ def test_stop_without_a_run_going_is_refused(stand_in):
 def test_run_of_a_pdf_folder_copies_nothing_and_keeps_its_reports_in_the_named_folder(stand_in, tmp_path):
     pdfs, kept = tmp_path / "submissions", tmp_path / "kept"
     pdfs.mkdir()
-    (pdfs / "conf2027-paper1.pdf").write_bytes(b"%PDF-1.4\n")
+    (pdfs / "paper1.pdf").write_bytes(b"%PDF-1.4\n")
     run = json.loads(call(stand_in, "POST", "/api/new")[1])["run"]
     options = {"run": run, "kind": "papers", "profile": "icse-2027", "pdf_folder": str(pdfs),
                "report_folder": str(kept)}

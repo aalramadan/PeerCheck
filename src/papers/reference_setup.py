@@ -95,7 +95,6 @@ def install_tools(cache: Path | None = None, retraction_csv: Path | None = None,
                     raise
                 partial.replace(csv_file)
             else:
-                _refuse_download("the Retraction Watch data")
                 _fetch(retraction_watch.CSV_URL, csv_file)
     return [database, dblp.files(cache)[0], csv_file]
 
@@ -103,9 +102,9 @@ def install_tools(cache: Path | None = None, retraction_csv: Path | None = None,
 def dblp_database(cache: Path, refresh: bool = False) -> Path:
     """Return the DBLP database of a cache, built from the dump where it is missing, cut off, or of an older schema.
 
-    The dump stays in the cache after the build. The download, never while tools.offline() is true, and the build
-    show their progress on the standard error stream. A run that finds another one setting up the cache waits for
-    it. Raises OSError or tools.ToolError where it cannot."""
+    The dump stays in the cache after the build. The download and the build show their progress on the standard
+    error stream. A run that finds another one setting up the cache waits for it. Raises OSError or tools.ToolError
+    where it cannot."""
     target = database_path(cache)
     if not refresh and _is_usable(target):
         return target
@@ -121,7 +120,6 @@ def _built_database(cache: Path, refresh: bool) -> Path:
     dump, dtd = dblp.files(cache)
     for url, path in ((DBLP_URL, dump), (DBLP_DTD_URL, dtd)):
         if refresh or not path.is_file():
-            _refuse_download("the DBLP dump")
             _fetch(url, path)
     for leftover in (*target.parent.glob(f"{target.name}.*partial"), *target.parent.glob(f"{target.name}.*staging")):
         # Windows refuses to delete a file that the build of a run without the lock holds open.
@@ -200,11 +198,6 @@ def _no_space(folder: Path) -> str:
     return (f"the disk that holds {folder} is full; the DBLP database needs about {DATABASE_BYTES / 1e9:.1f} GB of "
             f"free space there and its dump about {DUMP_BYTES / 1e9:.1f} GB, so free that space and run peercheck "
             "--setup again")
-
-
-def _refuse_download(what: str) -> None:
-    if tools.offline():
-        raise tools.ToolError(f"{what} is not downloaded, and {tools.OFFLINE} keeps PeerCheck from downloads")
 
 
 def _fetch(url: str, target: Path, attempts: int = DOWNLOAD_ATTEMPTS) -> None:

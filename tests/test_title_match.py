@@ -48,7 +48,7 @@ def write_pdf(path: Path, *texts: tuple[str, float, float, float, int], metadata
 
 
 CLEAN = [
-    *[(path, SAMPLE) for path in sorted((TESTS.parent / "examples" / "papers").glob("*.pdf"))],
+    *[(path, SAMPLE) for path in sorted((TESTS.parent / "examples" / "submissions").glob("*.pdf"))],
     *[(FIXTURES / "papers" / f"{name}.pdf", MAINTENANCE) for name in (
         "acm-small-review", "ieee-9pt-option", "ieee-linespread", "ieee-over-page-limit", "ieee-refs-start-p10",
         "ieee-three-reference-pages")],

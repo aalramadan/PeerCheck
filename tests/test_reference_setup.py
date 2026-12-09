@@ -41,7 +41,6 @@ def served(monkeypatch):
         target.write_bytes(files[url])
 
     monkeypatch.setattr(reference_setup, "_fetch", fetch)
-    monkeypatch.delenv(tools.OFFLINE)
     return fetched
 
 
@@ -160,13 +159,6 @@ def test_build_shows_its_progress_on_the_standard_error_stream(tmp_path, served,
     lines = capsys.readouterr().err.splitlines()
     assert lines[0] == "Building the DBLP database from the dump, which takes several minutes."
     assert any(line.startswith("Building the DBLP database: indexing") for line in lines)
-
-
-def test_offline_setup_downloads_nothing_and_says_why(tmp_path, monkeypatch):
-    monkeypatch.setattr(reference_setup, "_fetch", lambda url, target: pytest.fail("no download while offline"))
-    with pytest.raises(tools.ToolError, match=f"{tools.OFFLINE} keeps PeerCheck from downloads"):
-        reference_setup.dblp_database(tmp_path)
-    assert not reference_setup.database_path(tmp_path).exists()
 
 
 def test_offline_setup_builds_the_database_from_a_dump_already_in_the_cache(tmp_path):

@@ -204,7 +204,6 @@ def test_paper_that_ends_its_process_goes_without_its_checks_while_the_other_pap
                                                 ({}, [])])
 def test_run_with_online_lookups_off_says_in_a_note_what_the_reference_check_leaves_unchecked(tmp_path, monkeypatch,
                                                                                               options, notes):
-    monkeypatch.delenv("PEERCHECK_OFFLINE", raising=False)
     monkeypatch.setattr(pipeline.references, "check_batch", lambda papers, venue, folder: {})
     venue = profile.load("icse-2027")
     venue = dataclasses.replace(venue, checks={**venue.checks, "references": options})
@@ -213,7 +212,6 @@ def test_run_with_online_lookups_off_says_in_a_note_what_the_reference_check_lea
 
 
 def test_run_names_the_papers_whose_references_wait_for_a_source_in_a_note(tmp_path, monkeypatch):
-    monkeypatch.delenv("PEERCHECK_OFFLINE", raising=False)
     monkeypatch.setenv("OPENALEX_KEY", "made-up")
     waiting = Finding("references.unchecked", Severity.INFO,
                       "Reference [2] was " + pipeline.references.FAILED_LOOKUP.format(sources="OpenAlex"))
@@ -222,14 +220,6 @@ def test_run_names_the_papers_whose_references_wait_for_a_source_in_a_note(tmp_p
                               profile.load("icse-2027"), checks=["references"])
     assert run.notes == [("1 of the 2 papers cites works that got no answer from OpenAlex and have no verdict yet. A "
                           "later run repeats only these lookups.")]
-
-
-def test_offline_switch_gives_the_note_on_the_reference_check_as_well(tmp_path, monkeypatch):
-    monkeypatch.setenv("PEERCHECK_OFFLINE", "1")
-    monkeypatch.setattr(pipeline.references, "check_batch", lambda papers, venue, folder: {})
-    run = pipeline.run_papers(_hidden_text_papers(tmp_path, "h01-white.pdf"), profile.load("icse-2027"),
-                              checks=["references"])
-    assert run.notes == [pipeline.references.LOOKUPS_OFF]
 
 
 def test_check_of_all_papers_that_fails_is_reported_for_each_paper_and_in_a_note_of_the_run(tmp_path, monkeypatch):
@@ -388,10 +378,12 @@ def _reference_batches(monkeypatch, findings=()):
 def test_references_are_looked_up_again_once_the_lookups_go_online(tmp_path, monkeypatch):
     batches = _reference_batches(monkeypatch)
     pdfs, saved = _hidden_text_papers(tmp_path, "h01-white.pdf"), tmp_path / "saved.jsonl"
-    pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references"], saved=saved)
-    monkeypatch.delenv(tools.OFFLINE)
+    venue = profile.load("icse-2027")
+    lookups_off = {**(venue.checks.get("references") or {}), "online": False}
+    pipeline.run_papers(pdfs, dataclasses.replace(venue, checks={**venue.checks, "references": lookups_off}),
+                        checks=["references"], saved=saved)
     for _ in range(2):
-        pipeline.run_papers(pdfs, profile.load("icse-2027"), checks=["references"], saved=saved)
+        pipeline.run_papers(pdfs, venue, checks=["references"], saved=saved)
     assert batches == [[1], [1]]
 
 

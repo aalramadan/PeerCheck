@@ -11,11 +11,8 @@ import pytest
 
 from peercheck import cli, conflicts, dblp, dblp_database, tools
 from peercheck.models import Person
-from peercheck.papers import reference_setup
 
 DUMP = Path(__file__).parent / "fixtures" / "dblp" / "dblp.xml"
-# The setup of the database, which the command tests replace with a stand-in.
-SETUP = reference_setup.dblp_database
 MULLER = Person("Jürgen", "Müller", "j.mueller@testville.example", "University of Testville")
 OKAFOR = Person("Robin", "Okafor", "robin@riverside.example", "Riverside Research Lab")
 PEREZ = Person("Ana", "Pérez", "ana@ejemplo.example", "Universidad de Ejemplo")
@@ -797,7 +794,7 @@ class TestCommand:
     def command(self, tmp_path, monkeypatch) -> list[str]:
         # An empty cache of its own keeps each run from the DBLP copy of the machine, and no run goes online.
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-        monkeypatch.setattr(cli.reference_setup, "dblp_database", self._offline, raising=False)
+        monkeypatch.setattr(cli.reference_setup, "dblp_database", self._stopped_download, raising=False)
         (tmp_path / "authors.csv").write_text(
             "paper,first,last,email,affiliation\n1,Robin,Okafor,robin@riverside.example,Riverside Research Lab\n",
             encoding="utf-8")
@@ -836,7 +833,7 @@ class TestCommand:
         return "used" if "DBLP matched" in page else "not used" if "DBLP was not used" in page else "unknown"
 
     @staticmethod
-    def _offline(cache):
+    def _stopped_download(cache):
         raise tools.ToolError("the download stopped")
 
     def test_conflict_check_reads_the_dblp_database_of_the_cache(self, command, tmp_path, monkeypatch):
@@ -847,16 +844,9 @@ class TestCommand:
 
     def test_failed_setup_of_the_database_leaves_coauthorship_out_of_the_run(self, command, tmp_path, monkeypatch,
                                                                               capsys):
-        monkeypatch.delenv(cli.tools.OFFLINE)
         assert cli.main(command) == 0
         assert ("Co-authorship stays out of the check, since the DBLP database could not be set up (the download "
                 "stopped). The next run of --conflicts tries again.") in capsys.readouterr().err
-        assert self._dblp_row(tmp_path) == "not used"
-
-    def test_offline_switch_names_itself_where_the_database_is_missing(self, command, tmp_path, monkeypatch, capsys):
-        monkeypatch.setattr(cli.reference_setup, "dblp_database", SETUP)
-        assert cli.main(command) == 0
-        assert "PEERCHECK_OFFLINE keeps PeerCheck from downloads" in capsys.readouterr().err
         assert self._dblp_row(tmp_path) == "not used"
 
     def test_database_of_another_version_leaves_coauthorship_out_and_names_the_fix(self, command, tmp_path,
